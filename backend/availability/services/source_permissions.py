@@ -15,27 +15,96 @@ ENDPOINTS = {
     "streaming_availability": "https://streaming-availability.p.rapidapi.com",
 }
 
+# Transport intermediaries carry traffic to a reviewed destination. They are
+# not provenance: an offer observed through Notte is still a JustWatch offer.
+INTERMEDIARIES = {
+    "notte": {
+        "transport_endpoint": "https://api.notte.cc/scrape",
+        "destination": "https://apis.justwatch.com/graphql",
+    },
+}
 
-def reviewed_permission(source, country, operations, *, now=None):
+# Pinned Stage D title manifest. The policy module owns the authoritative pin;
+# this module-level copy is a fallback for import orders where policy is not
+# yet loaded. Tests assert the two stay identical.
+MANIFEST_SHA256 = "d7308681ae99376352eeedf9d271e63fa2a6e02e63a6e801d7e9b6d749fb8727"
+CURRENT_MANIFEST_DIGEST = MANIFEST_SHA256
+
+_SEARCH_GRAPHQL_OPERATIONS = {"GetSearchTitles"}
+
+
+def _current_manifest_digest():
+    """Read the pinned digest without creating an import cycle."""
+    try:
+        from availability.services.issue97_stage_d_policy import (
+            MANIFEST_SHA256 as policy_digest,
+        )
+    except (ImportError, AttributeError):
+        return CURRENT_MANIFEST_DIGEST
+    return policy_digest or CURRENT_MANIFEST_DIGEST
+
+
+def _content_operations(content_type):
+    """Translate a title kind or GraphQL operation name into receipt scopes."""
+    if content_type == "series":
+        return ("search", "seasons")
+    if content_type in _SEARCH_GRAPHQL_OPERATIONS:
+        return ("search",)
+    return ("search",)
+
+
+def reviewed_permission(source, country, operations, *, now=None, intermediary=None):
     """Return the receipt only for a current and explicitly approved scope."""
+    if intermediary is not None:
+        if intermediary not in INTERMEDIARIES:
+            return None
+        # The caller may supply the Source explicitly (transport calls) or let
+        # the guard resolve it from the intermediary slug (policy checks).
+        if source is None:
+            source = Source.objects.filter(slug=intermediary).first()
     if not source or not source.enabled or not country:
         return None
+    if intermediary is not None and source.slug != intermediary:
+        return None
+
     config = source.configuration
     receipt = config.get(PERMISSION_KEY) if isinstance(config, Mapping) else None
     if not isinstance(receipt, dict):
         return None
+
+    route = INTERMEDIARIES.get(intermediary) if intermediary is not None else None
+    if route is not None:
+        if not (
+            receipt.get("intermediary") == intermediary
+            and receipt.get("endpoint") == route["destination"]
+            and receipt.get("transport_endpoint") == route["transport_endpoint"]
+            and receipt.get("manifest_digest") == _current_manifest_digest()
+            and receipt.get("attestation") == "observed"
+            and isinstance(receipt.get("probe_request_id"), str)
+            and bool(receipt["probe_request_id"].strip())
+        ):
+            return None
+    else:
+        # Direct source path is unchanged: only registered endpoints pass.
+        if not (
+            source.slug in ENDPOINTS
+            and receipt.get("endpoint") == ENDPOINTS[source.slug]
+        ):
+            return None
+
     if not (
-        receipt.get("status") == "authorized" and source.slug in ENDPOINTS
-        and receipt.get("endpoint") == ENDPOINTS[source.slug]
+        receipt.get("status") == "authorized"
         and all(
             isinstance(receipt.get(key), str) and 0 < len(receipt[key].strip()) <= 255
             for key in ("evidence_reference", "reviewed_by")
         )
         and isinstance(receipt.get("countries"), list) and country in receipt["countries"]
         and isinstance(receipt.get("operations"), list)
-        and all(op in receipt["operations"] for op in operations)
     ):
         return None
+    if not set(operations).issubset(set(receipt["operations"])):
+        return None
+
     try:
         start = datetime.fromisoformat(receipt["valid_from"])
         stop = datetime.fromisoformat(receipt["valid_until"])
@@ -44,7 +113,10 @@ def reviewed_permission(source, country, operations, *, now=None):
     except (KeyError, TypeError, ValueError, OverflowError):
         return None
 
-    if source.slug == "justwatch":
+    # JustWatch direct receipts and every intermediary receipt must reserve a
+    # bounded rate budget. Absent or nonsensical limits fail closed. The types
+    # and ranges are the ones the original direct-path guard enforced.
+    if source.slug == "justwatch" or receipt.get("intermediary") is not None:
         limit = receipt.get("maximum_requests")
         interval = receipt.get("minimum_interval_seconds")
         if (
@@ -56,13 +128,14 @@ def reviewed_permission(source, country, operations, *, now=None):
     return receipt
 
 
-def title_source_is_authorized(slug, country, content_type, *, source=None):
+def title_source_is_authorized(slug, country, content_type, *, source=None, intermediary=None):
     if source is None:
         source = Source.objects.filter(slug=slug).first()
-    if slug == "justwatch":
-        operations = ("search", "seasons") if content_type == "series" else ("search",)
-    elif slug == "watchmode":
+    if slug == "watchmode":
         operations = ("search", "title_sources")
+    elif slug == "justwatch" or slug in INTERMEDIARIES:
+        operations = _content_operations(content_type)
     else:
         operations = ("show_availability",)
-    return bool(reviewed_permission(source, country, operations))
+    forwarded = intermediary or (slug if slug in INTERMEDIARIES else None)
+    return bool(reviewed_permission(source, country, operations, intermediary=forwarded))
