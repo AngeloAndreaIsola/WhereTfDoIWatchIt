@@ -1,5 +1,12 @@
-"""Operator-reviewed outbound permissions for application availability checks."""
+"""Operator-reviewed outbound permissions for application availability checks.
 
+Canonical brokered call shape: callers pass ``slug="justwatch"`` together with
+``intermediary="notte"``. The JustWatch slug owns offer provenance; Notte is
+only the observed transport. ``slug="notte"`` is also accepted as a shortcut
+that resolves the same receipt from the transport Source row.
+"""
+
+import uuid
 from datetime import datetime
 from math import isfinite
 from typing import Mapping
@@ -30,6 +37,9 @@ INTERMEDIARIES = {
 MANIFEST_SHA256 = "d7308681ae99376352eeedf9d271e63fa2a6e02e63a6e801d7e9b6d749fb8727"
 CURRENT_MANIFEST_DIGEST = MANIFEST_SHA256
 
+PROBE_FUNCTION_ID = "fe1b97b6-4d60-4371-ab9c-5a52f4f2d973"
+PROBE_FUNCTION_VERSION = "v20261124_150434"
+
 _SEARCH_GRAPHQL_OPERATIONS = {"GetSearchTitles"}
 
 
@@ -53,7 +63,31 @@ def _content_operations(content_type):
     return ("search",)
 
 
-def reviewed_permission(source, country, operations, *, now=None, intermediary=None):
+def _is_uuid(value):
+    try:
+        uuid.UUID(str(value))
+    except (ValueError, AttributeError, TypeError):
+        return False
+    return True
+
+
+def _intermediary_slugs(route, intermediary):
+    """Sources allowed to carry one intermediary receipt.
+
+    The transport slug and every direct source whose endpoint is the
+    intermediary destination are valid. For Notte that means both ``notte``
+    (transport row) and ``justwatch`` (canonical provenance row).
+    """
+    allowed = {intermediary}
+    for slug, endpoint in ENDPOINTS.items():
+        if endpoint == route["destination"]:
+            allowed.add(slug)
+    return allowed
+
+
+def reviewed_permission(
+    source, country, operations, *, now=None, intermediary=None, credit_request_id=None
+):
     """Return the receipt only for a current and explicitly approved scope."""
     if intermediary is not None:
         if intermediary not in INTERMEDIARIES:
@@ -64,27 +98,44 @@ def reviewed_permission(source, country, operations, *, now=None, intermediary=N
             source = Source.objects.filter(slug=intermediary).first()
     if not source or not source.enabled or not country:
         return None
-    if intermediary is not None and source.slug != intermediary:
+    route = INTERMEDIARIES.get(intermediary) if intermediary is not None else None
+    if route is not None and source.slug not in _intermediary_slugs(route, intermediary):
         return None
+    if route is not None and source.slug != intermediary:
+        # Canonical callers pass the provenance slug (justwatch) together with
+        # the broker. The receipt lives on the transport Source row, so resolve
+        # it from the intermediary slug before reading configuration.
+        broker = Source.objects.filter(slug=intermediary).first()
+        if broker is None or not broker.enabled:
+            return None
+        source = broker
 
     config = source.configuration
     receipt = config.get(PERMISSION_KEY) if isinstance(config, Mapping) else None
     if not isinstance(receipt, dict):
         return None
 
-    route = INTERMEDIARIES.get(intermediary) if intermediary is not None else None
     if route is not None:
+        probe_run_id = receipt.get("probe_run_id")
         if not (
             receipt.get("intermediary") == intermediary
             and receipt.get("endpoint") == route["destination"]
             and receipt.get("transport_endpoint") == route["transport_endpoint"]
             and receipt.get("manifest_digest") == _current_manifest_digest()
             and receipt.get("attestation") == "observed"
-            and isinstance(receipt.get("probe_request_id"), str)
-            and bool(receipt["probe_request_id"].strip())
+            and isinstance(probe_run_id, str)
+            and _is_uuid(probe_run_id)
+            and receipt.get("probe_function_id") == PROBE_FUNCTION_ID
+            and receipt.get("probe_function_version") == PROBE_FUNCTION_VERSION
         ):
             return None
+        # A credit-read request id is never evidence of a probe run.
+        if credit_request_id is not None and probe_run_id == str(credit_request_id):
+            return None
     else:
+        # A brokered receipt cannot be replayed through the direct path.
+        if receipt.get("intermediary") is not None:
+            return None
         # Direct source path is unchanged: only registered endpoints pass.
         if not (
             source.slug in ENDPOINTS
