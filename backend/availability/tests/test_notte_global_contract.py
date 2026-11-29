@@ -97,6 +97,18 @@ class NotteGlobalContractTests(SimpleTestCase):
         self.assertEqual(len(unique), 3)
         self.assertEqual({offer["country"] for offer in unique}, {"NL", "IT"})
 
+    def test_dedupe_handles_nested_language_observations(self):
+        nested = [{"code": "nl", "variants": [{"role": "dub"}]}]
+        first = build_offer_record(raw(audio_languages=nested), IDENTITY)
+        duplicate = build_offer_record(raw(audio_languages=nested), IDENTITY)
+        different = build_offer_record(
+            raw(audio_languages=[{"code": "nl", "variants": [{"role": "original"}]}]),
+            IDENTITY,
+        )
+        unique = dedupe_offers([first, duplicate, different])
+        self.assertEqual(len(unique), 2)
+        self.assertEqual(unique, [first, different])
+
     def test_envelope_reports_honest_coverage(self):
         nl = build_offer_record(raw(), IDENTITY)
         offer = build_envelope(
@@ -154,6 +166,54 @@ class NotteGlobalContractTests(SimpleTestCase):
             )
         self.assertIn("success_empty", str(error.exception))
 
+    def test_success_with_offers_requires_an_offer(self):
+        with self.assertRaisesRegex(ValueError, "success_with_offers but has no offers"):
+            build_envelope(
+                query={"title": "The Matrix", "markets": "NL"},
+                identity=IDENTITY,
+                requested_markets=["NL"],
+                market_statuses={"NL": "success_with_offers"},
+                offers=[],
+            )
+
+    def test_unsupported_market_status_excludes_offers_from_coverage(self):
+        envelope = build_envelope(
+            query={"title": "The Matrix", "markets": "NL,IT"},
+            identity=IDENTITY,
+            requested_markets=["NL", "IT"],
+            market_statuses={"NL": "success_with_offers", "IT": "unsupported_market"},
+            offers=[
+                build_offer_record(raw(), IDENTITY),
+                build_offer_record(raw(country="it", country_name="Italy"), IDENTITY),
+            ],
+        )
+        self.assertEqual(envelope["coverage"]["unsupported_markets"], ["IT"])
+        self.assertEqual(envelope["coverage"]["total_offers"], 1)
+        self.assertEqual(envelope["coverage"]["markets_with_offers"], ["NL"])
+        self.assertFalse(envelope["coverage"]["complete"])
+        self.assertEqual(envelope["errors"][0]["country"], "IT")
+
+    def test_explicitly_unsupported_market_cannot_claim_success(self):
+        with self.assertRaisesRegex(ValueError, "unsupported but marked successful"):
+            build_envelope(
+                query={"title": "The Matrix", "markets": "NL,IT"},
+                identity=IDENTITY,
+                requested_markets=["NL", "IT"],
+                market_statuses={"NL": "success_with_offers", "IT": "success_with_offers"},
+                offers=[build_offer_record(raw(), IDENTITY)],
+                unsupported_markets=["IT"],
+            )
+
+    def test_empty_market_scope_is_not_complete(self):
+        envelope = build_envelope(
+            query={"title": "The Matrix", "markets": []},
+            identity=IDENTITY,
+            requested_markets=[],
+            market_statuses={},
+            offers=[],
+        )
+        self.assertFalse(envelope["coverage"]["complete"])
+
     def test_offers_from_failed_or_unrequested_markets_do_not_count(self):
         offers = [
             build_offer_record(raw(), IDENTITY),
@@ -195,6 +255,15 @@ _DEDUP_VARIANTS = {
     "source": ({}, "source"),
     "intermediary": ({}, "intermediary"),
     "flags": ({}, "flags"),
+    "country_name": ({"country_name": "Holland"}, None),
+    "available": ({"available": False}, None),
+    "provider_technical_name": ({"provider_technical_name": "other"}, None),
+    "package_node_id": ({"package_node_id": "new-package-node"}, None),
+    "offer_type": ({}, "offer_type"),
+    "reported_price": ({"reported_price": "€ 8,99"}, None),
+    "price_error": ({}, "price_error"),
+    "source_url": ({"source_url": "https://www.justwatch.com/nl/other"}, None),
+    "raw_variant": ({}, "raw_variant"),
 }
 
 for _field in DEDUP_ADDED_FIELDS:
@@ -209,6 +278,9 @@ for _field in DEDUP_ADDED_FIELDS:
                     "source": "watchmode",
                     "intermediary": "direct",
                     "flags": ["adjudicate"],
+                    "offer_type": "rent",
+                    "price_error": "invalid_source_price",
+                    "raw_variant": {"element_count": 2},
                 }[field]
             self.assertNotEqual(first[field], second[field])
             self.assertEqual(len(dedupe_offers([first, second])), 2)
