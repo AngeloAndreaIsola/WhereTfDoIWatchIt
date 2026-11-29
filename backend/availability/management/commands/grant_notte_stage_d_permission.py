@@ -6,18 +6,14 @@ Callers pass ``slug="justwatch", intermediary="notte"``: JustWatch owns offer
 provenance and Notte is only the observed transport. ``slug="notte"`` is also
 accepted as a shortcut that resolves the same receipt from the transport row.
 
-Observed function signature (downloaded from the Notte function endpoint)
------------------------------------------------------------------------
-``run(title: str, markets: str, reference_market: str, object_type: str,
-release_year: int) -> OfferRecords``. Country is an **input** via ``markets``
-(ordered ISO-2 codes) and ``reference_market`` (pinned to ``us``); it is not
-baked into the function. There is no TMDb input, so ``--probe-tmdb 603`` maps
-to the literal title "The Matrix" (movie, 1999). The SDK exposes this as
+Observed function signature: title, markets, reference_market, object_type,
+release_year. Country is an input via ``markets``; there is no TMDb input.
+``--probe-tmdb 603`` maps to The Matrix (movie, 1999). The SDK exposes this as
 ``NotteClient(...).Function(id)`` rather than a module-level ``notte.Function``.
 
-The probe is cloud function execution, not an HTTP scrape and not a credit-read
-request id. Its ``function_run_id`` is the evidence id. The probe never
-increments ``JustWatchRequestBudget.attempts``.
+The receipt separates the authorization declaration from empirical evidence:
+a pinned cloud function run and an observed request-count delta. No limits
+endpoint is consulted, and the probe never increments a JustWatch budget row.
 """
 
 import argparse
@@ -43,21 +39,13 @@ from availability.services.source_permissions import (
 )
 
 NOTTE_BASE = "https://api.notte.cc"
-LIMITS_URL = f"{NOTTE_BASE}/data/monitors/limits"
+REQUEST_COUNT_URL = f"{NOTTE_BASE}/data/analytics/requests"
+RUN_URL = f"{NOTTE_BASE}/functions/{PROBE_FUNCTION_ID}/runs/{{run_id}}"
 TRANSPORT_URL = INTERMEDIARIES["notte"]["transport_endpoint"]
 DESTINATION_URL = INTERMEDIARIES["notte"]["destination"]
 EVIDENCE_PREFIX = "stage-d:notte:nl:getsearchtitles"
 DEFAULT_REVIEWER = "stage-d-provisioning"
-FUNCTION_VARIABLES = (
-    "title",
-    "markets",
-    "reference_market",
-    "object_type",
-    "release_year",
-)
-# The function has no tmdb_id input; default 603 is The Matrix (1999).
 TITLE_BY_TMDB = {"603": ("The Matrix", 1999)}
-# Cloudflare rejects the default python-urllib/requests signature on this host.
 BROWSER_UA = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -65,7 +53,6 @@ BROWSER_UA = (
 
 
 def _redact(key):
-    """Return the masked Notte prefix followed by the key's last four chars."""
     if not key:
         return "<missing>"
     if len(key) < 4:
@@ -78,7 +65,6 @@ def _load_key():
     if key:
         return key.strip().strip("\"'")
     base = Path(settings.BASE_DIR)
-    # Host layout: <repo>/.env. Container layout: /app/.env.
     for env_path in (base.parent / ".env", base / ".env"):
         try:
             for line in env_path.read_text(encoding="utf-8").splitlines():
@@ -117,28 +103,71 @@ def _redact_text(text, key):
 def _write_evidence(directory, label, payload, key):
     directory.mkdir(parents=True, exist_ok=True)
     text = _redact_text(json.dumps(payload, indent=2, sort_keys=True, default=str), key)
-    path = directory / f"{label}.json"
-    path.write_text(text + "\n", encoding="utf-8")
-    return path
+    (directory / f"{label}.json").write_text(text + "\n", encoding="utf-8")
 
 
-def _parse_limits(payload):
-    """Parse monitors/limits; a null or non-integer balance is not a pass."""
-    if not isinstance(payload, dict):
-        raise CommandError("Notte limits response was not an object")
-    limit = payload.get("monitors_limit")
-    used = payload.get("monitors_used")
-    if limit is None or used is None:
-        raise CommandError("Notte limits balance is null; cannot confirm capacity")
-    if type(limit) is not int or type(used) is not int:
-        raise CommandError("Notte limits balance is not an integer")
-    return {
-        "monitors_limit": limit,
-        "monitors_used": used,
-        "remaining": limit - used,
-        "plan": payload.get("plan"),
-        "request_id": payload.get("request_id"),
-    }
+def _abort(response, label):
+    if response.status_code in (401, 403):
+        raise CommandError(f"Notte {label} aborted with HTTP {response.status_code}")
+    if not 200 <= response.status_code < 300:
+        raise CommandError(f"Notte {label} failed with HTTP {response.status_code}")
+
+
+def _request_count(session):
+    response = session.get(REQUEST_COUNT_URL, timeout=60)
+    _abort(response, "request-count")
+    body = _json_body(response)
+    if not isinstance(body, dict) or not isinstance(body.get("data"), list):
+        raise CommandError("Notte request-count meter returned an unexpected shape")
+    return len(body["data"]), body
+
+
+def _parse_records(result):
+    if isinstance(result, str):
+        try:
+            result = json.loads(result)
+        except ValueError as exc:
+            raise CommandError("probe result was not decodable JSON") from exc
+    if hasattr(result, "model_dump"):
+        result = result.model_dump()
+    if isinstance(result, dict):
+        result = result.get("records") or result.get("result") or []
+    if not isinstance(result, list):
+        return []
+    return result
+
+
+def _validate_records(records):
+    offers = [
+        record for record in records
+        if isinstance(record, dict)
+        and str(record.get("country", "")).lower() == "nl"
+        and record.get("available") is True
+        and record.get("provider")
+        and "justwatch" in str(record.get("source_url", "")).lower()
+        and record.get("monetization_type") in ("subscription", "free", "free_ads")
+    ]
+    if not records:
+        raise CommandError("probe returned an empty payload; not a passed probe")
+    if not offers:
+        raise CommandError("probe payload carried no NL JustWatch offer data")
+    return offers
+
+
+def _resolve_existing_run(session, run_id):
+    response = session.get(RUN_URL.format(run_id=run_id), timeout=60)
+    _abort(response, "run lookup")
+    body = _json_body(response)
+    if body.get("function_id") != PROBE_FUNCTION_ID:
+        raise CommandError("run belongs to the wrong Notte function")
+    if body.get("function_version") != PROBE_FUNCTION_VERSION:
+        raise CommandError("run version does not match the pinned version")
+    if body.get("status") != "closed":
+        raise CommandError("run did not succeed")
+    if body.get("error"):
+        raise CommandError("run reported an error")
+    _validate_records(_parse_records(body.get("result")))
+    return body
 
 
 def _probe_variables(tmdb_id):
@@ -153,12 +182,10 @@ def _probe_variables(tmdb_id):
 
 
 def _run_function(key, variables):
-    """Run the pinned cloud function through the installed Notte SDK."""
     from notte import NotteClient
 
     client = NotteClient(api_key=key)
-    function = client.Function(PROBE_FUNCTION_ID)
-    return function.run(
+    return client.Function(PROBE_FUNCTION_ID).run(
         **variables,
         version=PROBE_FUNCTION_VERSION,
         raise_on_failure=True,
@@ -166,15 +193,7 @@ def _run_function(key, variables):
     )
 
 
-def _result_payload(result):
-    if hasattr(result, "model_dump"):
-        return result.model_dump()
-    if isinstance(result, (list, dict)):
-        return result
-    return []
-
-
-def _validate_run(response, tmdb_id):
+def _validate_run(response):
     if getattr(response, "function_id", PROBE_FUNCTION_ID) != PROBE_FUNCTION_ID:
         raise CommandError("probe run came from the wrong Notte function")
     if str(getattr(response, "status", "closed")) != "closed":
@@ -184,31 +203,9 @@ def _validate_run(response, tmdb_id):
         uuid.UUID(str(run_id))
     except (ValueError, TypeError, AttributeError):
         raise CommandError("probe run id is not a UUID") from None
-    run_id = str(run_id)
-    records = _result_payload(getattr(response, "result", None))
-    if isinstance(records, dict):
-        records = records.get("records") or records.get("result") or []
-    if not isinstance(records, list) or not records:
-        raise CommandError("probe returned an empty payload; not a passed probe")
-    nl_offers = [
-        record for record in records
-        if isinstance(record, dict)
-        and str(record.get("country", "")).lower() == "nl"
-        and record.get("available") is True
-        and record.get("provider")
-        and "justwatch" in str(record.get("source_url", "")).lower()
-        and record.get("monetization_type") in ("subscription", "free", "free_ads")
-    ]
-    if not nl_offers:
-        raise CommandError("probe payload carried no NL JustWatch offer data")
-    return run_id, records
-
-
-def _abort_on_auth(response, label):
-    if response.status_code in (401, 403):
-        raise CommandError(f"Notte {label} aborted with HTTP {response.status_code}")
-    if response.status_code >= 400 or response.status_code < 200:
-        raise CommandError(f"Notte {label} failed with HTTP {response.status_code}")
+    records = _parse_records(getattr(response, "result", None))
+    _validate_records(records)
+    return str(run_id), records
 
 
 class Command(BaseCommand):
@@ -216,30 +213,27 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument(
-            "--probe",
-            dest="probe",
-            action=argparse.BooleanOptionalAction,
-            default=True,
-            help="Perform the live pinned Notte function probe (default: on).",
+            "--probe", action="store_true",
+            help="Run the pinned Notte function live (explicit, off by default).",
         )
         parser.add_argument(
-            "--probe-tmdb",
-            default="603",
-            help="TMDb id for the probe title (default: 603, The Matrix).",
+            "--no-probe", action="store_true",
+            help="Reuse --probe-run-id after resolving it against the Notte API.",
         )
-        parser.add_argument(
-            "--probe-run-id",
-            default=None,
-            help="Existing function run id to reuse with --no-probe.",
-        )
-        parser.add_argument("--refresh", action="store_true", help="Only extend valid_until on the current receipt.")
-        parser.add_argument("--dry-run", action="store_true", help="Observe but write nothing.")
+        parser.add_argument("--probe-run-id", default=None, help="Existing pinned function run id.")
+        parser.add_argument("--probe-tmdb", default="603")
+        parser.add_argument("--refresh", action="store_true")
+        parser.add_argument("--dry-run", action="store_true", help="Print intent; zero network and zero writes.")
 
     def handle(self, *args, **options):
+        if options["dry_run"] and options["probe"]:
+            raise CommandError("--dry-run --probe is not allowed: dry-run performs no network")
+        if options["probe"] and options["no_probe"]:
+            raise CommandError("--probe and --no-probe are mutually exclusive")
+
         source = Source.objects.filter(slug="notte").first()
         if source is None:
             raise CommandError("Source(slug='notte') is missing; run availability migrations first")
-
         config = source.configuration if isinstance(source.configuration, dict) else {}
         existing = config.get(PERMISSION_KEY)
         existing = existing if isinstance(existing, dict) else None
@@ -253,6 +247,15 @@ class Command(BaseCommand):
             self.stdout.write("current")
             return
 
+        if options["dry_run"]:
+            if options["no_probe"] and options["probe_run_id"]:
+                self.stdout.write(
+                    f"dry-run: --no-probe run {options['probe_run_id']} is UNVERIFIED "
+                    "(no API lookup performed)"
+                )
+            self.stdout.write("dry-run: no network, no writes")
+            return
+
         key = _load_key()
         if not key:
             raise CommandError("NOTTE_API_KEY is missing")
@@ -262,112 +265,117 @@ class Command(BaseCommand):
             "notte-probe-" + datetime.now(timezone.utc).strftime("%Y%m%d")
         )
 
-        limits_before = session.get(LIMITS_URL, timeout=60)
-        _abort_on_auth(limits_before, "limits")
-        limits_body = _json_body(limits_before)
-        try:
-            before = _parse_limits(limits_body)
-        except CommandError:
-            _write_evidence(directory, "limits-aborted", limits_body, key)
-            raise
-        if not options["dry_run"]:
-            _write_evidence(directory, "limits-before", limits_body, key)
-        self.stdout.write(f"credit limits before: {json.dumps(before, sort_keys=True)}")
+        before, before_body = _request_count(session)
+        _write_evidence(directory, "request-count-before", before_body, key)
+        self.stdout.write(f"request count before: {before}")
 
-        run_id = options["probe_run_id"]
-        run_payload = None
         if options["probe"]:
             variables = _probe_variables(options["probe_tmdb"])
-            if not options["dry_run"]:
-                _write_evidence(directory, "function-run-request", variables, key)
+            _write_evidence(directory, "function-run-request", variables, key)
             response = _run_function(key, variables)
             try:
-                run_id, run_payload = _validate_run(response, options["probe_tmdb"])
+                run_id, records = _validate_run(response)
             except CommandError:
-                if hasattr(response, "model_dump"):
-                    raw = response.model_dump()
-                else:
-                    raw = {
+                _write_evidence(
+                    directory, "function-run-failed",
+                    {
                         "function_id": getattr(response, "function_id", None),
                         "function_run_id": getattr(response, "function_run_id", None),
                         "status": str(getattr(response, "status", None)),
-                        "result": _result_payload(getattr(response, "result", None)),
-                    }
-                _write_evidence(directory, "function-run-failed", raw, key)
-                raise
-            if not options["dry_run"]:
-                _write_evidence(
-                    directory,
-                    "function-run-response",
-                    {
-                        "function_id": PROBE_FUNCTION_ID,
-                        "function_run_id": run_id,
-                        "function_version": PROBE_FUNCTION_VERSION,
-                        "status": str(response.status),
-                        "result": run_payload,
                     },
                     key,
                 )
+                raise
+            _write_evidence(
+                directory, "function-run-response",
+                {
+                    "function_id": PROBE_FUNCTION_ID,
+                    "function_run_id": run_id,
+                    "function_version": PROBE_FUNCTION_VERSION,
+                    "status": str(getattr(response, "status")),
+                    "result": records,
+                },
+                key,
+            )
         else:
-            run_id = run_id or (existing or {}).get("probe_run_id")
-            if not run_id:
-                raise CommandError("--no-probe requires --probe-run-id or an existing receipt")
+            run_id = options["probe_run_id"]
+            if not options["no_probe"] or not run_id:
+                raise CommandError("provisioning requires --probe or --no-probe --probe-run-id")
             try:
                 uuid.UUID(str(run_id))
             except (ValueError, TypeError, AttributeError):
                 raise CommandError("--probe-run-id must be a UUID") from None
+            resolved = _resolve_existing_run(session, str(run_id))
+            _write_evidence(directory, "resolved-run-response", resolved, key)
+            records = _parse_records(resolved.get("result"))
 
-        if run_id == before.get("request_id"):
-            raise CommandError("probe run id equals a credit-read request id")
+        after, after_body = _request_count(session)
+        _write_evidence(directory, "request-count-after", after_body, key)
+        self.stdout.write(f"request count after: {after}")
+        delta = after - before
+        self.stdout.write(f"request count delta: {delta}")
 
         now = dj_timezone.now()
+        reviewer = os.environ.get("STAGE_D_REVIEWER", DEFAULT_REVIEWER)
         receipt = {
             "status": "authorized",
-            "attestation": "observed",
             "intermediary": "notte",
             "endpoint": DESTINATION_URL,
             "transport_endpoint": TRANSPORT_URL,
-            "probe_run_id": run_id,
-            "probe_function_id": PROBE_FUNCTION_ID,
-            "probe_function_version": PROBE_FUNCTION_VERSION,
-            "probe_tmdb_id": str(options["probe_tmdb"]),
             "countries": ["NL"],
             "operations": ["search"],
             "maximum_requests": 2,
             "minimum_interval_seconds": 1.0,
             "manifest_digest": MANIFEST_SHA256,
-            "valid_from": now.isoformat(),
-            "valid_until": (now + timedelta(days=7)).isoformat(),
-            "reviewed_by": os.environ.get("STAGE_D_REVIEWER", DEFAULT_REVIEWER),
             "evidence_reference": f"{EVIDENCE_PREFIX}:{MANIFEST_SHA256[:16]}",
+            "authorization": {
+                "declared": True,
+                "basis": "observed_notte_function_run",
+                "posture": "brokered_egress",
+                "scope": {
+                    "source": "justwatch",
+                    "intermediary": "notte",
+                    "countries": ["NL"],
+                    "operations": ["search"],
+                },
+                "stop_conditions": [
+                    "digest_mismatch", "authorization_expired", "probe_failure",
+                    "request_count_budget_exceeded",
+                ],
+                "kill_switch_holder": "operator",
+                "granted_by": reviewer,
+                "valid_from": now.isoformat(),
+                "valid_until": (now + timedelta(days=7)).isoformat(),
+            },
+            "evidence": {
+                "probe_runs": [
+                    {
+                        "run_id": run_id,
+                        "function_id": PROBE_FUNCTION_ID,
+                        "function_version": PROBE_FUNCTION_VERSION,
+                        "probe_tmdb_id": str(options["probe_tmdb"]),
+                        "countries": ["NL"],
+                        "payload": "nl_offers",
+                    }
+                ],
+                "request_count_delta": {
+                    "before": before,
+                    "after": after,
+                    "delta": delta,
+                    "meter": REQUEST_COUNT_URL,
+                },
+                "function_version": PROBE_FUNCTION_VERSION,
+            },
         }
 
-        if not options["dry_run"]:
-            # The observed function run is preflight, not a JustWatch attempt:
-            # create the zero-attempt ledger row but never increment it here.
-            JustWatchRequestBudget.objects.get_or_create(
-                evidence_reference=receipt["evidence_reference"],
-                defaults={"attempts": 0},
-            )
-            config[PERMISSION_KEY] = receipt
-            source.configuration = config
-            source.save(update_fields=["configuration"])
-
-        limits_after_response = session.get(LIMITS_URL, timeout=60)
-        _abort_on_auth(limits_after_response, "limits")
-        limits_after_body = _json_body(limits_after_response)
-        try:
-            after = _parse_limits(limits_after_body)
-        except CommandError:
-            _write_evidence(directory, "limits-aborted", limits_after_body, key)
-            raise
-        if not options["dry_run"]:
-            _write_evidence(directory, "limits-after", limits_after_body, key)
-        self.stdout.write(f"credit limits after: {json.dumps(after, sort_keys=True)}")
-        self.stdout.write(
-            "observed notte receipt written" if not options["dry_run"]
-            else "dry-run: no receipt written"
+        JustWatchRequestBudget.objects.get_or_create(
+            evidence_reference=receipt["evidence_reference"],
+            defaults={"attempts": 0},
         )
+        config[PERMISSION_KEY] = receipt
+        source.configuration = config
+        source.save(update_fields=["configuration"])
+        self.stdout.write("observed notte receipt written")
 
     def _refresh(self, source, config, existing, options):
         if not existing or existing.get("intermediary") != "notte":
@@ -378,7 +386,10 @@ class Command(BaseCommand):
             self.stdout.write("dry-run: refresh skipped")
             return
         updated = dict(existing)
-        updated["valid_until"] = (dj_timezone.now() + timedelta(days=7)).isoformat()
+        auth = dict(updated.get("authorization") or {})
+        auth["valid_until"] = (dj_timezone.now() + timedelta(days=7)).isoformat()
+        updated["authorization"] = auth
+        updated.pop("valid_until", None)
         config[PERMISSION_KEY] = updated
         source.configuration = config
         source.save(update_fields=["configuration"])

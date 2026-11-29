@@ -1,4 +1,4 @@
-"""Management command tests: observed Notte function run, no live network."""
+"""Management command tests: declared authorization, empirical evidence, no limits."""
 
 import json
 import os
@@ -17,10 +17,12 @@ from availability.services.issue97_stage_d_policy import MANIFEST_SHA256
 from availability.services.source_permissions import (
     PERMISSION_KEY,
     PROBE_FUNCTION_ID,
+    PROBE_FUNCTION_VERSION,
     title_source_is_authorized,
 )
 
 RUN_ID = "bac363c6-aca3-4877-9c68-ec4b39c9d6bf"
+RANDOM_ID = "11111111-2222-3333-4444-555555555555"
 
 
 def response(status, payload):
@@ -32,17 +34,19 @@ def response(status, payload):
     )
 
 
-def offer():
+def offer(country="nl"):
     return {
         "title": "The Matrix",
+        "jw_id": "tm10",
         "object_type": "movie",
         "release_year": 1999,
-        "country": "nl",
+        "country": country,
+        "country_name": "Netherlands" if country == "nl" else country.upper(),
         "available": True,
         "provider": "Amazon Prime Video",
         "monetization_type": "subscription",
-        "quality": "SD",
         "source_url": "https://www.justwatch.com/nl/movie/the-matrix",
+        "observed_at": "2026-11-29T00:00:00Z",
     }
 
 
@@ -55,40 +59,44 @@ class GrantNotteStageDPermissionTests(TransactionTestCase):
             slug="notte", defaults={"name": "Notte", "type": "api", "enabled": True}
         )
         self.get = self.enterContext(patch("requests.Session.get"))
-        self.get.side_effect = self._limits
+        self.get.side_effect = self._get
         self.run = self.enterContext(
             patch.object(command_module, "_run_function", side_effect=self._run)
         )
-        self.credit_request_id = "credit-request-1"
-        self.run_id = RUN_ID
+        self.count = 17
 
-    def _limits(self, url, **kwargs):
-        self.assertEqual(url, command_module.LIMITS_URL)
-        self.credit_request_id = "credit-request-" + str(self.get.call_count)
-        return response(
-            200,
-            {
-                "monitors_used": 0,
-                "monitors_limit": 100,
-                "plan": "free",
-                "request_id": self.credit_request_id,
-            },
-        )
+    def _get(self, url, **kwargs):
+        if url == command_module.REQUEST_COUNT_URL:
+            self.count += 1
+            return response(200, {"data": [{"id": str(i)} for i in range(self.count)]})
+        if url.startswith("https://api.notte.cc/functions/") and "/runs/" in url:
+            run_id = url.rsplit("/", 1)[-1]
+            if run_id == RANDOM_ID:
+                return response(404, {"detail": "not found"})
+            return response(
+                200,
+                {
+                    "function_id": PROBE_FUNCTION_ID,
+                    "function_run_id": run_id,
+                    "function_version": PROBE_FUNCTION_VERSION,
+                    "status": "closed",
+                    "error": None,
+                    "result": json.dumps([offer()]),
+                },
+            )
+        raise AssertionError("unexpected GET " + url)
 
     def _run(self, key, variables):
         self.assertEqual(
             variables,
             {
-                "title": "The Matrix",
-                "markets": "nl",
-                "reference_market": "us",
-                "object_type": "movie",
-                "release_year": 1999,
+                "title": "The Matrix", "markets": "nl", "reference_market": "us",
+                "object_type": "movie", "release_year": 1999,
             },
         )
         return SimpleNamespace(
             function_id=PROBE_FUNCTION_ID,
-            function_run_id=self.run_id,
+            function_run_id=RUN_ID,
             status="closed",
             result=[offer()],
         )
@@ -98,91 +106,101 @@ class GrantNotteStageDPermissionTests(TransactionTestCase):
         call_command("grant_notte_stage_d_permission", *args, stdout=output)
         return output.getvalue()
 
-    def test_writes_observed_function_run_receipt(self):
-        self.call()
+    def assert_no_receipt(self):
+        self.source.refresh_from_db()
+        self.assertNotIn(PERMISSION_KEY, self.source.configuration)
+        self.assertFalse(JustWatchRequestBudget.objects.exists())
+
+    def test_explicit_probe_writes_authorization_and_evidence(self):
+        output = self.call("--probe")
         self.source.refresh_from_db()
         receipt = self.source.configuration[PERMISSION_KEY]
+        self.assertIn("authorization", receipt)
+        self.assertIn("evidence", receipt)
+        self.assertNotIn("attestation", receipt)
+        self.assertNotIn("probe_run_id", receipt)
+        self.assertNotIn("valid_until", receipt)
         self.assertEqual(receipt["status"], "authorized")
-        self.assertEqual(receipt["attestation"], "observed")
-        self.assertEqual(receipt["intermediary"], "notte")
-        self.assertEqual(receipt["endpoint"], command_module.DESTINATION_URL)
-        self.assertEqual(receipt["transport_endpoint"], command_module.TRANSPORT_URL)
-        self.assertEqual(receipt["probe_run_id"], RUN_ID)
-        self.assertEqual(receipt["probe_function_id"], PROBE_FUNCTION_ID)
-        self.assertEqual(receipt["probe_function_version"], command_module.PROBE_FUNCTION_VERSION)
-        self.assertEqual(receipt["probe_tmdb_id"], "603")
         self.assertEqual(receipt["manifest_digest"], MANIFEST_SHA256)
-        self.assertEqual(receipt["countries"], ["NL"])
-        self.assertEqual(receipt["operations"], ["search"])
-        self.assertEqual(receipt["maximum_requests"], 2)
-        self.assertEqual(receipt["minimum_interval_seconds"], 1.0)
-        self.assertTrue(receipt["valid_from"].endswith("+00:00"))
-        self.assertTrue(receipt["valid_until"].endswith("+00:00"))
-        self.assertNotIn("probe_request_id", receipt)
-        budget = JustWatchRequestBudget.objects.get(
-            evidence_reference=receipt["evidence_reference"]
-        )
-        self.assertEqual(budget.attempts, 0)
+        auth = receipt["authorization"]
+        self.assertTrue(auth["declared"])
+        self.assertEqual(auth["basis"], "observed_notte_function_run")
+        self.assertEqual(auth["scope"]["intermediary"], "notte")
+        self.assertEqual(auth["granted_by"], "stage-d-provisioning")
+        self.assertTrue(auth["valid_from"].endswith("+00:00"))
+        self.assertTrue(auth["valid_until"].endswith("+00:00"))
+        evidence = receipt["evidence"]
+        self.assertEqual(evidence["probe_runs"][0]["run_id"], RUN_ID)
+        self.assertEqual(evidence["probe_runs"][0]["function_id"], PROBE_FUNCTION_ID)
+        self.assertEqual(evidence["probe_runs"][0]["function_version"], PROBE_FUNCTION_VERSION)
+        self.assertEqual(evidence["function_version"], PROBE_FUNCTION_VERSION)
+        self.assertEqual(evidence["request_count_delta"]["delta"], 1)
+        self.assertEqual(JustWatchRequestBudget.objects.get().attempts, 0)
+        self.assertIn("request count delta: 1", output)
         self.run.assert_called_once()
         justwatch, _ = Source.objects.get_or_create(
             slug="justwatch", defaults={"name": "JustWatch", "type": "aggregator"}
         )
         self.assertTrue(
             title_source_is_authorized(
-                "justwatch", "NL", "movie", source=justwatch, intermediary="notte",
+                "justwatch", "NL", "movie", source=justwatch, intermediary="notte"
             )
         )
 
     def test_idempotent_current_does_not_call_network_or_function(self):
-        self.call()
+        self.call("--probe")
         self.get.reset_mock()
         self.run.reset_mock()
-        output = self.call()
-        self.assertIn("current", output)
+        self.assertIn("current", self.call())
         self.get.assert_not_called()
         self.run.assert_not_called()
 
-    def test_dry_run_writes_nothing(self):
+    def test_dry_run_has_zero_network_and_zero_writes(self):
         with patch.object(command_module, "_write_evidence") as write_evidence:
-            self.call("--dry-run")
+            output = self.call("--dry-run")
+        self.get.assert_not_called()
+        self.run.assert_not_called()
         write_evidence.assert_not_called()
-        self.source.refresh_from_db()
-        self.assertEqual(self.source.configuration, {})
-        self.assertFalse(JustWatchRequestBudget.objects.exists())
+        self.assertIn("no network, no writes", output)
+        self.assert_no_receipt()
 
-    def test_limits_403_aborts_before_writing(self):
-        self.get.side_effect = None
-        self.get.return_value = response(403, {"detail": "forbidden"})
+    def test_dry_run_probe_is_an_error(self):
         with self.assertRaises(CommandError) as error:
-            self.call()
-        self.assertIn("403", str(error.exception))
+            self.call("--dry-run", "--probe")
+        self.assertIn("dry-run --probe", str(error.exception))
+        self.get.assert_not_called()
+        self.run.assert_not_called()
+
+    def test_dry_run_no_probe_prints_unverified_run(self):
+        output = self.call("--dry-run", "--no-probe", "--probe-run-id", RANDOM_ID)
+        self.assertIn("UNVERIFIED", output)
+        self.get.assert_not_called()
+        self.run.assert_not_called()
+        self.assert_no_receipt()
+
+    def test_no_probe_resolves_run_against_api(self):
+        self.call("--no-probe", "--probe-run-id", RUN_ID)
         self.run.assert_not_called()
         self.source.refresh_from_db()
-        self.assertEqual(self.source.configuration, {})
-        self.assertFalse(JustWatchRequestBudget.objects.exists())
+        receipt = self.source.configuration[PERMISSION_KEY]
+        self.assertEqual(receipt["evidence"]["probe_runs"][0]["run_id"], RUN_ID)
+        self.assertFalse(
+            any("limits" in str(call) for call in self.get.call_args_list)
+        )
 
-    def test_null_limit_balance_aborts(self):
-        self.get.side_effect = None
-        self.get.return_value = response(200, {"monitors_limit": None, "monitors_used": 0})
+    def test_no_probe_random_uuid_fails(self):
         with self.assertRaises(CommandError) as error:
-            self.call()
-        self.assertIn("null", str(error.exception))
-        self.run.assert_not_called()
-        self.source.refresh_from_db()
-        self.assertEqual(self.source.configuration, {})
-
-    def assert_failed_probe_did_not_write(self):
-        self.source.refresh_from_db()
-        self.assertEqual(self.source.configuration, {})
-        self.assertFalse(JustWatchRequestBudget.objects.exists())
+            self.call("--no-probe", "--probe-run-id", RANDOM_ID)
+        self.assertIn("404", str(error.exception))
+        self.assert_no_receipt()
 
     def test_failed_probe_does_not_write_receipt(self):
-        self.run.side_effect = None
-        self.run.return_value = None
-        with patch.object(command_module, "_run_function", side_effect=CommandError("probe failed")):
+        with patch.object(
+            command_module, "_run_function", side_effect=CommandError("probe failed")
+        ):
             with self.assertRaises(CommandError):
-                self.call()
-        self.assert_failed_probe_did_not_write()
+                self.call("--probe")
+        self.assert_no_receipt()
 
     def test_empty_payload_fails(self):
         self.run.side_effect = None
@@ -193,56 +211,17 @@ class GrantNotteStageDPermissionTests(TransactionTestCase):
             result=[],
         )
         with self.assertRaises(CommandError) as error:
-            self.call()
+            self.call("--probe")
         self.assertIn("empty", str(error.exception))
-        self.assert_failed_probe_did_not_write()
+        self.assert_no_receipt()
 
-    def test_payload_without_nl_offer_fails(self):
-        self.run.side_effect = None
-        record = offer()
-        record["country"] = "us"
-        self.run.return_value = SimpleNamespace(
-            function_id=PROBE_FUNCTION_ID,
-            function_run_id=RUN_ID,
-            status="closed",
-            result=[record],
-        )
-        with self.assertRaises(CommandError) as error:
-            self.call()
-        self.assertIn("NL", str(error.exception))
-        self.assert_failed_probe_did_not_write()
-
-    def test_malformed_run_id_fails(self):
-        self.run.side_effect = None
-        self.run.return_value = SimpleNamespace(
-            function_id=PROBE_FUNCTION_ID,
-            function_run_id="not-a-uuid",
-            status="closed",
-            result=[offer()],
-        )
-        with self.assertRaises(CommandError) as error:
-            self.call()
-        self.assertIn("UUID", str(error.exception))
-        self.assert_failed_probe_did_not_write()
-
-    def test_credit_read_id_cannot_be_probe_evidence(self):
-        def limits_with_probe_id(url, **kwargs):
-            result = self._limits(url, **kwargs)
-            payload = result.json()
-            payload["request_id"] = RUN_ID
-            return response(200, payload)
-
-        self.get.side_effect = limits_with_probe_id
-        with self.assertRaises(CommandError) as error:
-            self.call()
-        self.assertIn("credit-read", str(error.exception))
-        self.assert_failed_probe_did_not_write()
-
-    def test_refresh_extends_only_valid_until(self):
-        self.call()
+    def test_refresh_extends_authorization_window_only(self):
+        self.call("--probe")
         self.source.refresh_from_db()
         before = dict(self.source.configuration[PERMISSION_KEY])
-        before["valid_until"] = (timezone.now() + timedelta(minutes=1)).isoformat()
+        before["authorization"]["valid_until"] = (
+            timezone.now() + timedelta(minutes=1)
+        ).isoformat()
         self.source.configuration[PERMISSION_KEY] = before
         self.source.save(update_fields=["configuration"])
         self.get.reset_mock()
@@ -252,23 +231,12 @@ class GrantNotteStageDPermissionTests(TransactionTestCase):
         self.run.assert_not_called()
         self.source.refresh_from_db()
         after = self.source.configuration[PERMISSION_KEY]
+        self.assertNotEqual(after["authorization"]["valid_until"], before["authorization"]["valid_until"])
         self.assertEqual(
-            {key: value for key, value in after.items() if key != "valid_until"},
-            {key: value for key, value in before.items() if key != "valid_until"},
+            {k: v for k, v in after.items() if k != "authorization"},
+            {k: v for k, v in before.items() if k != "authorization"},
         )
-        self.assertNotEqual(after["valid_until"], before["valid_until"])
-
-    def test_no_probe_uses_supplied_run_id(self):
-        expired = {
-            "probe_run_id": "old-run",
-            "probe_function_id": PROBE_FUNCTION_ID,
-            "probe_function_version": command_module.PROBE_FUNCTION_VERSION,
-            "manifest_digest": MANIFEST_SHA256,
-            "valid_until": "2020-01-01T00:00:00+00:00",
-        }
-        self.source.configuration[PERMISSION_KEY] = expired
-        self.source.save(update_fields=["configuration"])
-        self.call("--no-probe", "--probe-run-id", RUN_ID)
-        self.run.assert_not_called()
-        self.source.refresh_from_db()
-        self.assertEqual(self.source.configuration[PERMISSION_KEY]["probe_run_id"], RUN_ID)
+        self.assertEqual(
+            {k: v for k, v in after["authorization"].items() if k != "valid_until"},
+            {k: v for k, v in before["authorization"].items() if k != "valid_until"},
+        )

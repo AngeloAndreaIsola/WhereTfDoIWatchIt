@@ -71,6 +71,66 @@ def _is_uuid(value):
     return True
 
 
+def _text(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _valid_authorization(auth, now):
+    if not isinstance(auth, dict):
+        return None
+    required = (
+        "basis", "posture", "kill_switch_holder", "granted_by",
+        "valid_from", "valid_until",
+    )
+    if auth.get("declared") is not True:
+        return None
+    if not all(_text(auth.get(key)) for key in required):
+        return None
+    if (
+        not isinstance(auth.get("scope"), dict)
+        or not auth["scope"]
+        or not isinstance(auth.get("stop_conditions"), list)
+        or not auth["stop_conditions"]
+    ):
+        return None
+    try:
+        start = datetime.fromisoformat(auth["valid_from"])
+        stop = datetime.fromisoformat(auth["valid_until"])
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+    if timezone.is_naive(start) or timezone.is_naive(stop) or not start <= (now or timezone.now()) < stop:
+        return None
+    return (start, stop)
+
+
+def _valid_evidence(evidence, credit_request_id):
+    if not isinstance(evidence, dict):
+        return None
+    if evidence.get("function_version") != PROBE_FUNCTION_VERSION:
+        return None
+    delta = evidence.get("request_count_delta")
+    if not isinstance(delta, dict):
+        return None
+    if not all(type(delta.get(key)) is int for key in ("before", "after", "delta")):
+        return None
+    runs = evidence.get("probe_runs")
+    if not isinstance(runs, list) or not runs:
+        return None
+    for run in runs:
+        if not isinstance(run, dict):
+            return None
+        run_id = run.get("run_id")
+        if not isinstance(run_id, str) or not _is_uuid(run_id):
+            return None
+        if run.get("function_id") != PROBE_FUNCTION_ID:
+            return None
+        if run.get("function_version") != PROBE_FUNCTION_VERSION:
+            return None
+        if credit_request_id is not None and run_id == str(credit_request_id):
+            return None
+    return runs
+
+
 def _intermediary_slugs(route, intermediary):
     """Sources allowed to carry one intermediary receipt.
 
@@ -116,23 +176,21 @@ def reviewed_permission(
         return None
 
     if route is not None:
-        probe_run_id = receipt.get("probe_run_id")
         if not (
             receipt.get("intermediary") == intermediary
             and receipt.get("endpoint") == route["destination"]
             and receipt.get("transport_endpoint") == route["transport_endpoint"]
             and receipt.get("manifest_digest") == _current_manifest_digest()
-            and receipt.get("attestation") == "observed"
-            and isinstance(probe_run_id, str)
-            and _is_uuid(probe_run_id)
-            and receipt.get("probe_function_id") == PROBE_FUNCTION_ID
-            and receipt.get("probe_function_version") == PROBE_FUNCTION_VERSION
         ):
             return None
-        # A credit-read request id is never evidence of a probe run.
-        if credit_request_id is not None and probe_run_id == str(credit_request_id):
+        if "authorization" not in receipt or "evidence" not in receipt:
+            return None
+        window = _valid_authorization(receipt["authorization"], now)
+        evidence = _valid_evidence(receipt["evidence"], credit_request_id)
+        if window is None or evidence is None:
             return None
     else:
+        window = None
         # A brokered receipt cannot be replayed through the direct path.
         if receipt.get("intermediary") is not None:
             return None
@@ -147,7 +205,7 @@ def reviewed_permission(
         receipt.get("status") == "authorized"
         and all(
             isinstance(receipt.get(key), str) and 0 < len(receipt[key].strip()) <= 255
-            for key in ("evidence_reference", "reviewed_by")
+            for key in (("evidence_reference",) if route is not None else ("evidence_reference", "reviewed_by"))
         )
         and isinstance(receipt.get("countries"), list) and country in receipt["countries"]
         and isinstance(receipt.get("operations"), list)
@@ -156,13 +214,14 @@ def reviewed_permission(
     if not set(operations).issubset(set(receipt["operations"])):
         return None
 
-    try:
-        start = datetime.fromisoformat(receipt["valid_from"])
-        stop = datetime.fromisoformat(receipt["valid_until"])
-        if timezone.is_naive(start) or timezone.is_naive(stop) or not start <= (now or timezone.now()) < stop:
+    if window is None:
+        try:
+            start = datetime.fromisoformat(receipt["valid_from"])
+            stop = datetime.fromisoformat(receipt["valid_until"])
+            if timezone.is_naive(start) or timezone.is_naive(stop) or not start <= (now or timezone.now()) < stop:
+                return None
+        except (KeyError, TypeError, ValueError, OverflowError):
             return None
-    except (KeyError, TypeError, ValueError, OverflowError):
-        return None
 
     # JustWatch direct receipts and every intermediary receipt must reserve a
     # bounded rate budget. Absent or nonsensical limits fail closed. The types
