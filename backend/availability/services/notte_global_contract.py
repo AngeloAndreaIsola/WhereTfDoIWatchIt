@@ -12,6 +12,7 @@ invented, and a failed or unqueried market is never reported as unavailable.
 
 from typing import Any, Iterable, Mapping
 
+from availability.domain.models import offer_variant_key
 from availability.services.normalize import (
     normalize_justwatch_offer_type,
     normalize_justwatch_quality,
@@ -163,40 +164,25 @@ def build_offer_record(
     return record
 
 
-# Fields added to the original dedup key. Each is independently tested.
+# Previously omitted fields kept as explicit one-field-at-a-time regressions.
+# The actual key fingerprints the complete JSON observation, including new fields.
 DEDUP_ADDED_FIELDS = (
     "title", "jw_id", "object_type", "release_year",
     "audio_languages", "subtitle_languages", "video_technology", "audio_technology",
     "available_from", "available_until", "observed_at",
     "source", "intermediary", "flags",
+    "country_name", "available", "provider_technical_name", "package_node_id",
+    "offer_type", "reported_price", "price_error", "source_url", "raw_variant",
 )
 
 
-def _hashable(value: Any):
-    if isinstance(value, list):
-        return tuple(value)
-    if isinstance(value, dict):
-        return tuple(sorted((key, _hashable(item)) for key, item in value.items()))
-    return value
-
-
 def _variant_key(offer: Mapping[str, Any]):
-    """Collapse exact duplicates only; every evidence-bearing variant stays.
+    """Reuse the domain's exact JSON fingerprint, including nested variants.
 
-    The original key covered market/offer identity, provider/package, monetization,
-    presentation/quality, price and deeplink. It is extended with title identity,
-    language/technical variant, availability dates and provenance so a change in
-    any of those fields no longer collapses two records into one.
+    A selected-field key can silently discard provenance when the schema grows.
+    The full observation is already required to be JSON-serializable for v2.
     """
-    original = (
-        "country", "source_offer_id", "provider", "package_id",
-        "monetization_type", "presentation_type", "price", "currency",
-        "quality", "deeplink",
-    )
-    return tuple(
-        _hashable(offer.get(field))
-        for field in (*original, *DEDUP_ADDED_FIELDS)
-    )
+    return offer_variant_key(dict(offer))
 
 
 def dedupe_offers(offers: Iterable[Mapping[str, Any]]) -> list:
@@ -228,18 +214,33 @@ def build_envelope(
     unknown = set(statuses.values()) - MARKET_STATUSES
     if unknown:
         raise ValueError("unknown market status: " + ", ".join(sorted(map(str, unknown))))
+    for country in unsupported:
+        if statuses.get(country) in ("success_with_offers", "success_empty"):
+            raise ValueError(f"{country} is unsupported but marked successful")
+    unsupported.update(
+        country for country, status in statuses.items() if status == "unsupported_market"
+    )
 
     records = dedupe_offers(offers)
     raw_by_country = {}
     for record in records:
         raw_by_country.setdefault(record.get("country"), []).append(record)
 
-    # A completed-empty market and offers are mutually exclusive claims.
+    # Both successful statuses must agree with source-reported offer records.
     for country, status in statuses.items():
         if status == "success_empty" and raw_by_country.get(country):
             raise ValueError(f"{country} is success_empty but carries offers")
+        if (
+            status == "success_with_offers"
+            and country in requested
+            and not raw_by_country.get(country)
+        ):
+            raise ValueError(f"{country} is success_with_offers but has no offers")
 
-    scope = {country for country in requested if statuses.get(country) == "success_with_offers"}
+    scope = {
+        country for country in requested
+        if statuses.get(country) == "success_with_offers" and country not in unsupported
+    }
     excluded = [record for record in records if record.get("country") not in scope]
     records = [record for record in records if record.get("country") in scope]
     result_errors = list(errors or [])
@@ -284,7 +285,8 @@ def build_envelope(
         if row["status"] in ("not_checked", "unsupported_market")
     ]
     complete = (
-        len(completed) == len(requested)
+        bool(requested)
+        and len(completed) == len(requested)
         and not failed
         and not not_checked
         and not unsupported
@@ -311,7 +313,7 @@ def build_envelope(
             "markets_with_offers": with_offers,
             "markets_with_no_reported_offers": no_offers,
             "failed_markets": failed,
-            "unsupported_markets": sorted(unsupported | {m for m in requested if m in unsupported}),
+            "unsupported_markets": sorted(unsupported),
             "not_checked_markets": not_checked,
             "complete": complete,
             "total_offers": len(records),
