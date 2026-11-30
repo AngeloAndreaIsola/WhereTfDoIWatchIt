@@ -1,0 +1,33 @@
+{
+  "attribution": "session_links_only",
+  "charges_final": false,
+  "data": {
+    "api_key_id": "0a5c7406-75d8-4078-8111-62f77ae24344",
+    "billing_entity_id": "5c79519d-f90a-4ec1-a05e-d12a166d51f5",
+    "cache_outcome": "LIVE",
+    "capability": "monitors",
+    "classification_version": 1,
+    "delivery_tier": "origin",
+    "duration_ms": 29.432034119963646,
+    "family": "management",
+    "finished_at": "2026-11-28T23:34:12.950656Z",
+    "id": "13c0c011-6de7-45a3-8e33-fac335521646",
+    "ingested_at": "2026-11-28T23:34:13.056559Z",
+    "method": "GET",
+    "operation": "monitors.credits",
+    "org_id": null,
+    "outcome": "success",
+    "route": "/data/monitors/credit-usage",
+    "started_at": "2026-11-28T23:34:12.921224Z",
+    "status": 200,
+    "traffic_class": "unknown",
+    "user_id": "5c79519d-f90a-4ec1-a05e-d12a166d51f5"
+  },
+  "missing_attribution": [
+    "stateless_llm",
+    "provider_cost",
+    "edge_delivery_cost"
+  ],
+  "resources": [],
+  "session_ledger": []
+}
