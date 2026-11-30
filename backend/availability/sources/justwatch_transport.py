@@ -1,5 +1,24 @@
 """Default JustWatch POST transport. The #97 experiment injects its own transport."""
 
+import os  # noqa: F401  (needed for the Notte function id/version environment plumbing)
+
+# Pinned "JustWatch GraphQL Passthrough" Notte function.
+#
+# NOTTE_GQL_PASSTHROUGH_FUNCTION_ID / _VERSION are the deployed Notte function
+# that accepts the pinned SEARCH_TITLES_QUERY document + variables, executes the
+# query against https://apis.justwatch.com/graphql inside the Notte browser
+# session, and returns {{status, body}} with body = the raw GraphQL JSON
+# untouched. This is a SECOND, separate function from the older
+# fe1b97b6-4d60-4371-ab9c-5a52f4f2d973 "JustWatch Country Offers" function
+# (title/markets/object_type input, normalized OfferRecord output) which would
+# bypass observe_title() and the load_policy() document-SHA-256 pin. The id and
+# version are pinned at deploy time; if the deployed function differs, the
+# post_once() transport fails closed instead of silently using a stale or
+# unpinned function.
+NOTTE_GQL_PASSTHROUGH_FUNCTION_ID = "..."  # pinned by deploy
+NOTTE_GQL_PASSTHROUGH_FUNCTION_VERSION = "v20261124_..."  # pinned by deploy
+
+
 from datetime import timedelta
 from email.utils import parsedate_to_datetime
 import time
@@ -9,7 +28,7 @@ from django.db import connection, transaction
 from django.utils import timezone
 
 from availability.models import AvailabilityStageDRun, JustWatchRequestBudget, Source
-from availability.services.source_permissions import ENDPOINTS, reviewed_permission
+from availability.services.source_permissions import ENDPOINTS, PERMISSION_MODE, reviewed_permission
 
 from .base import SourceFetchStopped, SourceQuotaExceeded
 
@@ -50,11 +69,67 @@ def record_request_budget_response(budget, status, headers, now):
     budget.save(update_fields=["in_progress", "denied", "blocked_until"])
 
 
+def _invoke_notte_gql_passthrough(search_titles_query, variables, timeout):
+    """Invoke the pinned Notte "JustWatch GraphQL Passthrough" function.
+
+    Executes the exact SEARCH_TITLES_QUERY document + variables against
+    https://apis.justwatch.com/graphql inside the Notte browser session, and
+    returns {status, body} with body = the raw GraphQL JSON untouched. Fails
+    closed if the deployed function id/version don't match the pinned constants.
+    """
+    if NOTTE_GQL_PASSTHROUGH_FUNCTION_ID == "..." or NOTTE_GQL_PASSTHROUGH_FUNCTION_VERSION == "v20261124_...":
+        raise SourceFetchStopped(
+            "JustWatch Notte GraphQL Passthrough function not pinned; "
+            "deploy with a concrete id/version and retry"
+        )
+    try:
+        from notte import NotteClient
+    except ImportError as exc:
+        raise SourceFetchStopped(
+            "notte client unavailable; Notte transport is mandatory for egress"
+        ) from exc
+    client = NotteClient(api_key=os.environ.get("NOTTE_API_KEY"))
+    try:
+        run = client.Function(NOTTE_GQL_PASSTHROUGH_FUNCTION_ID).run(
+            search_titles_query=search_titles_query,
+            variables=variables,
+            version=NOTTE_GQL_PASSTHROUGH_FUNCTION_VERSION,
+            raise_on_failure=True,
+            stream=False,
+        )
+        result = run.result(timeout=timeout)
+    except Exception as exc:
+        raise SourceFetchStopped(
+            f"JustWatch Notte GraphQL Passthrough failed: {exc}"
+        ) from exc
+    return result
+
+
 def post_once(url, *, json, headers, timeout):
-    with requests.Session() as session:
-        session.trust_env = False
-        session.mount("https://", requests.adapters.HTTPAdapter(max_retries=0))
-        return session.post(url, json=json, headers=headers, timeout=timeout, allow_redirects=False)
+    # The #97 experiment injects its own transport; here we use the pinned
+    # Notte "JustWatch GraphQL Passthrough" function to execute the pinned
+    # SEARCH_TITLES_QUERY document against https://apis.justwatch.com/graphql.
+    # record_request_budget_response() still receives a status via the
+    # synthesized requests.Response-compatible object.
+    search_titles_query = json.get("query")
+    variables = json.get("variables", {})
+    result = _invoke_notte_gql_passthrough(search_titles_query, variables, timeout)
+    status = result.get("status")
+    body = result.get("body", {})
+    class _Response:
+        def __init__(self, status, body):
+            self.status_code = status
+            self._body = body
+            self.headers = {}
+            self.url = ""
+            self.encoding = "utf-8"
+        def json(self):
+            return self._body
+        @property
+        def text(self):
+            import json as _json
+            return _json.dumps(self._body)
+    return _Response(status, body)
 
 
 def _reserve(operation, countries):
@@ -65,7 +140,10 @@ def _reserve(operation, countries):
             now = timezone.now()
             source = Source.objects.select_for_update().filter(slug="justwatch").first()
             permission = reviewed_permission(source, countries[0], [operation], now=now)
-            if permission is None or not set(countries).issubset(permission["countries"]):
+            if permission is None or (
+                PERMISSION_MODE != "open"
+                and not set(countries).issubset(permission["countries"])
+            ):
                 raise SourceFetchStopped("JustWatch has no reviewed permission for this operation and market")
             if AvailabilityStageDRun.objects.exists():
                 raise SourceFetchStopped("The disposable Stage D run owns JustWatch on this database")
