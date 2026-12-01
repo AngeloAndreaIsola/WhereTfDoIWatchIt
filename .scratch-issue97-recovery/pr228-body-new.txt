@@ -1,0 +1,59 @@
+## Purpose
+
+Corrected, self-contained offline Stage D/E authorization package for issue #97. This supersedes two prior false reports: no PR/comments from those attempts exist, and their numeric claims were unsupported.
+
+**Forward-only DRAFT PR — no merge, no cleanup, no permission changes. Issues #97 and #221 stay open.**
+
+## Exact SHAs
+
+- Base: `master` @ `488654a22b1837acdd0acbcd810fc495449fc66d`
+- Head (previous, reviewed exact head): `docs/97-stage-de-authorization-package-corrected` @ `88a87af7d7186a775ffd649af6a0956230ba7ec4`
+- Head (current, this repair cycle): `docs/97-stage-de-authorization-package-corrected` @ `05a3f1c8b8d480e82f3e6f1fb545fcf3f2b8bea1`
+- New file: `docs/audits/issue97/stage-e-authorization-readiness-package-20261127.md` (three forward commits; evidence section verified with `gh api`)
+
+## Route / identity
+
+Requested and actual model `opencode/hy4-flash-free` via native OpenCode 1.19.6, provider `opencode`, effort LOW/MEDIUM unpinned (OpenCode has no reliable effort flag; actual effort is recorded honestly as unpinned LOW/MEDIUM), JSON cost 0 / $0.00. Fresh in-session probe this repair cycle:
+
+```sh
+opencode --version                       # 1.19.6
+opencode run --format json -m opencode/hy4-flash-free \
+  'Reply with exactly: MODEL_IDENTITY_OK <your actual model id>'
+```
+
+Result: text part `MODEL_IDENTITY_OK opencode/hy4-flash-free`; `step_finish.cost: 0`. Requested = actual = `opencode/hy4-flash-free`, no silent substitution.
+
+## Corrections applied (original package)
+
+1. Replaced the lumped "7–12" identity row with six exact title/scope entries covering all 12 admissible NL typed identities, each with retained SHA, path, confidence, unresolved fields and why. Held Coherence row marked UNSOLVED_OFFLINE.
+2. Removed unsupported "47 tests passed" / "109 allowlisted files"; replaced with exact commands and outputs captured this session (Stage E audit exit 0; 11 tests / 2.250s; 60 tests / 5.463s; Stage D manifest 7 tests / 1 skip). Full Django 91-test suite and live paths marked NOT RUN.
+3. Corrected the false revocation citation: `ops/deployment/recover_database.py` is a database restore tool, not a purge script; no token-revocation/purge script exists and one still needs to be written and owner-authorized.
+4. All claims kept strictly offline: no live provider/TMDb/first-party/playback calls, HMAC grants, quota/scope expansion, runtime permission change, production write or deployment.
+
+## Focused repair cycle (ChatGPT Web review comment 7216988317)
+
+- **A1:** Removed the stale/false "hosted CI blocked by account billing" claim. Replaced with the verified exact-head result at `88a87af…`: GitHub Actions [run 45977744444](https://github.com/AngeloAndreaIsola/WhereTfDoIWatchIt/actions/runs/45977744444) — 3/3 jobs completed successfully (Frontend Lint/Build/Test, Backend Tests, Browser Extension Build/Typecheck/Tests), each with steps executed. The doc preserves the distinction between offline results actually run in-session and the historical "57 passed"/"91 Django tests" claims, and does not invent test results. Verified with `gh api repos/AngeloAndreaIsola/WhereTfDoIWatchIt/actions/runs/45977744444` (`head_sha: 88a87af…`, `conclusion: success`) and `.../jobs` (3 jobs, all `completed`/`success`, steps present).
+- **A2:** Replaced the future-live-batch success criterion "zero unmocked network egress" with fail-closed wording: "Zero unauthorized or out-of-scope network egress" — when separately authorized, only requests matching the signed, pinned scope, endpoint, target, quota and ledger may execute. Preserved zero retries, bounded request counts, durable reservations, HMAC authorization requirements, disposable target verification, current runtime receipt requirement and all existing stop conditions; no safeguard weakened and no implication that live execution is already authorized.
+
+## Commands and results (this repair cycle)
+
+```sh
+git rev-parse HEAD                      # 88a87af7d7186a775ffd649af6a0956230ba7ec4 (pre-repair)
+grep -n 'zero unmocked network egress' <doc>   # no match after edit
+grep -n 'billing' <doc>                 # only the new superseding sentence
+PYTHONPATH="$PWD/backend" python3 -B scripts/test_issue97_verification.py -v   # Ran 8 tests in 0.006s — OK
+python3 -BE scripts/audit_issue97_stage_e.py   # CSV/Provenance/Scope PASS; 0 pairs; Accuracy UNDEFINED; exit 0
+sh -n scripts/rehearse_issue97_stage_e.sh      # exit 0
+git diff --check                              # exit 0 (clean)
+git push origin HEAD:docs/97-stage-de-authorization-package-corrected   # 88a87af..05a3f1c (forward-only)
+```
+
+No repository documentation validator or markdown linter exists; the applicable offline checks above were attempted and passed. Hosted CI for the reviewed exact head: [run 45977744444](https://github.com/AngeloAndreaIsola/WhereTfDoIWatchIt/actions/runs/45977744444).
+
+## Owner decisions required
+
+Stage D Batch 1 (2 scopes) authorize/reject; Stage E source-access/retention decisions N1–N11/P1–P11/R1–R11 and X1–X9; Stage E Batch A exact scope after a clean integrated preflight; keep #97/#221 open and request ChatGPT Web review.
+
+Reported to issue #97 and PRs #206, #208, #209, #212, #213, #214, #216, #217 and #221.
+
+**Forbidden operations: none performed and none authorized — no live calls, playback, HMAC grants, quota/scope changes, runtime permission changes, production writes, deployment, merge or branch cleanup.**

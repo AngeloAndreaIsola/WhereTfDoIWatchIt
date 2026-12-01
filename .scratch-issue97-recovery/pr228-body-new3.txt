@@ -1,0 +1,52 @@
+## Purpose
+
+Corrected, self-contained offline Stage D/E authorization package for issue #97. This supersedes two prior false reports: no PR/comments from those attempts exist, and their numeric claims were unsupported.
+
+**Forward-only DRAFT PR — no merge, no cleanup, no permission changes. Issues #97 and #221 stay open.**
+
+## Exact SHAs and hosted CI chronology
+
+- Base: `master` @ `488654a22b1837acdd0acbcd810fc495449fc66d`
+- Historically reviewed pre-repair head: `88a87af7d7186a775ffd649af6a0956230ba7ec4` — [run 45977744444](https://github.com/AngeloAndreaIsola/WhereTfDoIWatchIt/actions/runs/45977744444) (3/3 SUCCESS). Not the exact head of this PR.
+- Post-first-repair head: `05a3f1c8b8d480e82f3e6f1fb545fcf3f2b8bea1` — [run 45993985854](https://github.com/AngeloAndreaIsola/WhereTfDoIWatchIt/actions/runs/45993985854) (3/3 SUCCESS). A prior revision, not the exact current head.
+- Head reviewed by Agent C: `af9f70a8788c461ea35e176a0b5548f54a445327` — [run 45996466451](https://github.com/AngeloAndreaIsola/WhereTfDoIWatchIt/actions/runs/45996466451) (3/3 SUCCESS: Backend Tests, Frontend Lint/Build/Test, Browser Extension Build/Typecheck/Tests; steps executed). Latest verified CI run for this branch.
+- Current head (this continuation): `docs/97-stage-de-authorization-package-corrected` @ `03cd860f310bc28f93cd307538eeb3bab853ae63`. This is a one-line docs-only correction; no CI run for it had been published at update time. Any later exact-current-head status must be read from the PR's GitHub checks.
+- New file: `docs/audits/issue97/stage-e-authorization-readiness-package-20261127.md` (five forward commits)
+
+## Route / identity
+
+Requested and actual model `opencode/hy4-flash-free` via native OpenCode 1.19.6, provider `opencode`, effort LOW/MEDIUM unpinned (OpenCode has no reliable effort flag; actual effort recorded honestly as unpinned LOW/MEDIUM), JSON cost 0 / $0.00. Fresh in-session probe: `MODEL_IDENTITY_OK opencode/hy4-flash-free`, `step_finish.cost: 0`. Requested = actual, no silent substitution.
+
+## Corrections applied (original package)
+
+1. Replaced the lumped "7–12" identity row with six exact title/scope entries covering all 12 admissible NL typed identities, each with retained SHA, path, confidence, unresolved fields and why. Held Coherence row marked UNSOLVED_OFFLINE.
+2. Removed unsupported "47 tests passed" / "109 allowlisted files"; replaced with exact commands and outputs captured this session. Full Django 91-test suite and live paths marked NOT RUN.
+3. Corrected the false revocation citation: `ops/deployment/recover_database.py` is a database restore tool, not a purge script; no token-revocation/purge script exists and one still needs to be written and owner-authorized.
+4. All claims kept strictly offline: no live provider/TMDb/first-party/playback calls, HMAC grants, quota/scope expansion, runtime permission change, production write or deployment.
+
+## Repair cycles
+
+- ChatGPT Web review comment 7216988317: removed the stale "hosted CI blocked by account billing" claim; changed "zero unmocked network egress" to fail-closed "Zero unauthorized or out-of-scope network egress" bound to signed/pinned scope, endpoint, target, quota and ledger; all safeguards retained.
+- Agent C first pass: corrected §6 `git diff --check base→HEAD` claim from false "exit 0" to reproduced exit 2 (three trailing-whitespace findings on lines 3–5, intentional Markdown hard breaks); `HEAD^ HEAD` and working-tree checks exit 0.
+- Agent C re-review: §7 now cites the exact current head at time of review `af9f70a…`/run 45996466451, with `05a3f1c…` and `88a87af…` explicitly labelled earlier revisions; this continuation changes only that paragraph, nothing else.
+
+## Commands and results (this continuation)
+
+```sh
+git diff --check HEAD^ HEAD                    # exit 0
+git diff --check                               # exit 0 (working tree)
+git diff --check 488654a22b1837acdd0acbcd810fc495449fc66d HEAD   # exit 2 (3 pre-existing trailing-whitespace findings, lines 3-5)
+git push origin HEAD:docs/97-stage-de-authorization-package-corrected   # af9f70a..03cd860 (forward-only)
+gh api repos/.../actions/runs/45996466451      # head_sha=af9f70a…, conclusion=success
+gh api repos/.../actions/runs/45996466451/jobs # 3 jobs, all success, steps executed
+```
+
+No documentation validator/markdown linter exists in the repo; applicable checks above were attempted and recorded honestly.
+
+## Owner decisions required
+
+Stage D Batch 1 (2 scopes) authorize/reject; Stage E source-access/retention decisions N1–N11/P1–P11/R1–R11 and X1–X9; Stage E Batch A exact scope after a clean integrated preflight; keep #97/#221 open and request ChatGPT Web review.
+
+Reported to issue #97 and PRs #206, #208, #209, #212, #213, #214, #216, #217 and #221.
+
+**Forbidden operations: none performed and none authorized — no live calls, playback, HMAC grants, quota/scope changes, runtime permission changes, production writes, deployment, merge or branch cleanup.**
