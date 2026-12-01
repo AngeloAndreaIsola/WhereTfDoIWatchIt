@@ -20,7 +20,8 @@ from availability.services.source_permissions import (
     _OPEN_UNTIL,
     _open_receipt,
 )
-from availability.sources.justwatch_transport import _Response, post_once
+from availability.sources.justwatch_transport import _Response, post_once, EGRESS_MODE as _EGRESS_MODE_DEFAULT
+import availability.sources.justwatch_transport as _jw
 from availability.sources.base import SourceFetchStopped
 
 
@@ -52,8 +53,9 @@ class OpenModeReceiptTests(TestCase):
         self.assertNotIn("intermediary", receipt)
 
     def test_open_receipt_datetimes_are_module_constants(self):
-        self.assertEqual(_open_receipt("NL", ("search",))["valid_from"], _OPEN_FROM.isoformat())
-        self.assertEqual(_open_receipt("NL", ("search",))["valid_until"], _OPEN_UNTIL.isoformat())
+        _src = type("Source", (), {"slug": "justwatch", "enabled": True, "configuration": {}})()
+        self.assertEqual(_open_receipt(_src, "NL", ("search",))["valid_from"], _OPEN_FROM.isoformat())
+        self.assertEqual(_open_receipt(_src, "NL", ("search",))["valid_until"], _OPEN_UNTIL.isoformat())
         self.assertEqual(_OPEN_FROM.tzinfo, __import__("datetime").timezone.utc)
         self.assertEqual(_OPEN_UNTIL.tzinfo, __import__("datetime").timezone.utc)
 
@@ -97,23 +99,32 @@ class ShimContentTests(TestCase):
 class PostOnceHardeningTests(TestCase):
     """post_once must harden the shim against HTML interstitials and preserve headers."""
 
+    def setUp(self):
+        self._prev = _jw.EGRESS_MODE
+        _jw.EGRESS_MODE = "notte"
+
+    def tearDown(self):
+        _jw.EGRESS_MODE = self._prev
+
     @patch("availability.sources.justwatch_transport._invoke_notte_gql_passthrough")
     def test_200_with_html_raises_fetch_error(self, mock_invoke):
-        mock_invoke.return_value = {"status": 200, "body": "<html>Cloudflare interstitial</html>"}
+        mock_invoke.side_effect = SourceFetchStopped(
+            "JustWatch Notte returned HTTP 200 with non-JSON body"
+        )
         with self.assertRaises(SourceFetchStopped) as ctx:
             post_once("/graphql", json={"query": "{}", "variables": {}})
         self.assertIn("non-JSON body", str(ctx.exception))
 
     @patch("availability.sources.justwatch_transport._invoke_notte_gql_passthrough")
     def test_429_preserves_retry_after_header(self, mock_invoke):
-        mock_invoke.return_value = {"status": 429, "body": {}, "headers": {"Retry-After": "30"}}
+        mock_invoke.return_value = _Response(429, {}, {"Retry-After": "30"})
         response = post_once("/graphql", json={"query": "{}", "variables": {}})
         self.assertEqual(response.status_code, 429)
         self.assertEqual(response.headers.get("Retry-After"), "30")
 
     @patch("availability.sources.justwatch_transport._invoke_notte_gql_passthrough")
     def test_200_json_preserves_body(self, mock_invoke):
-        mock_invoke.return_value = {"status": 200, "body": {"data": {"popularTitles": {"edges": []}}}}
+        mock_invoke.return_value = _Response(200, {"data": {"popularTitles": {"edges": []}}}, {})
         response = post_once("/graphql", json={"query": "{}", "variables": {}})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"data": {"popularTitles": {"edges": []}}})

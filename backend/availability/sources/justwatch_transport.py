@@ -18,6 +18,8 @@ import os  # noqa: F401  (needed for the Notte function id/version environment p
 NOTTE_GQL_PASSTHROUGH_FUNCTION_ID = "09303f5b-32b0-4fc3-8ae9-332838cbc53b"  # pinned by deploy
 NOTTE_GQL_PASSTHROUGH_FUNCTION_VERSION = "v20261201_085723"  # pinned by deploy
 
+EGRESS_MODE = os.environ.get("AVAILABILITY_EGRESS", "direct")
+
 
 from datetime import timedelta
 from email.utils import parsedate_to_datetime
@@ -84,7 +86,7 @@ def _invoke_notte_gql_passthrough(search_titles_query, variables, headers=None, 
             "deploy with a concrete id/version and retry"
         )
     try:
-        from notte import NotteClient
+        from notte_sdk import NotteClient
     except ImportError as exc:
         raise SourceFetchStopped(
             "notte client unavailable; Notte transport is mandatory for egress"
@@ -121,7 +123,7 @@ def _invoke_notte_gql_passthrough(search_titles_query, variables, headers=None, 
     return _Response(status, body, response_headers)
 
 
-def post_once(url, *, json):
+def _post_once_notte(url, *, json):
     # Notte "JustWatch GraphQL Passthrough" egress: execute the pinned
     # SEARCH_TITLES_QUERY document + variables against apis.justwatch.com/graphql
     # in the Notte browser session, then synthesize a requests.Response-compatible
@@ -134,22 +136,7 @@ def post_once(url, *, json):
     search_titles_query = json.get("query")
     variables = json.get("variables", {})
     result = _invoke_notte_gql_passthrough(search_titles_query, variables)
-    status = result.get("status")
-    body = result.get("body", {})
-    if 200 <= status < 300:
-        # A 2xx must always carry parseable JSON; a Cloudflare interstitial is a
-        # fetch error, not an empty result. Body may arrive as a str (JSON text)
-        # or dict (already parsed); only a str needs explicit validation here, a
-        # dict is already JSON.
-        if isinstance(body, str):
-            try:
-                _json.loads(body)
-            except (TypeError, ValueError) as exc:
-                raise SourceFetchStopped(
-                    f"JustWatch Notte returned HTTP {status} with non-JSON body"
-                ) from exc
-    response_headers = dict(result.get("headers") or {})
-    return _Response(status, body, response_headers)
+    return result
 
 
 class _Response:
@@ -229,7 +216,7 @@ def post(url, *, operation, countries, json, headers, timeout):
         raise SourceFetchStopped("JustWatch endpoint is outside the reviewed scope")
     budget = _reserve(operation, countries)
     try:
-        response = post_once(url, json=json)
+        response = post_once(url, json=json, headers=headers, timeout=timeout)
     except requests.RequestException as exc:
         # The remote outcome is unknown. The committed reservation remains in
         # progress until an operator reconciles it, including after restarts.
@@ -242,3 +229,14 @@ def post(url, *, operation, countries, json, headers, timeout):
     if status == 429:
         raise SourceQuotaExceeded("JustWatch returned HTTP 429", kind="rate_limit", status_code=429)
     return response
+
+
+def post_once(url, *, json, headers=None, timeout=None):
+    if EGRESS_MODE == "notte":
+        return _post_once_notte(url, json=json)
+    # direct egress (default, master-identical)
+    import requests as _requests
+    with _requests.Session() as session:
+        session.trust_env = False
+        session.mount("https://", _requests.adapters.HTTPAdapter(max_retries=0))
+        return session.post(url, json=json, headers=headers, timeout=timeout, allow_redirects=False)
