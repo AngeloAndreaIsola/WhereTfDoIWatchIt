@@ -31,7 +31,7 @@ from django.db import connection, transaction
 from django.utils import timezone
 
 from availability.models import AvailabilityStageDRun, JustWatchRequestBudget, Source
-from availability.services.source_permissions import ENDPOINTS, PERMISSION_MODE, reviewed_permission
+from availability.services.source_permissions import ENDPOINTS, reviewed_permission
 
 from .base import SourceFetchStopped, SourceQuotaExceeded
 
@@ -182,15 +182,14 @@ class _Response:
 def _reserve(operation, countries):
     if connection.in_atomic_block:
         raise SourceFetchStopped("JustWatch requires a durable pre-send reservation")
+    if not countries:
+        raise SourceFetchStopped("JustWatch requires an explicit market")
     while True:
         with transaction.atomic():
             now = timezone.now()
             source = Source.objects.select_for_update().filter(slug="justwatch").first()
             permission = reviewed_permission(source, countries[0], [operation], now=now)
-            if permission is None or (
-                PERMISSION_MODE != "open"
-                and not set(countries).issubset(permission["countries"])
-            ):
+            if permission is None or not set(countries).issubset(permission["countries"]):
                 raise SourceFetchStopped("JustWatch has no reviewed permission for this operation and market")
             if AvailabilityStageDRun.objects.exists():
                 raise SourceFetchStopped("The disposable Stage D run owns JustWatch on this database")

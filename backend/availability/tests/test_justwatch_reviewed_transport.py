@@ -1,12 +1,14 @@
 from unittest.mock import Mock, patch
 
 import requests
-from django.test import TransactionTestCase
+from django.test import TransactionTestCase, override_settings
 
 from availability.models import JustWatchRequestBudget, Source
 from availability.services.source_permissions import PERMISSION_KEY
+from availability.services.source_permissions import ENDPOINTS
 from availability.sources.base import SourceFetchStopped, SourceQuotaExceeded
 from availability.sources.justwatch_client import JustWatchClient
+from availability.sources.justwatch_transport import post
 from tracker.tests.availability_factories import reviewed_test_sources
 
 
@@ -78,3 +80,36 @@ class ReviewedJustWatchTransportTests(TransactionTestCase):
                 self.assertTrue(JustWatchRequestBudget.objects.get().in_progress)
                 JustWatchRequestBudget.objects.all().delete()
                 self.send.reset_mock()
+
+    @override_settings(DEBUG=True)
+    def test_local_open_mode_is_budgeted_and_rejects_mixed_markets(self):
+        with patch("availability.services.source_permissions.PERMISSION_MODE", "open"):
+            Source.objects.filter(slug="justwatch").update(configuration={})
+            with self.assertRaises(SourceFetchStopped):
+                post(
+                    ENDPOINTS["justwatch"], operation="search",
+                    countries=["NL", "US"], json={}, headers={}, timeout=2,
+                )
+            self.assertFalse(JustWatchRequestBudget.objects.exists())
+            self.search("NL")
+            self.assertEqual(JustWatchRequestBudget.objects.get().attempts, 1)
+            self.assertEqual(
+                JustWatchRequestBudget.objects.get().evidence_reference,
+                "local-dev:justwatch-nl",
+            )
+
+    @override_settings(DEBUG=False)
+    def test_production_keeps_strict_permissions_even_if_open_is_configured(self):
+        with patch("availability.services.source_permissions.PERMISSION_MODE", "open"):
+            Source.objects.filter(slug="justwatch").update(configuration={})
+            with self.assertRaises(SourceFetchStopped):
+                self.search("NL")
+            self.send.assert_not_called()
+            self.assertFalse(JustWatchRequestBudget.objects.exists())
+
+    @override_settings(DEBUG=False)
+    def test_production_still_honors_real_reviewed_receipts(self):
+        with patch("availability.services.source_permissions.PERMISSION_MODE", "open"):
+            self.search("NL")
+        self.send.assert_called_once()
+        self.assertEqual(JustWatchRequestBudget.objects.get().attempts, 1)

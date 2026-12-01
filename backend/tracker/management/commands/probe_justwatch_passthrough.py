@@ -3,18 +3,19 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 import traceback
 from datetime import datetime, timezone as stdlib_timezone
 from pathlib import Path
 
+from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
 from availability.sources import ContentRequest, source_registry
 from tracker.models import Movie
 
-EVIDENCE_DIR = Path("docs/probes")
+# Keep new diagnostic evidence out of the tracked documentation tree.
+EVIDENCE_DIR = Path("runs/justwatch-probes")
 SECRET_HEADERS = {"authorization", "x-api-key", "apikey", "cookie", "x-rapidapi-key"}
 
 VERDICTS = {
@@ -39,8 +40,13 @@ def _collect_tmdb_ids(payload):
     def walk(node):
         if isinstance(node, dict):
             for key, value in node.items():
-                if key in ("tmdbId", "tmdb_id") and isinstance(value, int):
-                    found.add(value)
+                if key in ("tmdbId", "tmdb_id"):
+                    if type(value) is int and value > 0:
+                        found.add(value)
+                    elif isinstance(value, str) and value.isdecimal() and len(value) <= 18:
+                        parsed = int(value)
+                        if parsed > 0:
+                            found.add(parsed)
                 else:
                     walk(value)
         elif isinstance(node, list):
@@ -110,7 +116,9 @@ class Command(BaseCommand):
 
     def _movie(self, options):
         if options["tmdb_id"]:
-            movie = Movie.objects.filter(tmdb_id=options["tmdb_id"]).first()
+            movie = Movie.objects.filter(
+                tmdb_id=options["tmdb_id"], content_type=options["content_type"]
+            ).first()
             if movie:
                 return movie
             if not options["title"]:
@@ -131,6 +139,42 @@ class Command(BaseCommand):
         if not resolved:
             raise CommandError("no country given and none in preferences")
         return resolved.upper()
+
+    def _send_raw_query(self, *, query, variables, movie, country):
+        """Use the same documented, budgeted client route as normal title fetches."""
+        from availability.sources.justwatch_client import (
+            DEFAULT_HEADERS,
+            DEFAULT_TIMEOUT,
+            GRAPHQL_URL,
+            SEARCH_TITLES_QUERY,
+            _requests_post,
+        )
+
+        expected_type = "MOVIE" if movie.content_type == "movie" else "SHOW"
+        if query != SEARCH_TITLES_QUERY:
+            raise CommandError("raw probes require the exact reviewed GetSearchTitles document")
+        if not isinstance(variables, dict) or variables.get("country") != country:
+            raise CommandError("raw probe country must match the explicitly requested country")
+        if type(variables.get("first")) is not int or not 1 <= variables["first"] <= 20:
+            raise CommandError("raw probe page size must be between 1 and 20")
+        if variables.get("offset") not in (None, 0):
+            raise CommandError("raw probe offset must be zero")
+        for filter_name in ("popularTitlesFilter", "searchTitlesFilter"):
+            title_filter = variables.get(filter_name)
+            if not isinstance(title_filter, dict) or (
+                title_filter.get("searchQuery") != movie.title
+                or title_filter.get("objectTypes") != [expected_type]
+            ):
+                raise CommandError(f"raw probe {filter_name} must target this exact title/type")
+
+        payload = {
+            "query": query,
+            "operationName": "GetSearchTitles",
+            "variables": variables,
+        }
+        return _requests_post(
+            GRAPHQL_URL, json=payload, headers=DEFAULT_HEADERS, timeout=DEFAULT_TIMEOUT
+        )
 
     def _install_recorder(self, captured):
         import availability.sources.justwatch_transport as transport
@@ -162,12 +206,16 @@ class Command(BaseCommand):
         return originals
 
     def handle(self, *args, **options):
-        from availability.services.source_permissions import ENDPOINTS; PERMISSION_MODE = __import__("os").environ.get("AVAILABILITY_PERMISSION_MODE","strict")
+        from availability.services.source_permissions import PERMISSION_MODE
         import availability.sources.justwatch_transport as transport
 
+        if not settings.DEBUG:
+            raise CommandError("Notte diagnostics are local/development-only (DJANGO_DEBUG=1 required)")
+        if options["force"]:
+            raise CommandError("--force cannot bypass the egress or reviewed-document guards")
         egress = getattr(transport, "EGRESS_MODE", None)
-        if egress != "notte" and not options["force"]:
-            raise CommandError(f"AVAILABILITY_EGRESS is {egress!r}; re-run with -e AVAILABILITY_EGRESS=notte or --force")
+        if egress != "notte":
+            raise CommandError(f"AVAILABILITY_EGRESS is {egress!r}; set AVAILABILITY_EGRESS=notte")
         if PERMISSION_MODE != "open":
             self.stderr.write(f"warning: AVAILABILITY_PERMISSION_MODE is {PERMISSION_MODE!r}")
 
@@ -178,8 +226,8 @@ class Command(BaseCommand):
 
         policy = self._policy()
         pinned = policy.get("document_sha256")
-        if pinned and pinned != query_hash and not options["force"]:
-            raise CommandError("document drift; pass --force")
+        if pinned and pinned != query_hash:
+            raise CommandError("document drift; re-review the query before probing")
 
         if options["clear_cache"]:
             from tracker.models import TitleAvailabilityCheck
@@ -200,15 +248,17 @@ class Command(BaseCommand):
         try:
             if options["raw"]:
                 variables = json.loads(options["variables"])
-                payload = {"query": query, "variables": variables}
+                payload = {"query": query, "operationName": "GetSearchTitles", "variables": variables}
                 captured["payload"] = payload
-                captured["url"] = policy.get("endpoint") or "https://apis.justwatch.com/graphql"
-                headers = getattr(transport, "DEFAULT_HEADERS", {})
-                timeout = getattr(transport, "DEFAULT_TIMEOUT", 30)
-                response = transport.post_once(captured["url"], json=payload, headers=headers, timeout=timeout)
+                from availability.sources.justwatch_client import GRAPHQL_URL
+                captured["url"] = GRAPHQL_URL
+                response = self._send_raw_query(
+                    query=query, variables=variables, movie=movie, country=country
+                )
                 captured["status"] = response.status_code
                 captured["body"] = response.text
-                captured["headers"] = dict(headers)
+                from availability.sources.justwatch_client import DEFAULT_HEADERS
+                captured["headers"] = dict(DEFAULT_HEADERS)
             else:
                 originals = self._install_recorder(captured)
                 try:
@@ -232,7 +282,7 @@ class Command(BaseCommand):
             "forwarded_variable_keys": sorted(variables) if isinstance(variables, dict) else None,
             "query_sha256_sent": _sha(payload.get("query", "")) if isinstance(payload, dict) else None,
             "status": captured.get("status"), "body_sha256": _sha(body),
-            "body_length": len(body), "body": body,
+            "body_length": len(body),
         })
 
         try:
@@ -262,10 +312,8 @@ class Command(BaseCommand):
             other = options["diff_country"].strip().upper()
             mutated = {k: (other if k.lower() == "country" else v) for k, v in variables.items()}
             self.stdout.write(f"\ndiff: same payload with country={other}")
-            response = transport.post_once(
-                captured["url"], json={"query": payload["query"], "variables": mutated},
-                headers=getattr(transport, "DEFAULT_HEADERS", {}),
-                timeout=getattr(transport, "DEFAULT_TIMEOUT", 30),
+            response = self._send_raw_query(
+                query=payload["query"], variables=mutated, movie=movie, country=other,
             )
             try:
                 other_ids = sorted(_collect_tmdb_ids(json.loads(response.text)))

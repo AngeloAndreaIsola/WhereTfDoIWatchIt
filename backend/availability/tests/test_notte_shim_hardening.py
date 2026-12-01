@@ -9,29 +9,32 @@ that were not covered by the pre-existing reviewed-transport suite:
   * shim exposes .content as bytes and observe_title still parses a real fixture
 """
 
-import json
 from unittest.mock import patch
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
-from availability.services.source_permissions import PERMISSION_MODE, reviewed_permission
+from availability.services.source_permissions import reviewed_permission
 from availability.services.source_permissions import (
     _OPEN_FROM,
     _OPEN_UNTIL,
+    _DEV_MAX_REQUESTS,
+    _DEV_MIN_INTERVAL_SECONDS,
     _open_receipt,
 )
-from availability.sources.justwatch_transport import _Response, post_once, EGRESS_MODE as _EGRESS_MODE_DEFAULT
+from availability.sources.justwatch_transport import _Response, post_once
 import availability.sources.justwatch_transport as _jw
 from availability.sources.base import SourceFetchStopped
 
 
+@override_settings(DEBUG=True)
 class OpenModeReceiptTests(TestCase):
-    """Open mode returns a receipt with no 'intermediary' key."""
+    """Development open mode is narrowly scoped and preserves budget limits."""
 
     def setUp(self):
         import availability.services.source_permissions as sp
-        self._orig = sp.PERMISSION_MODE
-        sp.PERMISSION_MODE = "open"
+        patcher = patch.object(sp, "PERMISSION_MODE", "open")
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.source = type(
             "Source",
             (),
@@ -42,15 +45,27 @@ class OpenModeReceiptTests(TestCase):
             },
         )()
 
-    def tearDown(self):
-        import availability.services.source_permissions as sp
-        sp.PERMISSION_MODE = self._orig
-
     def test_receipt_has_no_intermediary_key(self):
         receipt = reviewed_permission(self.source, "NL", ("search",))
         self.assertIsNotNone(receipt)
         self.assertEqual(receipt["status"], "authorized")
         self.assertNotIn("intermediary", receipt)
+        self.assertEqual(receipt["countries"], ["NL"])
+        self.assertEqual(receipt["maximum_requests"], _DEV_MAX_REQUESTS)
+        self.assertEqual(receipt["minimum_interval_seconds"], _DEV_MIN_INTERVAL_SECONDS)
+
+    def test_open_mode_cannot_authorize_other_sources_markets_or_operations(self):
+        self.assertIsNone(reviewed_permission(self.source, "US", ("search",)))
+        self.assertIsNone(reviewed_permission(self.source, "NL", ("catalogue",)))
+        other = type("Source", (), {"slug": "watchmode", "enabled": True, "configuration": {}})()
+        self.assertIsNone(reviewed_permission(other, "NL", ("search",)))
+        disabled = type("Source", (), {"slug": "justwatch", "enabled": False, "configuration": {}})()
+        self.assertIsNone(_open_receipt(disabled, "NL", ("search",)))
+
+    @override_settings(DEBUG=False)
+    def test_production_ignores_open_mode_and_requires_a_real_receipt(self):
+        self.assertIsNone(reviewed_permission(self.source, "NL", ("search",)))
+        self.assertIsNone(_open_receipt(self.source, "NL", ("search",)))
 
     def test_open_receipt_datetimes_are_module_constants(self):
         _src = type("Source", (), {"slug": "justwatch", "enabled": True, "configuration": {}})()
@@ -64,7 +79,10 @@ class StrictModeReceiptTests(TestCase):
     """Strict mode still returns None when no receipt exists."""
 
     def setUp(self):
-        PERMISSION_MODE = "strict"
+        import availability.services.source_permissions as sp
+        patcher = patch.object(sp, "PERMISSION_MODE", "strict")
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def test_receipt_is_none_without_configuration(self):
         source = type("Source", (), {"slug": "justwatch", "enabled": True, "configuration": {}})()
