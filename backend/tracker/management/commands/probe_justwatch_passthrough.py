@@ -323,7 +323,7 @@ class Command(BaseCommand):
             record["diff_tmdb_ids"] = other_ids
             self.stdout.write(f"tmdbIds {other}  {other_ids}")
             if other_ids == record["tmdb_ids"]:
-                self.stdout.write("identical sets — country is not reaching the query")
+                self.stdout.write("identical sets are inconclusive; inspect country forwarding and offer evidence")
 
         if options["write"]:
             from availability.services.refresh import AvailabilityRefreshService

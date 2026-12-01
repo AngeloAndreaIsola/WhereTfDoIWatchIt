@@ -9,9 +9,11 @@ that were not covered by the pre-existing reviewed-transport suite:
   * shim exposes .content as bytes and observe_title still parses a real fixture
 """
 
+from datetime import timedelta
 from unittest.mock import patch
 
 from django.test import TestCase, override_settings
+from django.utils import timezone
 
 from availability.services.source_permissions import reviewed_permission
 from availability.services.source_permissions import (
@@ -92,6 +94,25 @@ class StrictModeReceiptTests(TestCase):
         self.assertIsNone(reviewed_permission(None, "NL", ("search",)))
         mock_source = type("Source", (), {"slug": "justwatch", "enabled": False, "configuration": {}})()
         self.assertIsNone(reviewed_permission(mock_source, "NL", ("search",)))
+
+    def test_strict_mode_accepts_a_current_reviewed_receipt(self):
+        now = timezone.now()
+        receipt = {
+            "status": "authorized",
+            "endpoint": "https://apis.justwatch.com/graphql",
+            "evidence_reference": "reviewed-fixture",
+            "reviewed_by": "test-reviewer",
+            "countries": ["NL"], "operations": ["search"],
+            "valid_from": (now - timedelta(hours=1)).isoformat(),
+            "valid_until": (now + timedelta(hours=1)).isoformat(),
+            "maximum_requests": 6,
+            "minimum_interval_seconds": 5.0,
+        }
+        source = type("Source", (), {
+            "slug": "justwatch", "enabled": True,
+            "configuration": {"outbound_availability_permission": receipt},
+        })()
+        self.assertEqual(reviewed_permission(source, "NL", ("search",), now=now), receipt)
 
 
 class ShimContentTests(TestCase):

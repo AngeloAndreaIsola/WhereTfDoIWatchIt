@@ -1,7 +1,7 @@
 """Operator-reviewed outbound permissions for application availability checks."""
 
 import os
-from datetime import timedelta
+from datetime import datetime, timedelta
 from math import isfinite
 from typing import Mapping
 
