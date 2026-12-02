@@ -1,5 +1,7 @@
 """Version-2 global extraction contract: pure, offline coverage tests."""
 
+from decimal import Decimal
+
 from django.test import SimpleTestCase
 
 from availability.services.notte_global_contract import (
@@ -237,6 +239,240 @@ class NotteGlobalContractTests(SimpleTestCase):
         self.assertEqual(
             {error["country"] for error in envelope["errors"]}, {"DE", "IT"}
         )
+
+    def test_malformed_market_inputs_are_rejected(self):
+        for bad in (None, 7, [["nl"]], {"nl": "Netherlands"}, b"NL"):
+            with self.subTest(markets=bad):
+                with self.assertRaises(ValueError):
+                    resolve_markets(bad, ["NL"])
+        for bad in (["NL", None], ["NL", 7], ["NL", ["IT"]], ["USA"], ["N1"]):
+            with self.subTest(markets=bad):
+                with self.assertRaises(ValueError):
+                    resolve_markets(bad, ["NL"])
+        with self.assertRaises(ValueError):
+            resolve_markets("NL,USA", ["NL"])
+        with self.assertRaises(ValueError):
+            resolve_markets("all_supported", ["NL", None])
+
+    def test_offer_country_must_be_iso_alpha_two(self):
+        for country in (None, "", "NLD", 12):
+            with self.subTest(country=country):
+                with self.assertRaises(ValueError):
+                    build_offer_record(raw(country=country), IDENTITY)
+
+    def test_typed_identity_does_not_preserve_bad_scalar_types(self):
+        typed = build_offer_record(
+            raw(release_year="1999", jw_id=10, object_type="TV-Show"),
+            IDENTITY,
+        )
+        self.assertEqual(typed["release_year"], 1999)
+        self.assertEqual(typed["jw_id"], "10")
+        self.assertEqual(typed["object_type"], "tv-show")
+
+        bad = build_offer_record(
+            raw(release_year="not-a-year", object_type="banana"),
+            IDENTITY,
+        )
+        self.assertIsNone(bad["release_year"])
+        self.assertEqual(bad["object_type"], "UNKNOWN")
+        self.assertIn("release_year_not_integer", bad["flags"])
+
+        bool_year = build_offer_record(raw(release_year=True), IDENTITY)
+        self.assertIsNone(bool_year["release_year"])
+
+    def test_envelope_types_identity_block(self):
+        envelope = build_envelope(
+            query={"title": "The Matrix"},
+            identity={
+                "title": " The Matrix ",
+                "jw_id": 10,
+                "object_type": "Movie",
+                "release_year": "1999",
+            },
+            requested_markets=["NL"],
+            market_statuses={"NL": "success_with_offers"},
+            offers=[build_offer_record(raw(), IDENTITY)],
+        )
+        self.assertEqual(envelope["identity"]["title"], "The Matrix")
+        self.assertEqual(envelope["identity"]["jw_id"], "10")
+        self.assertEqual(envelope["identity"]["object_type"], "movie")
+        self.assertEqual(envelope["identity"]["release_year"], 1999)
+
+    def test_price_validity_and_currency_are_honest(self):
+        decimal = build_offer_record(raw(price=Decimal("8.99"), currency="eur"), IDENTITY)
+        self.assertEqual(decimal["price"], 8.99)
+        self.assertEqual(decimal["currency"], "EUR")
+        self.assertIsNone(decimal["price_error"])
+
+        for invalid in (True, float("nan"), float("inf"), -1.5, "8,99"):
+            with self.subTest(price=invalid):
+                record = build_offer_record(raw(price=invalid), IDENTITY)
+                self.assertIsNone(record["price"])
+                self.assertEqual(record["price_error"], "no numeric price reported")
+
+        bad_currency = build_offer_record(raw(price=8.99, currency="EURO"), IDENTITY)
+        self.assertEqual(bad_currency["price"], 8.99)
+        self.assertIsNone(bad_currency["currency"])
+        self.assertEqual(bad_currency["price_error"], "invalid currency code")
+
+        zero = build_offer_record(raw(reported_price=0.0), IDENTITY)
+        self.assertEqual(zero["reported_price"], 0.0)
+
+    def test_language_unknown_and_malformed_values_are_distinguished(self):
+        unknown = build_offer_record(
+            raw(audio_languages="UNKNOWN", subtitle_languages=["UNKNOWN"]),
+            IDENTITY,
+        )
+        self.assertEqual(unknown["audio_languages"], ["UNKNOWN"])
+        self.assertEqual(unknown["subtitle_languages"], ["UNKNOWN"])
+
+        malformed = build_offer_record(
+            raw(audio_languages="en", subtitle_languages=("nl",)),
+            IDENTITY,
+        )
+        self.assertIsNone(malformed["audio_languages"])
+        self.assertIsNone(malformed["subtitle_languages"])
+        self.assertIn("audio_languages_not_array", malformed["flags"])
+        self.assertIn("subtitle_languages_not_array", malformed["flags"])
+
+        missing = build_offer_record(raw(audio_languages=None), IDENTITY)
+        empty = build_offer_record(raw(audio_languages=[]), IDENTITY)
+        self.assertIsNone(missing["audio_languages"])
+        self.assertEqual(empty["audio_languages"], [])
+
+    def test_quality_falls_back_to_reported_quality_and_keeps_technologies(self):
+        record = build_offer_record(
+            raw(
+                presentation_type="unrecognised",
+                quality="4K",
+                video_technology="HDR10",
+                audio_technology="Dolby Atmos",
+            ),
+            IDENTITY,
+        )
+        self.assertEqual(record["quality"], "4k")
+        self.assertEqual(record["video_technology"], "HDR10")
+        self.assertEqual(record["audio_technology"], "Dolby Atmos")
+        self.assertEqual(record["presentation_type"], "unrecognised")
+
+    def test_availability_dates_are_preserved_and_validated(self):
+        good = build_offer_record(
+            raw(
+                available_from="2026-01-01",
+                available_until="2026-02-01T00:00:00Z",
+            ),
+            IDENTITY,
+        )
+        self.assertEqual(good["available_from"], "2026-01-01")
+        self.assertEqual(good["available_until"], "2026-02-01T00:00:00Z")
+        self.assertFalse([flag for flag in good["flags"] if "available" in flag])
+
+        bad = build_offer_record(
+            raw(available_from="not-a-date", available_until=20260201),
+            IDENTITY,
+        )
+        self.assertEqual(bad["available_from"], "not-a-date")
+        self.assertEqual(bad["available_until"], 20260201)
+        self.assertIn("available_from_invalid", bad["flags"])
+        self.assertIn("available_until_invalid", bad["flags"])
+
+        inverted = build_offer_record(
+            raw(available_from="2026-03-01", available_until="2026-02-01"),
+            IDENTITY,
+        )
+        self.assertIn("availability_window_inverted", inverted["flags"])
+
+    def test_source_reported_tokens_are_preserved(self):
+        record = build_offer_record(
+            raw(
+                monetization_type="FLATRATE",
+                presentation_type="WEIRD",
+                reported_price="€ 8,99",
+            ),
+            IDENTITY,
+        )
+        self.assertEqual(record["monetization_type"], "FLATRATE")
+        self.assertEqual(record["presentation_type"], "WEIRD")
+        self.assertEqual(record["reported_price"], "€ 8,99")
+        self.assertEqual(record["offer_type"], "subscription")
+        self.assertIsNone(record["quality"])
+
+    def test_partial_market_offers_are_kept_but_incomplete(self):
+        envelope = build_envelope(
+            query={"title": "The Matrix", "markets": "NL,IT"},
+            identity=IDENTITY,
+            requested_markets=["NL", "IT"],
+            market_statuses={"NL": "success_with_offers", "IT": "partial"},
+            offers=[
+                build_offer_record(raw(), IDENTITY),
+                build_offer_record(raw(country="it", country_name="Italy"), IDENTITY),
+            ],
+        )
+        self.assertEqual(envelope["coverage"]["failed_markets"], ["IT"])
+        self.assertFalse(envelope["coverage"]["complete"])
+        self.assertEqual(envelope["coverage"]["total_offers"], 2)
+        self.assertEqual(envelope["coverage"]["markets_with_offers"], ["IT", "NL"])
+        partial_row = next(row for row in envelope["markets"] if row["country"] == "IT")
+        self.assertEqual(partial_row["status"], "partial")
+        self.assertEqual(partial_row["offer_count"], 1)
+        self.assertFalse(
+            [error for error in envelope["errors"] if error.get("country") == "IT"]
+        )
+
+    def test_title_not_found_cannot_carry_offers(self):
+        with self.assertRaisesRegex(ValueError, "title_not_found"):
+            build_envelope(
+                query={"title": "The Matrix"},
+                identity=IDENTITY,
+                requested_markets=["NL"],
+                market_statuses={"NL": "title_not_found"},
+                offers=[build_offer_record(raw(), IDENTITY)],
+            )
+
+    def test_market_status_for_unrequested_market_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "unrequested"):
+            build_envelope(
+                query={"title": "The Matrix"},
+                identity=IDENTITY,
+                requested_markets=["NL"],
+                market_statuses={
+                    "NL": "success_with_offers",
+                    "IT": "success_with_offers",
+                },
+                offers=[build_offer_record(raw(), IDENTITY)],
+            )
+
+    def test_unsupported_market_must_be_requested(self):
+        with self.assertRaisesRegex(ValueError, "not requested"):
+            build_envelope(
+                query={"title": "The Matrix"},
+                identity=IDENTITY,
+                requested_markets=["NL"],
+                market_statuses={"NL": "success_with_offers"},
+                offers=[build_offer_record(raw(), IDENTITY)],
+                unsupported_markets=["IT"],
+            )
+
+    def test_excluded_offer_error_names_the_market_status(self):
+        envelope = build_envelope(
+            query={"title": "The Matrix", "markets": "NL,IT"},
+            identity=IDENTITY,
+            requested_markets=["NL", "IT"],
+            market_statuses={"NL": "success_with_offers", "IT": "failed"},
+            offers=[
+                build_offer_record(raw(), IDENTITY),
+                build_offer_record(raw(country="it", country_name="Italy"), IDENTITY),
+            ],
+        )
+        error = next(error for error in envelope["errors"] if error.get("country") == "IT")
+        self.assertEqual(error["status"], "failed")
+        self.assertIn("failed", error["reason"])
+
+    def test_non_json_observation_is_rejected_by_fingerprint(self):
+        offer = build_offer_record(raw(), IDENTITY)
+        offer["audio_languages"] = [{"nested": {1, 2}}]
+        with self.assertRaisesRegex(ValueError, "JSON-serializable"):
+            dedupe_offers([offer])
 
 
 # One explicit test per field that the original dedup key omitted.

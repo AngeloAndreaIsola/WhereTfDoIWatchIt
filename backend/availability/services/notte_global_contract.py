@@ -10,12 +10,14 @@ created here. Missing source evidence is preserved as ``null`` rather than
 invented, and a failed or unqueried market is never reported as unavailable.
 """
 
+from decimal import Decimal
 from typing import Any, Iterable, Mapping
 
 from availability.domain.models import offer_variant_key
 from availability.services.normalize import (
     normalize_justwatch_offer_type,
     normalize_justwatch_quality,
+    parse_availability_timestamp,
 )
 
 SCHEMA_VERSION = 2
@@ -36,33 +38,66 @@ MARKET_STATUSES = frozenset(
     }
 )
 
+_OBJECT_TYPE_ALIASES = {
+    "movie": "movie",
+    "tv-show": "tv-show",
+    "tvshow": "tv-show",
+    "tv_show": "tv-show",
+    "show": "tv-show",
+    "series": "tv-show",
+    "unknown": "UNKNOWN",
+}
+
+
+def _market_code(value: Any, *, field: str = "market"):
+    """Return a normalized ISO 3166-1 alpha-2 code, or ``None`` when blank.
+
+    Malformed input is rejected instead of coerced: ``None`` must never become
+    the invented market ``"NONE"``, and an integer must not become ``"7"``.
+    """
+    if not isinstance(value, str):
+        raise ValueError(f"{field} code must be a string, got {type(value).__name__}")
+    code = value.strip().upper()
+    if not code:
+        return None
+    if len(code) != 2 or not code.isalpha():
+        raise ValueError(f"{field} code must be ISO 3166-1 alpha-2: {value!r}")
+    return code
+
+
 def resolve_markets(markets: Any, supported: Iterable[str]):
     """Resolve ``all_supported`` against an explicit supported-market list.
 
     Returns ``(requested, unsupported)``. Unsupported codes stay in
     ``requested`` so coverage can report them honestly; they are never silently
-    dropped and never turned into an availability verdict.
+    dropped and never turned into an availability verdict. Malformed codes or
+    non-string entries raise instead of being coerced into bogus markets.
     """
     supported_codes = []
     for code in supported:
-        code = str(code).strip().upper()
-        if code and code not in supported_codes:
-            supported_codes.append(code)
+        normalized = _market_code(code, field="supported market")
+        if normalized and normalized not in supported_codes:
+            supported_codes.append(normalized)
 
     if isinstance(markets, str):
         token = markets.strip()
         if token.lower() == "all_supported":
             return list(supported_codes), []
-        requested = [part.strip().upper() for part in token.split(",") if part.strip()]
+        requested = []
+        for part in token.split(","):
+            code = _market_code(part, field="requested market")
+            if code:
+                requested.append(code)
     elif isinstance(markets, Iterable) and not isinstance(markets, (bytes, Mapping)):
-        requested = [str(part).strip().upper() for part in markets if str(part).strip()]
+        requested = []
+        for part in markets:
+            code = _market_code(part, field="requested market")
+            if code:
+                requested.append(code)
     else:
         raise ValueError("markets must be 'all_supported', a code, or an iterable of codes")
 
-    unique = []
-    for code in requested:
-        if code not in unique:
-            unique.append(code)
+    unique = list(dict.fromkeys(requested))
     return unique, [code for code in unique if code not in supported_codes]
 
 
@@ -80,8 +115,16 @@ def normalize_quality(value: Any) -> str | None:
 
 
 def _numeric_price(value: Any):
-    """Use only a reported numeric value; never parse a localized display string."""
-    if type(value) in (int, float) and value == value and value not in (float("inf"), float("-inf")):
+    """Use only a reported non-negative finite number; never parse a display string."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, Decimal):
+        if not value.is_finite() or value < 0:
+            return None
+        return float(value)
+    if type(value) in (int, float):
+        if value != value or value in (float("inf"), float("-inf")) or value < 0:
+            return None
         return value
     return None
 
@@ -93,12 +136,70 @@ def _currency(value: Any):
 
 
 def _languages(value: Any):
-    # Missing -> null. An explicit empty list is preserved as "no languages".
+    """Missing -> null, explicit empty list -> empty, ``UNKNOWN`` -> sentinel list."""
     if value is None:
         return None
     if isinstance(value, list):
         return list(value)
+    if isinstance(value, str) and value.strip().upper() == "UNKNOWN":
+        return ["UNKNOWN"]
     return None
+
+
+def _typed_text(value: Any):
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        text = value.strip()
+        return text or None
+    if isinstance(value, (int, float)):
+        return str(value)
+    return None
+
+
+def _typed_year(value: Any):
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    return None
+
+
+def _typed_object_type(value: Any):
+    if value is None:
+        return None
+    token = str(value).strip().lower()
+    if not token:
+        return None
+    return _OBJECT_TYPE_ALIASES.get(token, "UNKNOWN")
+
+
+def _normalize_identity(identity: Mapping[str, Any]) -> dict:
+    if not isinstance(identity, Mapping):
+        raise ValueError("identity must be a mapping")
+    normalized = dict(identity)
+    for key in ("title", "original_title"):
+        if key in normalized:
+            normalized[key] = _typed_text(normalized[key])
+    if "jw_id" in normalized:
+        normalized["jw_id"] = _typed_text(normalized["jw_id"])
+    if "object_type" in normalized:
+        normalized["object_type"] = _typed_object_type(normalized["object_type"])
+    if "release_year" in normalized:
+        normalized["release_year"] = _typed_year(normalized["release_year"])
+    return normalized
+
+
+def _valid_timestamp(value: Any) -> bool:
+    if not isinstance(value, str) or not value.strip():
+        return False
+    try:
+        parse_availability_timestamp(value)
+    except (TypeError, ValueError):
+        return False
+    return True
 
 
 def build_offer_record(
@@ -109,22 +210,78 @@ def build_offer_record(
     """Map one source-reported offer into the version-2 offer shape."""
     if not isinstance(raw, Mapping):
         raise ValueError("offer must be a mapping")
-    country = str(raw.get("country") or "").strip().upper()
+    identity = _normalize_identity(identity)
+    country = _market_code(raw.get("country"), field="offer country")
+    if country is None:
+        raise ValueError("offer is missing a country code")
     names = country_names or {}
     flags = list(raw.get("flags") or [])
-    reported_price = raw.get("reported_price") or raw.get("price_display")
-    price = _numeric_price(raw.get("price"))
+
+    reported_price = raw.get("reported_price")
+    if reported_price is None:
+        reported_price = raw.get("price_display")
+    raw_price = raw.get("price")
+    price = _numeric_price(raw_price)
+    raw_currency = raw.get("currency")
+    currency = _currency(raw_currency)
     price_error = None
-    if reported_price is not None and price is None:
+    if price is None and (raw_price is not None or reported_price is not None):
         price_error = "no numeric price reported"
+    elif currency is None and raw_currency not in (None, ""):
+        price_error = "invalid currency code"
+
     if raw.get("available") is not None and not isinstance(raw.get("available"), bool):
         flags.append("source_availability_not_boolean")
 
+    title = _typed_text(raw.get("title"))
+    if title is None:
+        title = _typed_text(identity.get("title"))
+    jw_id = _typed_text(raw.get("jw_id"))
+    if jw_id is None:
+        jw_id = _typed_text(identity.get("jw_id"))
+    object_type = _typed_object_type(raw.get("object_type"))
+    if object_type is None:
+        object_type = _typed_object_type(identity.get("object_type"))
+    raw_year = raw.get("release_year")
+    if "release_year" in raw:
+        release_year = _typed_year(raw_year)
+        if release_year is None and raw_year not in (None, ""):
+            flags.append("release_year_not_integer")
+    else:
+        release_year = _typed_year(identity.get("release_year"))
+
+    quality = normalize_quality(raw.get("presentation_type"))
+    if quality is None:
+        quality = normalize_quality(raw.get("quality"))
+
+    audio_languages = _languages(raw.get("audio_languages"))
+    if raw.get("audio_languages") is not None and audio_languages is None:
+        flags.append("audio_languages_not_array")
+    subtitle_languages = _languages(raw.get("subtitle_languages"))
+    if raw.get("subtitle_languages") is not None and subtitle_languages is None:
+        flags.append("subtitle_languages_not_array")
+
+    available_from = raw.get("available_from")
+    available_until = raw.get("available_until")
+    if available_from not in (None, "") and not _valid_timestamp(available_from):
+        flags.append("available_from_invalid")
+    if available_until not in (None, "") and not _valid_timestamp(available_until):
+        flags.append("available_until_invalid")
+    if (
+        available_from not in (None, "")
+        and available_until not in (None, "")
+        and _valid_timestamp(available_from)
+        and _valid_timestamp(available_until)
+        and parse_availability_timestamp(available_from)
+        > parse_availability_timestamp(available_until)
+    ):
+        flags.append("availability_window_inverted")
+
     record = {
-        "title": raw.get("title") or identity.get("title"),
-        "jw_id": raw.get("jw_id") or identity.get("jw_id"),
-        "object_type": raw.get("object_type") or identity.get("object_type"),
-        "release_year": raw.get("release_year", identity.get("release_year")),
+        "title": title,
+        "jw_id": jw_id,
+        "object_type": object_type,
+        "release_year": release_year,
         "country": country,
         "country_name": raw.get("country_name") or names.get(country),
         "available": raw.get("available") if isinstance(raw.get("available"), bool) else None,
@@ -136,19 +293,19 @@ def build_offer_record(
         "monetization_type": raw.get("monetization_type"),
         "offer_type": normalize_offer_type(raw.get("monetization_type")),
         "presentation_type": raw.get("presentation_type"),
-        "quality": normalize_quality(raw.get("presentation_type") or raw.get("quality")),
+        "quality": quality,
         "video_technology": raw.get("video_technology"),
         "audio_technology": raw.get("audio_technology"),
         "price": price,
-        "currency": _currency(raw.get("currency")),
+        "currency": currency,
         "reported_price": reported_price,
         "price_error": price_error,
-        "audio_languages": _languages(raw.get("audio_languages")),
-        "subtitle_languages": _languages(raw.get("subtitle_languages")),
+        "audio_languages": audio_languages,
+        "subtitle_languages": subtitle_languages,
         "deeplink": raw.get("deeplink"),
         "source_url": raw.get("source_url"),
-        "available_from": raw.get("available_from"),
-        "available_until": raw.get("available_until"),
+        "available_from": available_from,
+        "available_until": available_until,
         "observed_at": raw.get("observed_at"),
         "source": SOURCE,
         "intermediary": INTERMEDIARY,
@@ -182,7 +339,12 @@ def _variant_key(offer: Mapping[str, Any]):
     A selected-field key can silently discard provenance when the schema grows.
     The full observation is already required to be JSON-serializable for v2.
     """
-    return offer_variant_key(dict(offer))
+    if not isinstance(offer, Mapping):
+        raise ValueError("offer must be a mapping")
+    try:
+        return offer_variant_key(dict(offer))
+    except TypeError as error:
+        raise ValueError("offer observation is not JSON-serializable") from error
 
 
 def dedupe_offers(offers: Iterable[Mapping[str, Any]]) -> list:
@@ -207,13 +369,44 @@ def build_envelope(
     unsupported_markets: Iterable[str] | None = None,
 ) -> dict:
     """Assemble a versioned result with honest per-market coverage."""
-    requested = [str(code).strip().upper() for code in requested_markets]
-    requested = list(dict.fromkeys(code for code in requested if code))
-    unsupported = {str(code).strip().upper() for code in (unsupported_markets or [])}
-    statuses = {str(code).strip().upper(): status for code, status in market_statuses.items()}
+    if not isinstance(query, Mapping):
+        raise ValueError("query must be a mapping")
+    if not isinstance(market_statuses, Mapping):
+        raise ValueError("market_statuses must be a mapping")
+
+    requested = []
+    for code in requested_markets:
+        normalized = _market_code(code, field="requested market")
+        if normalized and normalized not in requested:
+            requested.append(normalized)
+
+    unsupported = set()
+    for code in (unsupported_markets or []):
+        normalized = _market_code(code, field="unsupported market")
+        if normalized:
+            unsupported.add(normalized)
+
+    statuses = {}
+    for code, status in market_statuses.items():
+        normalized = _market_code(code, field="market status")
+        if normalized is None:
+            raise ValueError("market status key cannot be blank")
+        statuses[normalized] = status
     unknown = set(statuses.values()) - MARKET_STATUSES
     if unknown:
         raise ValueError("unknown market status: " + ", ".join(sorted(map(str, unknown))))
+
+    unrequested = set(statuses) - set(requested)
+    if unrequested:
+        raise ValueError(
+            "market status for unrequested market: " + ", ".join(sorted(unrequested))
+        )
+    outside = unsupported - set(requested)
+    if outside:
+        raise ValueError(
+            "unsupported market not requested: " + ", ".join(sorted(outside))
+        )
+
     for country in unsupported:
         if statuses.get(country) in ("success_with_offers", "success_empty"):
             raise ValueError(f"{country} is unsupported but marked successful")
@@ -226,31 +419,38 @@ def build_envelope(
     for record in records:
         raw_by_country.setdefault(record.get("country"), []).append(record)
 
-    # Both successful statuses must agree with source-reported offer records.
+    # Every status must agree with the source-reported offer records.
     for country, status in statuses.items():
         if status == "success_empty" and raw_by_country.get(country):
             raise ValueError(f"{country} is success_empty but carries offers")
-        if (
-            status == "success_with_offers"
-            and country in requested
-            and not raw_by_country.get(country)
-        ):
+        if status == "title_not_found" and raw_by_country.get(country):
+            raise ValueError(f"{country} is title_not_found but carries offers")
+        if status == "success_with_offers" and not raw_by_country.get(country):
             raise ValueError(f"{country} is success_with_offers but has no offers")
 
+    # Partial markets are incomplete, but observed offers are still evidence.
+    scoped = ("success_with_offers", "success_empty", "partial")
     scope = {
         country for country in requested
-        if statuses.get(country) == "success_with_offers" and country not in unsupported
+        if statuses.get(country) in scoped and country not in unsupported
     }
     excluded = [record for record in records if record.get("country") not in scope]
     records = [record for record in records if record.get("country") in scope]
     result_errors = list(errors or [])
-    for country in sorted({record.get("country") for record in excluded}):
+    excluded_by_country = {}
+    for record in excluded:
+        excluded_by_country.setdefault(record.get("country"), []).append(record)
+    for country in sorted(excluded_by_country, key=lambda code: (code is None, str(code))):
         result_errors.append(
             {
                 "code": "offers_excluded_from_coverage",
                 "country": country,
-                "count": sum(1 for record in excluded if record.get("country") == country),
-                "reason": "market was failed, unsupported, not checked, or not requested",
+                "count": len(excluded_by_country[country]),
+                "status": statuses.get(country, "not_checked"),
+                "reason": (
+                    "market was failed, title-not-found, unsupported, not checked, "
+                    "or not requested"
+                ),
             }
         )
 
@@ -267,7 +467,7 @@ def build_envelope(
                 "status": status,
                 "offer_count": (
                     len(by_country.get(country, []))
-                    if status in ("success_with_offers", "success_empty")
+                    if status in ("success_with_offers", "success_empty", "partial")
                     else None
                 ),
             }
@@ -277,7 +477,9 @@ def build_envelope(
         row["country"] for row in markets
         if row["status"] in ("success_with_offers", "success_empty")
     ]
-    with_offers = sorted({record.get("country") for record in records if record.get("country")})
+    with_offers = sorted(
+        {record.get("country") for record in records if record.get("country")}, key=str
+    )
     no_offers = [row["country"] for row in markets if row["status"] == "success_empty"]
     failed = [row["country"] for row in markets if row["status"] in ("failed", "partial", "title_not_found")]
     not_checked = [
@@ -306,7 +508,7 @@ def build_envelope(
         "intermediary": INTERMEDIARY,
         "function": meta,
         "query": dict(query),
-        "identity": dict(identity),
+        "identity": _normalize_identity(identity),
         "coverage": {
             "requested_markets": requested,
             "completed_markets": completed,
