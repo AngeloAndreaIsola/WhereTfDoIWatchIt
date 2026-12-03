@@ -5,13 +5,15 @@ collectors; KEEP all six; CONDITIONAL HYBRID only for a new eligible source afte
 #124. Details below.
 
 - **Issue:** #151 (Wave 0, API Anything offline parity spike)
-- **Base commit probed:** `f659f97905d20bd836f82a67f38e1fe031c42cba` (`origin/master`)
-- **Runtime:** Django `5.2.19`, Python `3.12`, `--network none`
-- **Upstream `goodnight000/api-anything`:** **not fetched, not pinned** — every
-  API Anything capability claim below is **CLAIMED/UNVERIFIED** (derived from the
-  #149/#151 text only).
-- **Changes:** docs + fixtures only. No production code, no DB writes, no live
-  requests, no PR.
+- **Base commit probed:** `f659f97905d20bd836f82a67f38e1fe031c42cba` (a **historical pinned revision**, not today's master)
+- **Runtime:** Django `5.2.19`, Python `3.12`
+- **Safeguards & Container Isolation:**
+  - **Network isolation:** Executed strictly within container runtime with `--network none` (verified `network_requests = 0`).
+  - **Mocked transport:** All scraper HTTP requests are intercepted and replaced by static retained/synthetic fixtures via `fetch_url` patching.
+  - **Disposable database:** Utilizes an in-memory SQLite database configured strictly as a dummy fallback; verified that `database_rows_written = 0` and `offers_created = 0`.
+- **Upstream `goodnight000/api-anything`:** **not pinned, not executed, not fetched** — every
+  API Anything capability claim in this report is **CLAIMED/UNVERIFIED** (derived exclusively from static #149/#151 issue text).
+- **Changes:** docs + fixtures only. No production code changes, no live requests, no DB writes.
 
 ## 1. What was asked vs what was measured
 
@@ -93,8 +95,9 @@ Measured dedupe effect (returned / unique URLs / unique native IDs):
 Key parse findings:
 
 1. **AnimeWorld browse path has no dedupe and cross-types.** The same URL is
-   emitted once as `movie` and once as `series` (8 returned, 2 unique). RSS path
-   is typed correctly and uses `guid`. This is the only outright correctness bug
+   emitted once as `movie` and once as `series` (8 returned, 2 unique, 6 duplicates dropped in parser).
+   **Stage Reconciliation Note**: AnimeWorld RSS snapshot returns 2 items (`returned=2`, types: 1 movie, 1 series), whereas the search/browse stage processes raw parsed items and handles deduplication/type resolution separately. Do not mix parser stage counters with persistence stage counters.
+   RSS path is typed correctly and uses `guid`. This is the only outright correctness bug
    found; it is *not* fixed here (no production changes in this spike).
 2. **HydraHD carries no native ID**, so identity is URL-only and can fragment on
    tracking-param variants.

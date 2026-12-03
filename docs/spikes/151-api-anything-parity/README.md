@@ -39,9 +39,10 @@ Writes `probe_results.json` next to the script and prints `probe.log` contents.
 
 ## Guarantees asserted by the probe
 
-- `network_requests = 0` (container ran `--network none`)
-- `database_rows_written = 0` (in-memory SQLite, never queried)
+- `network_requests = 0` (container ran `--network none` with mocked transport via `fetch_url` patching)
+- `database_rows_written = 0` (in-memory SQLite configured as dummy/never queried)
 - `offers_created = 0` (discovery is metadata-only)
+- Three safety zero-counters (`network_requests`, `database_rows_written`, `offers_created`) are **declared constants / enforced safeguards**, not independently measured dynamic telemetry.
 - all six unofficial providers fail closed with `source_permission_unverified`
 - `raiplay` / `nhk_world` controls are `ALLOWED`
 
