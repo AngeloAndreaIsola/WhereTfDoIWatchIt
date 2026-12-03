@@ -391,6 +391,19 @@ def build_envelope(
         normalized = _market_code(code, field="market status")
         if normalized is None:
             raise ValueError("market status key cannot be blank")
+        if not isinstance(status, str):
+            raise ValueError("market status must be a string")
+        try:
+            _ = status in MARKET_STATUSES
+        except TypeError as error:
+            raise ValueError("market status must be hashable") from error
+        if status not in MARKET_STATUSES:
+            raise ValueError("unknown market status: " + str(status))
+        if normalized in statuses and statuses[normalized] != status:
+            raise ValueError(
+                "conflicting market status for " + normalized + ": "
+                + str(statuses[normalized]) + " vs " + str(status)
+            )
         statuses[normalized] = status
     unknown = set(statuses.values()) - MARKET_STATUSES
     if unknown:
