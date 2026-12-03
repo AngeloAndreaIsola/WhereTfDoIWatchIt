@@ -401,18 +401,31 @@ def build_envelope(
         raise ValueError(
             "market status for unrequested market: " + ", ".join(sorted(unrequested))
         )
-    outside = unsupported - set(requested)
-    if outside:
+    # An explicit unsupported declaration must agree with the unsupported scope,
+    # and the scope must stay inside the requested markets.
+    out_of_scope = unsupported - set(requested)
+    if out_of_scope:
         raise ValueError(
-            "unsupported market not requested: " + ", ".join(sorted(outside))
+            "unsupported market not requested: " + ", ".join(sorted(out_of_scope))
         )
-
-    for country in unsupported:
-        if statuses.get(country) in ("success_with_offers", "success_empty"):
+    for country, status in statuses.items():
+        if country in unsupported and status in ("success_with_offers", "success_empty"):
             raise ValueError(f"{country} is unsupported but marked successful")
+        # A terminal or partial declaration contradicts unsupported metadata: an
+        # unsupported market was never queried, so it cannot carry an observation.
+        if country in unsupported and status in (
+            "partial", "failed", "title_not_found", "not_checked"
+        ):
+            raise ValueError(
+                f"{country} is unsupported but declares status {status}"
+            )
     unsupported.update(
         country for country, status in statuses.items() if status == "unsupported_market"
     )
+    # An unsupported code with no explicit status is still unsupported, never an
+    # unchecked market: absence of a status must not invent a coverage verdict.
+    for country in unsupported:
+        statuses.setdefault(country, "unsupported_market")
 
     records = dedupe_offers(offers)
     raw_by_country = {}
@@ -485,6 +498,7 @@ def build_envelope(
     not_checked = [
         row["country"] for row in markets
         if row["status"] in ("not_checked", "unsupported_market")
+        and row["country"] not in unsupported
     ]
     complete = (
         bool(requested)
@@ -493,6 +507,14 @@ def build_envelope(
         and not not_checked
         and not unsupported
     )
+
+    # Coverage arrays and offer counts must agree with the surviving records:
+    # markets_with_offers is exactly the set that still carries offers, and the
+    # per-market offer_count column sums to total_offers.
+    if set(with_offers) != {record.get("country") for record in records if record.get("country")}:
+        raise ValueError("markets_with_offers disagrees with surviving offers")
+    if sum(row["offer_count"] or 0 for row in markets) != len(records):
+        raise ValueError("per-market offer counts disagree with total_offers")
 
     meta = {
         "id": FUNCTION_ID,
