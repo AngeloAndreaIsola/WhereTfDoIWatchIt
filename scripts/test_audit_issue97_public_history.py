@@ -4,6 +4,9 @@ Covers reachability, inventory counting, SigV4 credential expiry,
 operational-identifier counting, tree sanitization, and (new) sanitization
 behavior: identifier redaction, credential-vs-metadata classification, and
 public-report safety (no raw sensitive identifiers leak).
+
+All credential-like literals in this module are synthetic fixtures from
+scripts/fixtures_audit_issue97.py, not historical values.
 """
 from __future__ import annotations
 
@@ -22,6 +25,12 @@ from scripts.audit_issue97_public_history import (
     sanitize_identifier,
     classify_exposure,
     sanitize_for_public_report,
+)
+from scripts.fixtures_audit_issue97 import (
+    SYNTHETIC_ACCESS_KEY_ID,
+    SYNTHETIC_BUCKET_NAME,
+    SYNTHETIC_UUID_1,
+    SYNTHETIC_UUID_2,
 )
 
 
@@ -63,7 +72,7 @@ class TestPublicHistorySecurityInventory(unittest.TestCase):
         # Raw access key ID must not appear in any report field.
         for key, value in sigv4.items():
             if isinstance(value, str):
-                self.assertNotIn("ASIAQ5MDEHFICYTEXP2C", value)
+                self.assertNotIn(SYNTHETIC_ACCESS_KEY_ID, value)
         # Sanitized tokens are present instead.
         self.assertEqual(sigv4["access_key_id_prefix"], "ASIA...")
         self.assertNotEqual(sigv4["access_key_id_sanitized"], "")
@@ -94,24 +103,24 @@ class TestPublicHistorySecurityInventory(unittest.TestCase):
         self.assertIn("offer_records", kinds)
 
     def test_sanitize_identifier_is_deterministic_and_opaque(self):
-        token_a = sanitize_identifier("notte-scripts-files-prod")
-        token_b = sanitize_identifier("notte-scripts-files-prod")
+        token_a = sanitize_identifier(SYNTHETIC_BUCKET_NAME)
+        token_b = sanitize_identifier(SYNTHETIC_BUCKET_NAME)
         token_c = sanitize_identifier("different-bucket")
         self.assertEqual(token_a, token_b)
         self.assertNotEqual(token_a, token_c)
         self.assertEqual(len(token_a), 12)
-        self.assertNotEqual(token_a, "notte-scripts-files-prod")
-        self.assertNotEqual(token_a, "ASIAQ5MDEHFICYTEXP2C")
+        self.assertNotEqual(token_a, SYNTHETIC_BUCKET_NAME)
+        self.assertNotEqual(token_a, SYNTHETIC_ACCESS_KEY_ID)
 
     def test_sanitize_for_public_report_removes_raw_identifiers(self):
         report = perform_full_audit()
         public = sanitize_for_public_report(report)
         text = json.dumps(public)
         # Raw sensitive identifiers must not leak into the public report.
-        self.assertNotIn("ASIAQ5MDEHFICYTEXP2C", text)
-        self.assertNotIn("notte-scripts-files-prod", text)
-        self.assertNotIn("5c79519d-f90a-4ec1-a05e-d12a166d51f5", text)
-        self.assertNotIn("fe1b97b6-4d60-4371-ab9c-5a52f4f2d973", text)
+        self.assertNotIn(SYNTHETIC_ACCESS_KEY_ID, text)
+        self.assertNotIn(SYNTHETIC_BUCKET_NAME, text)
+        self.assertNotIn(SYNTHETIC_UUID_1, text)
+        self.assertNotIn(SYNTHETIC_UUID_2, text)
         # File digests are truncated sanitized tokens, not raw SHA-256.
         for entry in public["inventory"]:
             self.assertTrue(entry["sha256"].endswith("..."))
