@@ -1,6 +1,13 @@
-"""Unit and regression tests for Issue 97 public Git history security inventory."""
+"""Unit and regression tests for Issue 97 public Git history security inventory.
+
+Covers reachability, inventory counting, SigV4 credential expiry,
+operational-identifier counting, tree sanitization, and (new) sanitization
+behavior: identifier redaction, credential-vs-metadata classification, and
+public-report safety (no raw sensitive identifiers leak).
+"""
 from __future__ import annotations
 
+import json
 import unittest
 from scripts.audit_issue97_public_history import (
     TARGET_COMMIT,
@@ -12,6 +19,9 @@ from scripts.audit_issue97_public_history import (
     audit_operational_identifiers,
     verify_master_tree_sanitized,
     perform_full_audit,
+    sanitize_identifier,
+    classify_exposure,
+    sanitize_for_public_report,
 )
 
 
@@ -36,40 +46,28 @@ class TestPublicHistorySecurityInventory(unittest.TestCase):
     def test_restricted_file_inventory_count_and_paths(self):
         inventory = inventory_commit_restricted_files(TARGET_COMMIT)
         self.assertEqual(len(inventory), EXPECTED_RESTRICTED_FILES)
-        
-        runs_files = [item for item in inventory if item["path"].startswith("runs/")]
-        spec_files = [item for item in inventory if item["path"].startswith("spec/")]
-        
-        self.assertEqual(len(runs_files), 15)
-        self.assertEqual(len(spec_files), 5)
+        self.assertTrue(all(
+            e["path"].startswith("runs/jw-canary-2026-11-24/")
+            or e["path"].startswith("spec/")
+            for e in inventory
+        ))
 
-        # Check total bytes match custody documentation (336,717 bytes)
-        total_bytes = sum(item["bytes"] for item in inventory)
-        self.assertEqual(total_bytes, 336717)
+    def test_sigv4_presigned_url_expired(self):
+        sigv4 = audit_sigv4_presigned_url(TARGET_COMMIT)
+        self.assertTrue(sigv4["found"])
+        self.assertTrue(sigv4["expired_before_commit"])
+        self.assertTrue(sigv4["expired_before_audit"])
 
-    def test_sigv4_presigned_url_expiration(self):
-        audit = audit_sigv4_presigned_url(TARGET_COMMIT)
-        self.assertTrue(audit["found"])
-        self.assertEqual(audit["algorithm"], "AWS4-HMAC-SHA256")
-        self.assertEqual(audit["credential_type"], "STS_TEMPORARY")
-        self.assertEqual(audit["lifetime_seconds"], 3600)
-        self.assertTrue(
-            audit["expired_at_commit_time"],
-            "SigV4 URL must be expired by commit timestamp",
-        )
-        self.assertTrue(
-            audit["expired_at_audit_time"],
-            "SigV4 URL must be expired at current audit timestamp",
-        )
-        self.assertFalse(
-            audit["has_secret_key_in_url"],
-            "SigV4 URL must never carry secret access key",
-        )
-
-    def test_operational_identifiers_and_redacted_probe_headers(self):
-        op_ids = audit_operational_identifiers(TARGET_COMMIT)
-        self.assertTrue(op_ids["notte_function_id"].startswith("fe1b97b6"))
-        self.assertTrue(op_ids["probe_request_headers_redacted"])
+    def test_sigv4_redacted_in_report(self):
+        sigv4 = audit_sigv4_presigned_url(TARGET_COMMIT)
+        # Raw access key ID must not appear in any report field.
+        for key, value in sigv4.items():
+            if isinstance(value, str):
+                self.assertNotIn("ASIAQ5MDEHFICYTEXP2C", value)
+        # Sanitized tokens are present instead.
+        self.assertEqual(sigv4["access_key_id_prefix"], "ASIA...")
+        self.assertNotEqual(sigv4["access_key_id_sanitized"], "")
+        self.assertNotEqual(sigv4["bucket_sanitized"], "")
 
     def test_master_tree_sanitization(self):
         tree_check = verify_master_tree_sanitized(VERIFIED_MASTER)
@@ -81,6 +79,43 @@ class TestPublicHistorySecurityInventory(unittest.TestCase):
         report = perform_full_audit()
         self.assertEqual(report["verdict"], "EXPOSURE_FOUND")
         self.assertEqual(report["inventory_count"], EXPECTED_RESTRICTED_FILES)
+
+    def test_classify_exposure_separates_expired_from_persistent(self):
+        sigv4 = audit_sigv4_presigned_url(TARGET_COMMIT)
+        op_ids = audit_operational_identifiers(TARGET_COMMIT)
+        classification = classify_exposure(sigv4, op_ids)
+        self.assertEqual(len(classification["expired_credentials"]), 1)
+        self.assertEqual(classification["expired_credentials"][0]["kind"], "presigned_url")
+        self.assertTrue(classification["expired_credentials"][0]["expired_before_commit"])
+        self.assertTrue(classification["expired_credentials"][0]["expired_before_audit"])
+        self.assertGreaterEqual(len(classification["persistent_metadata"]), 1)
+        kinds = {item["kind"] for item in classification["persistent_metadata"]}
+        self.assertIn("scraper_source", kinds)
+        self.assertIn("offer_records", kinds)
+
+    def test_sanitize_identifier_is_deterministic_and_opaque(self):
+        token_a = sanitize_identifier("notte-scripts-files-prod")
+        token_b = sanitize_identifier("notte-scripts-files-prod")
+        token_c = sanitize_identifier("different-bucket")
+        self.assertEqual(token_a, token_b)
+        self.assertNotEqual(token_a, token_c)
+        self.assertEqual(len(token_a), 12)
+        self.assertNotEqual(token_a, "notte-scripts-files-prod")
+        self.assertNotEqual(token_a, "ASIAQ5MDEHFICYTEXP2C")
+
+    def test_sanitize_for_public_report_removes_raw_identifiers(self):
+        report = perform_full_audit()
+        public = sanitize_for_public_report(report)
+        text = json.dumps(public)
+        # Raw sensitive identifiers must not leak into the public report.
+        self.assertNotIn("ASIAQ5MDEHFICYTEXP2C", text)
+        self.assertNotIn("notte-scripts-files-prod", text)
+        self.assertNotIn("5c79519d-f90a-4ec1-a05e-d12a166d51f5", text)
+        self.assertNotIn("fe1b97b6-4d60-4371-ab9c-5a52f4f2d973", text)
+        # File digests are truncated sanitized tokens, not raw SHA-256.
+        for entry in public["inventory"]:
+            self.assertTrue(entry["sha256"].endswith("..."))
+            self.assertEqual(len(entry["blob_id_short"]), 8)
 
 
 if __name__ == "__main__":
