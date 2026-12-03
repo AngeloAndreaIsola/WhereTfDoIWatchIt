@@ -81,8 +81,9 @@ def main() -> int:
     diff = run_git(["diff", f"{args.base}..HEAD"])
     diff_hits = scan_text(diff)
 
-    # 2. Scan the working tree (tracked files).
-    tree = run_git(["grep", "-I", "-n", "-E", "-e", "ASIA[0-9A-Z]{16}|notte-scripts-files-prod|BEGIN [A-Z ]*PRIVATE KEY", "--", "."])
+    # 2. Scan the working tree (tracked files), excluding this scanner itself
+    #    (its detection regexes necessarily contain the pattern literals).
+    tree = run_git(["grep", "-I", "-n", "-E", "-e", "ASIA[0-9A-Z]{16}|notte-scripts-files-prod|BEGIN [A-Z ]*PRIVATE KEY", "--", ".", ":!scripts/scan_sanitized_diff.py"])
     tree_hits = scan_text(tree)
 
     summary = {
