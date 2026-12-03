@@ -31,6 +31,8 @@ yarn-error.log*
 
 # Logs
 *.log
+# Spike artifacts: the #151 offline probe log is a committed reproduction artifact.
+!docs/spikes/151-api-anything-parity/probe.log
 .graphify/
 .playwright-mcp/
 
