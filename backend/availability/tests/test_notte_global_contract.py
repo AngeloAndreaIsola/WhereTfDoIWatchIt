@@ -234,18 +234,81 @@ class NotteGlobalContractTests(SimpleTestCase):
                         unsupported_markets=["DE"],
                     )
 
-    def test_conflicting_unsupported_aliases_after_normalization_are_rejected(self):
-        # "de" and "DE" normalize to the same market; one status must not be
-        # silently dropped in favour of the other.
-        with self.assertRaisesRegex(ValueError, "unsupported but declares status"):
+    def test_conflicting_normalized_market_aliases_are_rejected(self):
+        # Conflicting normalized aliases with different statuses (e.g. "nl" and "NL"
+        # mapping to different statuses) must be rejected rather than silently resolved or overwritten.
+        with self.assertRaisesRegex(ValueError, "conflicting market status for NL"):
             build_envelope(
-                query={"title": "The Matrix", "markets": "NL,DE"},
+                query={"title": "The Matrix", "markets": "NL"},
                 identity=IDENTITY,
-                requested_markets=["NL", "DE"],
-                market_statuses={"NL": "success_empty", "de": "partial"},
-                offers=[build_offer_record(raw(country="de"), IDENTITY)],
-                unsupported_markets=["DE"],
+                requested_markets=["NL"],
+                market_statuses={"nl": "failed", "NL": "success_empty"},
+                offers=[],
             )
+
+    def test_conflicting_normalized_market_aliases_both_insertion_orders(self):
+        # Verify both insertion orders (uppercase first vs lowercase first) correctly trigger conflict rejection.
+        for statuses in (
+            {"NL": "failed", "nl": "success_empty"},
+            {"nl": "success_empty", "NL": "failed"},
+        ):
+            with self.subTest(statuses=statuses):
+                with self.assertRaisesRegex(ValueError, "conflicting market status for NL"):
+                    build_envelope(
+                        query={"title": "The Matrix", "markets": "NL"},
+                        identity=IDENTITY,
+                        requested_markets=["NL"],
+                        market_statuses=statuses,
+                        offers=[],
+                    )
+
+    def test_conflicting_partial_and_failed_aliases(self):
+        with self.assertRaisesRegex(ValueError, "conflicting market status for NL"):
+            build_envelope(
+                query={"title": "The Matrix", "markets": "NL"},
+                identity=IDENTITY,
+                requested_markets=["NL"],
+                market_statuses={"nl": "partial", "NL": "failed"},
+                offers=[],
+            )
+
+    def test_identical_normalized_market_aliases_are_deterministic(self):
+        # Identical statuses under different casing ("nl" and "NL") should merge deterministically without error.
+        envelope = build_envelope(
+            query={"title": "The Matrix", "markets": "NL"},
+            identity=IDENTITY,
+            requested_markets=["NL"],
+            market_statuses={"nl": "success_empty", "NL": "success_empty"},
+            offers=[],
+        )
+        self.assertEqual(envelope["coverage"]["markets_with_no_reported_offers"], ["NL"])
+
+    def test_market_status_value_types_and_unsupported_semantics(self):
+        # List, dict, None, and boolean status values must be rejected appropriately.
+        for bad_status in (["success_empty"], {"status": "success_empty"}, None, True):
+            with self.subTest(status=bad_status):
+                with self.assertRaises(ValueError):
+                    build_envelope(
+                        query={"title": "The Matrix", "markets": "NL"},
+                        identity=IDENTITY,
+                        requested_markets=["NL"],
+                        market_statuses={"NL": bad_status},
+                        offers=[],
+                    )
+
+    def test_unsupported_market_coverage_semantics_and_rejection(self):
+        # Ensure unsupported markets exclude offers from coverage and preserve coverage semantics.
+        envelope = build_envelope(
+            query={"title": "The Matrix", "markets": "NL,DE"},
+            identity=IDENTITY,
+            requested_markets=["NL", "DE"],
+            market_statuses={"NL": "success_empty"},
+            offers=[build_offer_record(raw(country="de"), IDENTITY)],
+            unsupported_markets=["DE"],
+        )
+        self.assertEqual(envelope["coverage"]["unsupported_markets"], ["DE"])
+        self.assertNotIn("DE", envelope["coverage"]["markets_with_no_reported_offers"])
+        self.assertTrue(any(err["code"] == "offers_excluded_from_coverage" for err in envelope["errors"]))
 
     def test_unsupported_market_outside_requested_scope_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "not requested"):
