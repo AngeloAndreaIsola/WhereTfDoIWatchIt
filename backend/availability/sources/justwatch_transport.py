@@ -70,13 +70,13 @@ def record_request_budget_response(budget, status, headers, now):
     budget.save(update_fields=["in_progress", "denied", "blocked_until"])
 
 
-def _reserve(operation, countries):
-    """Durable pre-send reservation with full scope validation.
+def _reserve(operation, countries, *, intermediary=None):
+    """Durable pre-send reservation with full, route-bound scope validation.
 
-    Restored verbatim in behaviour from the green revision 4b12d8e: a rejected
-    in-transaction send, explicit market, reviewed permission covering EVERY
-    requested country, Stage D exclusivity, budget/pacing checks and a durable
-    in_progress charge committed before any egress.
+    Restored behaviour from the green revision 4b12d8e plus T2 route binding:
+    a rejected in-transaction send, explicit market, reviewed permission covering
+    EVERY requested country for the SELECTED TRANSPORT, Stage D exclusivity,
+    budget/pacing checks and a durable in_progress charge before any egress.
     """
     if connection.in_atomic_block:
         raise SourceFetchStopped("JustWatch requires a durable pre-send reservation")
@@ -86,7 +86,9 @@ def _reserve(operation, countries):
         with transaction.atomic():
             now = timezone.now()
             source = Source.objects.select_for_update().filter(slug="justwatch").first()
-            permission = reviewed_permission(source, countries[0], [operation], now=now)
+            permission = reviewed_permission(
+                source, countries[0], [operation], now=now, intermediary=intermediary,
+            )
             if permission is None or not set(countries).issubset(permission["countries"]):
                 raise SourceFetchStopped("JustWatch has no reviewed permission for this operation and market")
             if AvailabilityStageDRun.objects.exists():
@@ -344,7 +346,11 @@ def post(url, *, json, headers=None, timeout=None, operation=None, countries=Non
     ):
         raise SourceFetchStopped("JustWatch requires an explicit market scope")
 
-    budget = _reserve(operation, list(countries))
+    # Route binding: a Notte transport requires a brokered receipt; a direct
+    # receipt can never authorize Notte. Resolve the effective transport first.
+    effective = get_transport(selected_transport=selected_transport)
+    is_notte = isinstance(effective, NotteFunctionTransport)
+    budget = _reserve(operation, list(countries), intermediary="notte" if is_notte else None)
     try:
         response = post_once(
             url, json=json, headers=headers, timeout=timeout,
