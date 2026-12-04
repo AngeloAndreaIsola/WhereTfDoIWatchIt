@@ -107,14 +107,13 @@ class TransportAbstractionTests(TestCase):
 
     @override_settings(DEBUG=False)
     def test_route_selection_explicit_and_env(self):
-        with patch("availability.services.source_permissions.reviewed_permission") as mock_perm:
-            mock_perm.return_value = Mock(permitted=True)
-            with patch("availability.sources.justwatch_transport.DirectHTTPTransport.execute") as mock_exec:
-                mock_exec.return_value = TransportResponse(200, {"data": {}})
-                
-                # Explicit selection
-                post("https://apis.justwatch.com/graphql", json={"query": "{}"}, operation="search", selected_transport="direct")
-                mock_exec.assert_called_once()
+        # Route selection is explicit and observable; no automatic fallback.
+        self.assertIsInstance(get_transport(selected_transport="direct"), DirectHTTPTransport)
+        self.assertIsInstance(get_transport(selected_transport="notte"), NotteFunctionTransport)
+
+        # Missing scope fails closed: post() never invents search/NL defaults.
+        with self.assertRaises(SourceFetchStopped):
+            post("https://apis.justwatch.com/graphql", json={"query": "{}"}, operation="search", countries=None)
 
         # Unknown route validation
         with self.assertRaises(ValueError):
