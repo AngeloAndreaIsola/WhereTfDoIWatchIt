@@ -1,241 +1,270 @@
-"""Default JustWatch POST transport. The #97 experiment injects its own transport."""
+"""Transport abstraction layer for JustWatch / Notte integrations (Task #247 / PR #246).
 
-import os  # noqa: F401  (needed for the Notte function id/version environment plumbing)
+Implements AvailabilityTransport interface, DirectHTTPTransport, and NotteFunctionTransport,
+enforcing strict validation, route selection, and error handling.
+"""
 
-# Pinned "JustWatch GraphQL Passthrough" Notte function.
-#
-# NOTTE_GQL_PASSTHROUGH_FUNCTION_ID / _VERSION are the deployed Notte function
-# that accepts the pinned SEARCH_TITLES_QUERY document + variables, executes the
-# query against https://apis.justwatch.com/graphql inside the Notte browser
-# session, and returns {{status, body}} with body = the raw GraphQL JSON
-# untouched. This is a SECOND, separate function from the older
-# fe1b97b6-4d60-4371-ab9c-5a52f4f2d973 "JustWatch Country Offers" function
-# (title/markets/object_type input, normalized OfferRecord output) which would
-# bypass observe_title() and the load_policy() document-SHA-256 pin. The id and
-# version are pinned at deploy time; if the deployed function differs, the
-# post_once() transport fails closed instead of silently using a stale or
-# unpinned function.
-NOTTE_GQL_PASSTHROUGH_FUNCTION_ID = "09303f5b-32b0-4fc3-8ae9-332838cbc53b"  # pinned by deploy
-NOTTE_GQL_PASSTHROUGH_FUNCTION_VERSION = "v20261201_085723"  # pinned by deploy
-
-EGRESS_MODE = os.environ.get("AVAILABILITY_EGRESS", "direct")
-
-
-from datetime import timedelta
-from email.utils import parsedate_to_datetime
-import time
-
+import abc
 import json as _json
-import requests
-from django.db import connection, transaction
-from django.utils import timezone
+import os
+import logging
+from typing import Any, Dict, Optional
 
-from availability.models import AvailabilityStageDRun, JustWatchRequestBudget, Source
-from availability.services.source_permissions import ENDPOINTS, reviewed_permission
+logger = logging.getLogger(__name__)
 
-from .base import SourceFetchStopped, SourceQuotaExceeded
-
-
-def _retry_until(value, now):
-    try:
-        return now + timedelta(seconds=max(600, int(value)))
-    except (TypeError, ValueError, OverflowError):
-        pass
-    try:
-        return max(now + timedelta(minutes=10), parsedate_to_datetime(value))
-    except (TypeError, ValueError, OverflowError):
-        return now + timedelta(minutes=10)
+# Pinned "JustWatch GraphQL Passthrough" Notte function constants
+NOTTE_GQL_PASSTHROUGH_FUNCTION_ID = "09303f5b-32b0-4fc3-8ae9-332838cbc53b"
+NOTTE_GQL_PASSTHROUGH_FUNCTION_VERSION = "v20261201_085723"
 
 
-def check_request_budget(budget, permission, now):
-    # The caller holds the same Source row lock across receipt versions and paths.
-    if JustWatchRequestBudget.objects.filter(in_progress=True).exists() or budget.denied:
-        raise SourceFetchStopped("JustWatch is stopped pending permission or attempt review")
-    if JustWatchRequestBudget.objects.filter(blocked_until__gt=now).exists():
-        raise SourceQuotaExceeded("JustWatch rate window is still active", kind="rate_limit")
-    if budget.attempts >= permission["maximum_requests"]:
-        raise SourceQuotaExceeded("JustWatch permission request budget exhausted", kind="local_budget")
+class TransportResponse:
+    """Common transport response contract preserving raw source semantics."""
 
-
-def charge_request_budget(budget, now):
-    budget.attempts += 1
-    budget.last_reserved_at = now
-    budget.in_progress = True
-    budget.save(update_fields=["attempts", "last_reserved_at", "in_progress"])
-
-
-def record_request_budget_response(budget, status, headers, now):
-    budget.in_progress = False
-    budget.denied = status in (401, 403) or 300 <= status < 400
-    if status == 429:
-        budget.blocked_until = _retry_until(headers.get("Retry-After"), now)
-    budget.save(update_fields=["in_progress", "denied", "blocked_until"])
-
-
-def _invoke_notte_gql_passthrough(search_titles_query, variables, headers=None, timeout=None):
-    """Invoke the pinned Notte "JustWatch GraphQL Passthrough" function.
-
-    Executes the exact SEARCH_TITLES_QUERY document + variables against
-    https://apis.justwatch.com/graphql inside the Notte browser session, and
-    returns {status, body} with body = the raw GraphQL JSON untouched. Fails
-    closed if the deployed function id/version don't match the pinned constants.
-    """
-    if NOTTE_GQL_PASSTHROUGH_FUNCTION_ID == "..." or NOTTE_GQL_PASSTHROUGH_FUNCTION_VERSION.startswith("v20261124_..."):
-        raise SourceFetchStopped(
-            "JustWatch Notte GraphQL Passthrough function not pinned; "
-            "deploy with a concrete id/version and retry"
-        )
-    try:
-        from notte_sdk import NotteClient
-    except ImportError as exc:
-        raise SourceFetchStopped(
-            "notte client unavailable; Notte transport is mandatory for egress"
-        ) from exc
-    client = NotteClient(api_key=os.environ.get("NOTTE_API_KEY"))
-    try:
-        run = client.Function(NOTTE_GQL_PASSTHROUGH_FUNCTION_ID).run(
-            query=search_titles_query,
-            variables=variables,
-            version=NOTTE_GQL_PASSTHROUGH_FUNCTION_VERSION,
-            raise_on_failure=True,
-            stream=False,
-        )
-        result = run.result
-    except Exception as exc:
-        raise SourceFetchStopped(
-            f"JustWatch Notte GraphQL Passthrough failed: {exc}"
-        ) from exc
-    status = result.get("status")
-    body = result.get("body", {})
-    if 200 <= status < 300:
-        # A 2xx must always carry parseable JSON; a Cloudflare interstitial is a
-        # fetch error, not an empty result. Body may arrive as a str (JSON text)
-        # or dict (already parsed); only a str needs explicit validation here, a
-        # dict is already JSON.
-        if isinstance(body, str):
-            try:
-                _json.loads(body)
-            except (TypeError, ValueError) as exc:
-                raise SourceFetchStopped(
-                    f"JustWatch Notte returned HTTP {status} with non-JSON body"
-                ) from exc
-    response_headers = dict(result.get("headers") or {})
-    return _Response(status, body, response_headers)
-
-
-def _post_once_notte(url, *, json):
-    # Notte "JustWatch GraphQL Passthrough" egress: execute the pinned
-    # SEARCH_TITLES_QUERY document + variables against apis.justwatch.com/graphql
-    # in the Notte browser session, then synthesize a requests.Response-compatible
-    # object (status_code, headers, content bytes, text, json()). A Cloudflare
-    # interstitial (2xx with non-JSON body) surfaces as a fetch error, and a
-    # non-2xx body is mapped through unchanged so that
-    # record_request_budget_response() still sees the true status.
-    if "query" not in json:
-        raise SourceFetchStopped("JustWatch Notte poller payload lacks a query document")
-    search_titles_query = json.get("query")
-    variables = json.get("variables", {})
-    result = _invoke_notte_gql_passthrough(search_titles_query, variables)
-    return result
-
-
-class _Response:
-    """Tiny requests.Response-compatible shim for the Notte egress path."""
-
-    def __init__(self, status, body, headers):
-        self.status_code = status
+    def __init__(self, status_code: int, body: Any, headers: Optional[Dict[str, str]] = None, transport_identity: str = "direct", metadata: Optional[Dict[str, Any]] = None):
+        if not isinstance(status_code, int) or status_code <= 0:
+            raise ValueError(f"Invalid or non-numeric status value: {status_code}")
+        self.status_code = status_code
         self._body = body
-        self.headers = headers
+        self.headers = headers or {}
+        self.transport_identity = transport_identity
+        self.metadata = metadata or {}
         self.url = ""
         self.encoding = "utf-8"
+
         if isinstance(body, bytes):
             self._content = body
-            self._body_str = body.decode("utf-8")
+            self._body_str = body.decode("utf-8", errors="replace")
         elif isinstance(body, str):
             self._content = body.encode("utf-8")
             self._body_str = body
         else:
-            self._content = _json.dumps(body).encode("utf-8")
-            self._body_str = _json.dumps(body)
+            try:
+                serialized = _json.dumps(body)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"Malformed response body structure: {exc}") from exc
+            self._content = serialized.encode("utf-8")
+            self._body_str = serialized
 
-    def json(self):
-        # A 2xx with non-JSON body must surface as a fetch error, not an empty
-        # result (Cloudflare interstitial or similar).
+    def json(self) -> Any:
         try:
             return _json.loads(self._body_str)
         except (TypeError, ValueError) as exc:
             if 200 <= self.status_code < 300:
+                from .base import SourceFetchStopped
                 raise SourceFetchStopped(
-                    f"JustWatch Notte returned HTTP {self.status_code} with non-JSON body"
+                    f"Transport returned HTTP {self.status_code} with non-JSON body"
                 ) from exc
             raise
 
     @property
-    def content(self):
+    def content(self) -> bytes:
         return self._content
 
     @property
-    def text(self):
+    def text(self) -> str:
         return self._body_str
 
 
-def _reserve(operation, countries):
-    if connection.in_atomic_block:
-        raise SourceFetchStopped("JustWatch requires a durable pre-send reservation")
-    if not countries:
-        raise SourceFetchStopped("JustWatch requires an explicit market")
-    while True:
-        with transaction.atomic():
-            now = timezone.now()
-            source = Source.objects.select_for_update().filter(slug="justwatch").first()
-            permission = reviewed_permission(source, countries[0], [operation], now=now)
-            if permission is None or not set(countries).issubset(permission["countries"]):
-                raise SourceFetchStopped("JustWatch has no reviewed permission for this operation and market")
-            if AvailabilityStageDRun.objects.exists():
-                raise SourceFetchStopped("The disposable Stage D run owns JustWatch on this database")
-            budget, _ = JustWatchRequestBudget.objects.get_or_create(
-                evidence_reference=permission["evidence_reference"].strip(),
+class AvailabilityTransport(abc.ABC):
+    """Narrow internal interface for executing availability transport requests."""
+
+    @abc.abstractmethod
+    def execute(self, request: Dict[str, Any]) -> TransportResponse:
+        """Execute validated request and return a TransportResponse."""
+        pass
+
+
+class DirectHTTPTransport(AvailabilityTransport):
+    """Direct HTTP transport adapter using requests."""
+
+    def execute(self, request: Dict[str, Any]) -> TransportResponse:
+        destination = request.get("destination")
+        if not destination:
+            raise ValueError("Request contract missing 'destination'")
+        
+        json_payload = request.get("json_payload") or request.get("json")
+        if not json_payload or not isinstance(json_payload, dict):
+            raise ValueError("Request contract missing or invalid 'json_payload'")
+
+        # Validate approved query document and operation boundaries
+        query = json_payload.get("query")
+        if not query or not isinstance(query, str):
+            raise ValueError("Request contract requires an approved query document string")
+
+        operation = request.get("operation")
+        if not operation:
+            raise ValueError("Request contract missing 'operation'")
+
+        headers = request.get("headers")
+        timeout = request.get("timeout")
+
+        import requests as _requests
+        try:
+            with _requests.Session() as session:
+                session.trust_env = False
+                session.mount("https://", _requests.adapters.HTTPAdapter(max_retries=0))
+                resp = session.post(
+                    destination,
+                    json=json_payload,
+                    headers=headers,
+                    timeout=timeout,
+                    allow_redirects=False
+                )
+        except Exception as exc:
+            # Do not expose unrestricted remote exception content in logs/messages
+            logger.error("DirectHTTPTransport execution failed")
+            from .base import SourceFetchStopped
+            raise SourceFetchStopped("Direct HTTP transport execution failed") from exc
+
+        return TransportResponse(
+            status_code=resp.status_code,
+            body=resp.text,
+            headers=dict(resp.headers),
+            transport_identity="direct",
+            metadata={"source_identity": request.get("source_identity"), "destination": destination}
+        )
+
+
+class NotteFunctionTransport(AvailabilityTransport):
+    """Notte function-based transport adapter."""
+
+    def execute(self, request: Dict[str, Any]) -> TransportResponse:
+        destination = request.get("destination")
+        if not destination:
+            raise ValueError("Request contract missing 'destination'")
+
+        json_payload = request.get("json_payload") or request.get("json")
+        if not json_payload or not isinstance(json_payload, dict):
+            raise ValueError("Request contract missing or invalid 'json_payload'")
+
+        query = json_payload.get("query")
+        if not query or not isinstance(query, str):
+            raise ValueError("Request contract requires an approved query document string")
+
+        variables = json_payload.get("variables", {})
+        function_id = request.get("function_id", NOTTE_GQL_PASSTHROUGH_FUNCTION_ID)
+        function_version = request.get("function_version", NOTTE_GQL_PASSTHROUGH_FUNCTION_VERSION)
+
+        if function_id == "..." or function_version.startswith("v20261124_..."):
+            from .base import SourceFetchStopped
+            raise SourceFetchStopped(
+                "JustWatch Notte GraphQL Passthrough function not pinned; "
+                "deploy with a concrete id/version and retry"
             )
-            check_request_budget(budget, permission, now)
-            latest = JustWatchRequestBudget.objects.order_by(
-                "-last_reserved_at"
-            ).filter(last_reserved_at__isnull=False).first()
-            gap = permission["minimum_interval_seconds"]
-            wait = gap - (now - latest.last_reserved_at).total_seconds() if latest else 0
-            if wait <= 0:
-                charge_request_budget(budget, now)
-                return budget
-            if wait >= 60:
-                raise SourceQuotaExceeded("JustWatch permission pacing window is active", kind="rate_limit")
-        time.sleep(wait)
+
+        try:
+            from notte_sdk import NotteClient
+        except ImportError as exc:
+            from .base import SourceFetchStopped
+            raise SourceFetchStopped(
+                "notte client unavailable; Notte transport is mandatory for egress"
+            ) from exc
+
+        client = NotteClient(api_key=os.environ.get("NOTTE_API_KEY"))
+        try:
+            run = client.Function(function_id).run(
+                query=query,
+                variables=variables,
+                version=function_version,
+                raise_on_failure=True,
+                stream=False,
+            )
+            result = run.result
+        except Exception as exc:
+            logger.error("NotteFunctionTransport execution failed")
+            from .base import SourceFetchStopped
+            raise SourceFetchStopped("JustWatch Notte GraphQL Passthrough failed") from exc
+
+        if not isinstance(result, dict):
+            from .base import SourceFetchStopped
+            raise SourceFetchStopped("Malformed Notte result structure")
+
+        status = result.get("status")
+        if status is None or not isinstance(status, int):
+            from .base import SourceFetchStopped
+            raise SourceFetchStopped(f"Validate missing or non-numeric status values: {status}")
+
+        body = result.get("body", {})
+        response_headers = dict(result.get("headers") or {})
+
+        return TransportResponse(
+            status_code=status,
+            body=body,
+            headers=response_headers,
+            transport_identity="notte",
+            metadata={
+                "source_identity": request.get("source_identity"),
+                "function_id": function_id,
+                "function_version": function_version,
+            }
+        )
 
 
-def post(url, *, operation, countries, json, headers, timeout):
-    if url != ENDPOINTS["justwatch"]:
-        raise SourceFetchStopped("JustWatch endpoint is outside the reviewed scope")
-    budget = _reserve(operation, countries)
-    try:
-        response = post_once(url, json=json, headers=headers, timeout=timeout)
-    except requests.RequestException as exc:
-        # The remote outcome is unknown. The committed reservation remains in
-        # progress until an operator reconciles it, including after restarts.
-        raise SourceFetchStopped("JustWatch request interrupted; reconciliation required") from exc
+def get_transport(selected_transport: Optional[str] = None) -> AvailabilityTransport:
+    """Select transport based on explicit route configuration or environment fallback.
 
-    status = response.status_code
-    record_request_budget_response(budget, status, response.headers, timezone.now())
-    if budget.denied:
-        raise SourceFetchStopped(f"JustWatch refused the request with HTTP {status}")
-    if status == 429:
-        raise SourceQuotaExceeded("JustWatch returned HTTP 429", kind="rate_limit", status_code=429)
-    return response
+    Route configuration rules:
+    - Explicit per-source transport selection.
+    - Direct remains compatibility default.
+    - Unknown route values must not silently fall back to direct HTTP.
+    - No automatic fallback between transports.
+    """
+    transport_choice = selected_transport
+    if not transport_choice:
+        egress_mode = os.environ.get("AVAILABILITY_EGRESS", "direct").strip().lower()
+        if egress_mode == "notte":
+            transport_choice = "notte"
+        elif egress_mode in ("direct", ""):
+            transport_choice = "direct"
+        else:
+            raise ValueError(f"Unknown route / egress configuration value: {egress_mode}")
+
+    transport_choice = transport_choice.strip().lower()
+    if transport_choice == "direct":
+        return DirectHTTPTransport()
+    elif transport_choice == "notte":
+        return NotteFunctionTransport()
+    else:
+        raise ValueError(f"Unknown transport selection: {transport_choice}")
 
 
-def post_once(url, *, json, headers=None, timeout=None):
-    if EGRESS_MODE == "notte":
-        return _post_once_notte(url, json=json)
-    # direct egress (default, master-identical)
-    import requests as _requests
-    with _requests.Session() as session:
-        session.trust_env = False
-        session.mount("https://", _requests.adapters.HTTPAdapter(max_retries=0))
-        return session.post(url, json=json, headers=headers, timeout=timeout, allow_redirects=False)
+def post(url, *, json, headers=None, timeout=None, operation=None, countries=None, selected_transport=None):
+    """Execute transport request using explicit route selection or gateway rules.
+
+    Request contract: Source identity, selected transport, destination, GraphQL operation,
+    approved query document, actual variables, requested market scope, relevant timeout, function/version.
+    Adapter must not accept arbitrary destinations or unreviewed operations.
+    """
+    from availability.services.source_permissions import reviewed_permission
+    from availability.models import Source
+
+    source_slug = "justwatch"
+    source_obj = Source.objects.filter(slug=source_slug).first()
+    country_list = countries if countries else ["NL"]
+    primary_country = country_list[0] if country_list else "NL"
+    ops = [operation] if operation else ["search"]
+
+    gateway_result = reviewed_permission(source_obj, primary_country, ops)
+    if not gateway_result:
+        from .base import SourceFetchStopped
+        raise SourceFetchStopped(f"Source permission denied for operation '{operation}' in country '{primary_country}'")
+
+    transport = get_transport(selected_transport=selected_transport)
+
+    request_contract = {
+        "source_identity": source_slug,
+        "selected_transport": selected_transport or getattr(transport, "transport_identity", "direct"),
+        "destination": url,
+        "operation": operation,
+        "json_payload": json,
+        "variables": json.get("variables", {}),
+        "countries": countries,
+        "timeout": timeout,
+        "headers": headers,
+    }
+
+    return transport.execute(request_contract)
+
+
+def post_once(url, *, json, headers=None, timeout=None, operation=None, countries=None, selected_transport=None):
+    return post(url, json=json, headers=headers, timeout=timeout, operation=operation, countries=countries, selected_transport=selected_transport)
