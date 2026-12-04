@@ -16,7 +16,7 @@
 
 Validate the native movie card against the 2021 Denis Villeneuve edition with title, director and year, using a separately reviewed binding if a needed field is absent. Require the canonical NL route plus independent NL storefront evidence in the document. Locale, currency or the slug alone are insufficient. An explicit current negative needs class and variant coverage and a second reviewer. Keep catalogue presence, advertised class, entitlement and playback as separate fields. Entitlement and playback remain `untested`. [Typed identity decisions](../stage2b/issue97-identity-decisions.md) · [Evidence protocol](stage-e-evidence-protocol.md)
 
-The proposed Dune slot is **2026-12-02 [15:00, 15:30) UTC**. Record UTC request bounds, monotonic elapsed time, synchronization and uncertainty for the acquisition host, and original assertion time and freshness evidence. A client shell with no expected movie data stops the batch. Use the private receipt to bind the response digest and byte count, exact locator digest, reviewed movie binding, territory decision and custody reference to all three decisions. [Batch A plan](stage-e-batch-a-plan.md)
+The proposed Dune slot was **2026-12-02 [15:00, 15:30) UTC** (HISTORICAL, UNEXECUTED; a newly reviewed window is required). Record UTC request bounds, monotonic elapsed time, synchronization and uncertainty for the acquisition host, and original assertion time and freshness evidence. A client shell with no expected movie data stops the batch. Use the private receipt to bind the response digest and byte count, exact locator digest, reviewed movie binding, territory decision and custody reference to all three decisions. [Batch A plan](stage-e-batch-a-plan.md)
 
 ## Private decision to complete
 

@@ -18,7 +18,7 @@
 
 Require the recorded and effective territories to agree on NL. Validate Inception (2010), its typed film ID and edition before accepting class signals. An explicit current negative must cover that class, service and relevant variants and requires a second reviewer. Keep catalogue presence, advertised class, entitlement and playback as separate fields. Entitlement and playback remain `untested`. [Typed identity decisions](../stage2b/issue97-identity-decisions.md) · [Evidence protocol](stage-e-evidence-protocol.md)
 
-The proposed Inception slot is **2026-12-02 [14:00, 14:30) UTC**. Record UTC request bounds, monotonic elapsed time, synchronization and uncertainty for the acquisition host, and original assertion time and freshness evidence. The private receipt binds E-C2 to one sealed body digest and byte count, exact locator digest, reviewed film binding, territory decision and custody reference. Point each class decision back to that receipt. [Batch A plan](stage-e-batch-a-plan.md)
+The proposed Inception slot was **2026-12-02 [14:00, 14:30) UTC** (HISTORICAL, UNEXECUTED; a newly reviewed window is required). Record UTC request bounds, monotonic elapsed time, synchronization and uncertainty for the acquisition host, and original assertion time and freshness evidence. The private receipt binds E-C2 to one sealed body digest and byte count, exact locator digest, reviewed film binding, territory decision and custody reference. Point each class decision back to that receipt. [Batch A plan](stage-e-batch-a-plan.md)
 
 ## Private decision to complete
 
