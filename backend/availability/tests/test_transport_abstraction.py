@@ -3,6 +3,7 @@
 from unittest.mock import Mock, patch
 from django.test import TestCase, override_settings
 
+from availability.sources.justwatch_client import SEARCH_TITLES_QUERY, SEASONS_QUERY
 from availability.sources.justwatch_transport import (
     TransportResponse,
     DirectHTTPTransport,
@@ -32,7 +33,7 @@ class TransportAbstractionTests(TestCase):
         transport = DirectHTTPTransport()
         request = {
             "destination": "https://apis.justwatch.com/graphql",
-            "json_payload": {"query": "query TestQuery { __typename }", "variables": {}},
+            "json_payload": {"query": SEARCH_TITLES_QUERY, "operationName": "GetSearchTitles", "variables": {"country": "NL"}},
             "operation": "search",
         }
         with patch("requests.Session.post") as mock_post:
@@ -60,7 +61,7 @@ class TransportAbstractionTests(TestCase):
         transport = NotteFunctionTransport()
         request = {
             "destination": "https://apis.justwatch.com/graphql",
-            "json_payload": {"query": "query TestQuery { __typename }", "variables": {}},
+            "json_payload": {"query": SEARCH_TITLES_QUERY, "operationName": "GetSearchTitles", "variables": {"country": "NL"}},
             "operation": "search",
             "function_id": "09303f5b-32b0-4fc3-8ae9-332838cbc53b",
             "function_version": "v20261201_085723",
@@ -79,7 +80,7 @@ class TransportAbstractionTests(TestCase):
         transport = NotteFunctionTransport()
         request = {
             "destination": "https://apis.justwatch.com/graphql",
-            "json_payload": {"query": "query TestQuery { __typename }", "variables": {}},
+            "json_payload": {"query": SEARCH_TITLES_QUERY, "operationName": "GetSearchTitles", "variables": {"country": "NL"}},
             "operation": "search",
         }
         with patch("notte_sdk.NotteClient") as mock_client_cls:
@@ -94,7 +95,7 @@ class TransportAbstractionTests(TestCase):
         transport = NotteFunctionTransport()
         request = {
             "destination": "https://apis.justwatch.com/graphql",
-            "json_payload": {"query": "query TestQuery { __typename }", "variables": {}},
+            "json_payload": {"query": SEARCH_TITLES_QUERY, "operationName": "GetSearchTitles", "variables": {"country": "NL"}},
             "operation": "search",
         }
         with patch("notte_sdk.NotteClient") as mock_client_cls:

@@ -69,12 +69,19 @@ class OpenModeReceiptTests(TestCase):
         self.assertIsNone(reviewed_permission(self.source, "NL", ("search",)))
         self.assertIsNone(_open_receipt(self.source, "NL", ("search",)))
 
-    def test_open_receipt_datetimes_are_module_constants(self):
+    def test_open_receipt_window_is_durable_not_module_constant(self):
+        from datetime import timedelta
         _src = type("Source", (), {"slug": "justwatch", "enabled": True, "configuration": {}})()
-        self.assertEqual(_open_receipt(_src, "NL", ("search",))["valid_from"], _OPEN_FROM.isoformat())
-        self.assertEqual(_open_receipt(_src, "NL", ("search",))["valid_until"], _OPEN_UNTIL.isoformat())
-        self.assertEqual(_OPEN_FROM.tzinfo, __import__("datetime").timezone.utc)
-        self.assertEqual(_OPEN_UNTIL.tzinfo, __import__("datetime").timezone.utc)
+        with patch("availability.models.JustWatchRequestBudget.objects.filter") as mocked:
+            mocked.return_value.first.return_value = type(
+                "Row", (), {"last_reserved_at": __import__("django.utils", fromlist=["timezone"]).timezone.now()}
+            )()
+            r = _open_receipt(_src, "NL", ("search",))
+        self.assertIsNotNone(r)
+        # The window is a 12-hour span anchored to the durable ledger row.
+        start = __import__("datetime").datetime.fromisoformat(r["valid_from"])
+        stop = __import__("datetime").datetime.fromisoformat(r["valid_until"])
+        self.assertEqual(stop - start, timedelta(hours=12))
 
 
 class StrictModeReceiptTests(TestCase):

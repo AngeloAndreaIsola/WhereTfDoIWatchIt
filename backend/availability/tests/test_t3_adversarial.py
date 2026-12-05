@@ -20,6 +20,7 @@ from availability.services.source_permissions import (
     title_source_is_authorized,
     _current_manifest_digest,
 )
+from availability.sources.justwatch_client import SEARCH_TITLES_QUERY
 from availability.sources.justwatch_transport import (
     post, post_once, _reserve, DirectHTTPTransport, NotteFunctionTransport, get_transport,
 )
@@ -70,7 +71,7 @@ def brokered_receipt(**overrides):
         "manifest_digest": _current_manifest_digest(),
         "evidence_reference": "t3-brokered-fixture",
         "authorization": {
-            "declared": True, "basis": "observed_notte_function_run",
+            "declared": True, "basis": "operator_reviewed_source_authorization",
             "posture": "brokered_egress", "kill_switch_holder": "operator",
             "granted_by": "stage-d-provisioning",
             "scope": {"source": "justwatch", "intermediary": "notte", "countries": ["NL"]},
@@ -150,7 +151,7 @@ class T3AdversarialTests(TransactionTestCase):
             with self.assertRaises(SourceFetchStopped):
                 NotteFunctionTransport().execute({
                     "destination": INTERMEDIARIES["notte"]["destination"], "operation": "search",
-                    "json_payload": {"query": "q", "variables": {}},
+                    "json_payload": {"query": SEARCH_TITLES_QUERY, "operationName": "GetSearchTitles", "variables": {"country": "NL"}},
                 })
         with patch("notte_sdk.NotteClient") as client:
             client.return_value.Function.return_value.run.return_value = Mock(
@@ -158,7 +159,7 @@ class T3AdversarialTests(TransactionTestCase):
             )
             result = NotteFunctionTransport().execute({
                 "destination": INTERMEDIARIES["notte"]["destination"], "operation": "search",
-                "json_payload": {"query": "q", "variables": {}},
+                "json_payload": {"query": SEARCH_TITLES_QUERY, "operationName": "GetSearchTitles", "variables": {"country": "NL"}},
             })
             with self.assertRaises(SourceFetchStopped):
                 result.json()
@@ -221,7 +222,7 @@ class T3AdversarialTests(TransactionTestCase):
     def test_15_provenance(self):
         result = NotteFunctionTransport().execute({
             "destination": INTERMEDIARIES["notte"]["destination"], "operation": "search",
-            "json_payload": {"query": "q", "variables": {}},
+            "json_payload": {"query": SEARCH_TITLES_QUERY, "operationName": "GetSearchTitles", "variables": {"country": "NL"}},
         }) if False else None
         self.assertIsInstance(get_transport("notte"), NotteFunctionTransport)
         self.assertEqual(NOTTE_FUNCTION_ID, "09303f5b-32b0-4fc3-8ae9-332838cbc53b")

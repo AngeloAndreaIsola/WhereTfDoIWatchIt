@@ -76,18 +76,59 @@ def _is_uuid(value):
     return True
 
 
-def _valid_authorization(auth, now):
-    """Declared, bounded authorization with scope and stop conditions."""
+# Evidence-derived bases are observations, never independent authorization.
+# A probe run cannot grant or renew the permission it merely observed.
+_EVIDENCE_DERIVED_BASES = frozenset({
+    "observed_notte_function_run", "probe_evidence", "self_issued",
+    "observed_transport_evidence", "notte_function_run",
+})
+
+
+def _valid_authorization(auth, now, *, receipt=None, country=None, operations=None):
+    """Independently reviewed, bounded authorization with a consistent scope.
+
+    Evidence-derived bases are rejected: observations cannot authorize. The
+    nested scope must agree with the outer receipt (source, route and markets)
+    and with the actual request (country and operations).
+    """
     if not isinstance(auth, dict) or auth.get("declared") is not True:
         return None
     required = ("basis", "posture", "kill_switch_holder", "granted_by",
                 "valid_from", "valid_until")
     if not all(_text(auth.get(key)) for key in required):
         return None
-    if (not isinstance(auth.get("scope"), dict) or not auth["scope"]
+    if auth.get("basis") in _EVIDENCE_DERIVED_BASES:
+        return None
+    scope = auth.get("scope")
+    if (not isinstance(scope, dict) or not scope
             or not isinstance(auth.get("stop_conditions"), list)
             or not auth["stop_conditions"]):
         return None
+    if not all(_text(cond) for cond in auth["stop_conditions"]):
+        return None
+    if receipt is not None:
+        # Nested scope must agree with the outer receipt and the actual request.
+        if scope.get("source") not in (None, "justwatch"):
+            return None
+        if scope.get("intermediary") not in (None, receipt.get("intermediary")):
+            return None
+        nested_countries = scope.get("countries")
+        if nested_countries is not None:
+            if not isinstance(nested_countries, list):
+                return None
+            outer = set(receipt.get("countries") or [])
+            if not set(nested_countries).issubset(outer):
+                return None
+            if country is not None and country not in nested_countries:
+                return None
+        elif country is not None and country not in (receipt.get("countries") or []):
+            return None
+        nested_ops = scope.get("operations")
+        if nested_ops is not None:
+            if not isinstance(nested_ops, list):
+                return None
+            if operations and not set(operations).issubset(set(nested_ops)):
+                return None
     try:
         start = datetime.fromisoformat(auth["valid_from"])
         stop = datetime.fromisoformat(auth["valid_until"])
@@ -136,28 +177,86 @@ def _intermediary_slugs(route, intermediary):
 
 
 def _open_receipt(source, country, operations):
-    """Short-lived, bounded JustWatch-only receipt for local DEBUG sessions."""
+    """Short-lived, bounded JustWatch-only receipt for local DEBUG sessions.
+
+    The 12-hour window is anchored to the durable ledger row's first reservation
+    (`last_reserved_at`), not a module-level timestamp, so a process restart
+    cannot extend the diagnostic window. The stable evidence reference also
+    keeps shared budget consumption across transports and restarts.
+    """
     if (
         not settings.DEBUG
         or not source or not source.enabled or source.slug != "justwatch"
         or country not in _DEV_COUNTRIES
         or not operations
         or not all(isinstance(op, str) and op in _DEV_OPERATIONS for op in operations)
-        or timezone.now() >= _OPEN_UNTIL
     ):
+        return None
+    evidence_ref = "local-dev:justwatch-nl"
+    try:
+        from availability.models import JustWatchRequestBudget
+        row = JustWatchRequestBudget.objects.filter(evidence_reference=evidence_ref).first()
+    except Exception:
+        row = None
+    now = timezone.now()
+    anchor = getattr(row, "last_reserved_at", None) if row else None
+    if anchor is None:
+        anchor = now
+    start = anchor
+    stop = anchor + timedelta(hours=12)
+    if not start <= now < stop:
         return None
     return {
         "status": "authorized",
         "endpoint": ENDPOINTS["justwatch"],
-        "evidence_reference": "local-dev:justwatch-nl",
+        "evidence_reference": evidence_ref,
         "reviewed_by": "local-debug-only; not reviewed source authorization",
         "countries": sorted(_DEV_COUNTRIES),
         "operations": sorted(_DEV_OPERATIONS),
-        "valid_from": _OPEN_FROM.isoformat(),
-        "valid_until": _OPEN_UNTIL.isoformat(),
+        "valid_from": start.isoformat(),
+        "valid_until": stop.isoformat(),
         "maximum_requests": _DEV_MAX_REQUESTS,
         "minimum_interval_seconds": _DEV_MIN_INTERVAL_SECONDS,
     }
+
+
+def _brokered_receipt(receipt, route, intermediary, country, operations, now, credit_request_id):
+    """Validate a route-bound brokered receipt (shared by preferred and legacy paths)."""
+    if not isinstance(receipt, dict):
+        return None
+    if not (
+        receipt.get("intermediary") == intermediary
+        and receipt.get("endpoint") == route["destination"]
+        and receipt.get("transport_endpoint") == route["transport_endpoint"]
+        and receipt.get("manifest_digest") == _current_manifest_digest()
+        and "authorization" in receipt and "evidence" in receipt
+    ):
+        return None
+    window = _valid_authorization(
+        receipt["authorization"], now,
+        receipt=receipt, country=country, operations=operations,
+    )
+    evidence = _valid_evidence(receipt["evidence"], credit_request_id)
+    if window is None or evidence is None:
+        return None
+    if not (
+        receipt.get("status") == "authorized"
+        and isinstance(receipt.get("evidence_reference"), str)
+        and 0 < len(receipt["evidence_reference"].strip()) <= 255
+        and isinstance(receipt.get("countries"), list) and country in receipt["countries"]
+        and isinstance(receipt.get("operations"), list)
+        and set(operations).issubset(set(receipt["operations"]))
+    ):
+        return None
+    limit = receipt.get("maximum_requests")
+    interval = receipt.get("minimum_interval_seconds")
+    if (
+        type(limit) is not int or not 0 < limit <= 2_147_483_647
+        or type(interval) not in (int, float) or not 0 < interval <= 86_400
+        or not isfinite(interval)
+    ):
+        return None
+    return receipt
 
 
 def reviewed_permission(source, country, operations, *, now=None, intermediary=None, credit_request_id=None):
@@ -174,8 +273,19 @@ def reviewed_permission(source, country, operations, *, now=None, intermediary=N
     if route is not None and source.slug not in _intermediary_slugs(route, intermediary):
         return None
     if route is not None and source.slug != intermediary:
-        # Canonical callers pass the provenance slug (justwatch) plus the broker;
-        # the brokered receipt lives on the transport Source row.
+        # Preferred architecture: JustWatch is the availability source; Notte is
+        # only the transport. The route-specific receipt lives under the existing
+        # source row (no need to register Notte as an availability collector).
+        route_key = f"{PERMISSION_KEY}:{intermediary}"
+        config = source.configuration if isinstance(source.configuration, Mapping) else {}
+        route_receipt = config.get(route_key)
+        if isinstance(route_receipt, dict):
+            return _brokered_receipt(
+                route_receipt, route, intermediary, country, operations,
+                now, credit_request_id,
+            )
+        # Legacy compatibility: some historical fixtures kept the brokered
+        # receipt on a separate transport Source row. Accepted, but not required.
         broker = Source.objects.filter(slug=intermediary).first()
         if broker is None or not broker.enabled:
             return None
@@ -192,19 +302,9 @@ def reviewed_permission(source, country, operations, *, now=None, intermediary=N
 
     window = None
     if route is not None:
-        # Brokered path: pin route, manifest, declared authorization and evidence.
-        if not (
-            receipt.get("intermediary") == intermediary
-            and receipt.get("endpoint") == route["destination"]
-            and receipt.get("transport_endpoint") == route["transport_endpoint"]
-            and receipt.get("manifest_digest") == _current_manifest_digest()
-            and "authorization" in receipt and "evidence" in receipt
-        ):
-            return None
-        window = _valid_authorization(receipt["authorization"], now)
-        evidence = _valid_evidence(receipt["evidence"], credit_request_id)
-        if window is None or evidence is None:
-            return None
+        return _brokered_receipt(
+            receipt, route, intermediary, country, operations, now, credit_request_id,
+        )
     else:
         # Direct path: a brokered receipt can NEVER be replayed here.
         if receipt.get("intermediary") is not None:

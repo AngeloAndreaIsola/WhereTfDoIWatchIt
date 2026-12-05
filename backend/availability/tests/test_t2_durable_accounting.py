@@ -70,7 +70,14 @@ class DurableAccountingTests(TransactionTestCase):
     @override_settings(DEBUG=True)
     def test_local_diagnostic_expiry_is_durable(self):
         from availability.services import source_permissions as sp
-        with patch.object(sp, "PERMISSION_MODE", "open"), patch.object(sp, "_OPEN_UNTIL", sp.timezone.now() - sp.timedelta(seconds=1)):
+        # Expired diagnostic window must come from the durable ledger anchor,
+        # not a module-level constant that resets on restart.
+        from availability.models import JustWatchRequestBudget
+        JustWatchRequestBudget.objects.create(
+            evidence_reference="local-dev:justwatch-nl",
+            last_reserved_at=sp.timezone.now() - sp.timedelta(hours=13),
+        )
+        with patch.object(sp, "PERMISSION_MODE", "open"), override_settings(DEBUG=True):
             Source.objects.filter(slug="justwatch").update(configuration={})
             with self.assertRaises(SourceFetchStopped):
                 _reserve("search", ["NL"])

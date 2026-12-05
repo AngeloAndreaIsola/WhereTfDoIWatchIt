@@ -24,6 +24,14 @@ from availability.models import AvailabilityStageDRun, JustWatchRequestBudget, S
 from availability.services.source_permissions import ENDPOINTS, reviewed_permission
 
 from .base import SourceFetchStopped, SourceQuotaExceeded
+from .justwatch_client import (
+    SEARCH_TITLES_QUERY, SEASONS_QUERY, GRAPHQL_URL,
+)
+
+_APPROVED_DOCUMENTS = {
+    SEARCH_TITLES_QUERY: ("GetSearchTitles", "search"),
+    SEASONS_QUERY: ("GetTitleNode", "seasons"),
+}
 
 logger = logging.getLogger(__name__)
 
@@ -114,8 +122,8 @@ class TransportResponse:
     """Common transport response contract preserving raw source semantics."""
 
     def __init__(self, status_code: int, body: Any = None, headers: Optional[Dict[str, str]] = None, transport_identity: str = "direct", metadata: Optional[Dict[str, Any]] = None, raw_response: Any = None):
-        if not isinstance(status_code, int) or isinstance(status_code, bool) or status_code <= 0:
-            raise ValueError(f"Invalid or non-numeric status value: {status_code}")
+        if not isinstance(status_code, int) or isinstance(status_code, bool) or not (100 <= status_code <= 599):
+            raise ValueError(f"Invalid or out-of-range HTTP status value: {status_code}")
         self.status_code = status_code
         self._body = body
         self.headers = headers or {}
@@ -130,6 +138,10 @@ class TransportResponse:
             self._body_str = None
             return
 
+        if body is None:
+            # A missing body must never be interpreted as a successful empty
+            # availability result.
+            raise ValueError("Transport response body is missing")
         if isinstance(body, bytes):
             self._content = body
             self._body_str = body.decode("utf-8", errors="replace")
@@ -194,11 +206,24 @@ def _validate_request_contract(request: Dict[str, Any]) -> None:
     if not json_payload or not isinstance(json_payload, dict):
         raise ValueError("Request contract missing or invalid 'json_payload'")
     query = json_payload.get("query")
-    if not query or not isinstance(query, str):
-        raise ValueError("Request contract requires an approved query document string")
+    approved = _APPROVED_DOCUMENTS.get(query) if isinstance(query, str) else None
+    if approved is None:
+        raise SourceFetchStopped("GraphQL document is not an approved pinned query")
+    expected_name, expected_operation = approved
+    if json_payload.get("operationName") != expected_name:
+        raise SourceFetchStopped("GraphQL operationName does not match the approved document")
     operation = request.get("operation")
-    if not operation or not isinstance(operation, str):
-        raise ValueError("Request contract missing 'operation'")
+    if operation != expected_operation:
+        raise SourceFetchStopped("Declared operation does not match the approved document")
+    variables = json_payload.get("variables")
+    if not isinstance(variables, dict):
+        raise ValueError("Request contract requires a variables mapping")
+    countries = request.get("countries")
+    if countries:
+        requested = {str(c).upper() for c in countries}
+        declared = str(variables.get("country", "")).upper()
+        if declared and declared not in requested:
+            raise SourceFetchStopped("Request market is outside the reviewed scope")
 
 
 class DirectHTTPTransport(AvailabilityTransport):
@@ -250,8 +275,14 @@ class NotteFunctionTransport(AvailabilityTransport):
         json_payload = request.get("json_payload") or request.get("json")
         query = json_payload["query"]
         variables = json_payload.get("variables", {})
-        function_id = request.get("function_id", NOTTE_GQL_PASSTHROUGH_FUNCTION_ID)
-        function_version = request.get("function_version", NOTTE_GQL_PASSTHROUGH_FUNCTION_VERSION)
+        # Exact pinning: caller-provided overrides are never accepted. Only the
+        # approved pinned function identity/version may execute.
+        function_id = NOTTE_GQL_PASSTHROUGH_FUNCTION_ID
+        function_version = NOTTE_GQL_PASSTHROUGH_FUNCTION_VERSION
+        if request.get("function_id") not in (None, function_id):
+            raise SourceFetchStopped("Notte function identity override is not permitted")
+        if request.get("function_version") not in (None, function_version):
+            raise SourceFetchStopped("Notte function version override is not permitted")
         if function_id == "..." or function_version.startswith("v20261124_..."):
             raise SourceFetchStopped(
                 "JustWatch Notte GraphQL Passthrough function not pinned; "
@@ -266,13 +297,11 @@ class NotteFunctionTransport(AvailabilityTransport):
         try:
             client = NotteClient(api_key=os.environ.get("NOTTE_API_KEY"))
         except ImportError as exc:
-            from .base import SourceFetchStopped
             raise SourceFetchStopped(
                 "notte client unavailable; Notte transport is mandatory for egress"
             ) from exc
         except Exception as exc:
             logger.error("NotteFunctionTransport client construction failed")
-            from .base import SourceFetchStopped
             raise SourceFetchStopped("JustWatch Notte transport configuration failed") from exc
         try:
             run = client.Function(function_id).run(
@@ -305,7 +334,6 @@ def _invoke_notte_gql_passthrough(search_titles_query, variables, headers=None, 
     requests.Response-compatible TransportResponse. The pin is enforced by the
     adapter (a stale/unpinned function id/version fails closed).
     """
-    from .base import SourceFetchStopped
     if NOTTE_GQL_PASSTHROUGH_FUNCTION_ID == "..." or NOTTE_GQL_PASSTHROUGH_FUNCTION_VERSION.startswith("v20261124_..."):
         raise SourceFetchStopped(
             "JustWatch Notte GraphQL Passthrough function not pinned; "
@@ -362,11 +390,19 @@ def post(url, *, json, headers=None, timeout=None, operation=None, countries=Non
     is_notte = isinstance(effective, NotteFunctionTransport)
     budget = _reserve(operation, list(countries), intermediary="notte" if is_notte else None)
     try:
-        response = post_once(
-            url, json=json, headers=headers, timeout=timeout,
-            operation=operation, countries=list(countries),
-            selected_transport=selected_transport,
-        )
+        # Execute the EXACT transport that was authorized — no re-resolution,
+        # no legacy EGRESS_MODE shim, no fallback after reservation.
+        response = effective.execute({
+            "source_identity": "justwatch",
+            "selected_transport": "notte" if is_notte else "direct",
+            "destination": url,
+            "operation": operation,
+            "json_payload": json,
+            "variables": (json or {}).get("variables", {}),
+            "countries": list(countries),
+            "timeout": timeout,
+            "headers": headers,
+        })
     except (SourceFetchStopped, SourceQuotaExceeded, ValueError):
         raise
     except Exception as exc:
@@ -398,7 +434,9 @@ def post_once(url, *, json, headers=None, timeout=None, operation=None, countrie
         return _invoke_notte_gql_passthrough(query, (json or {}).get("variables", {}), headers, timeout)
 
     transport = get_transport(selected_transport=selected_transport)
-    op = operation or (json or {}).get("operationName") or "search"
+    # Map the GraphQL operationName to the internal reviewed operation scope.
+    _name_to_operation = {"GetSearchTitles": "search", "GetTitleNode": "seasons"}
+    op = operation or _name_to_operation.get((json or {}).get("operationName"), "search")
     request_contract = {
         "source_identity": "justwatch",
         "selected_transport": selected_transport or getattr(transport, "transport_identity", "direct"),

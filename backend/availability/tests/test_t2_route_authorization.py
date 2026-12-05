@@ -29,7 +29,7 @@ CREDIT_ID = "13c0c011-6de7-45a3-8e33-fac335521646"
 def authorization(**overrides):
     value = {
         "declared": True,
-        "basis": "observed_notte_function_run",
+        "basis": "operator_reviewed_source_authorization",
         "posture": "brokered_egress",
         "scope": {"source": "justwatch", "intermediary": "notte", "countries": ["NL"]},
         "stop_conditions": ["digest_mismatch", "authorization_expired"],
@@ -151,3 +151,47 @@ class RouteBoundAuthorizationTests(SimpleTestCase):
         self.assertIsNotNone(reviewed_permission(
             source(direct, slug="justwatch"), "NL", ("search",), now=NOW,
         ))
+
+
+class PreferredTransportArchitectureTests(SimpleTestCase):
+    """JustWatch is the source; Notte is only a route-specific config on it."""
+
+    def test_route_receipt_under_justwatch_source_needs_no_notte_source(self):
+        from availability.services.source_permissions import PERMISSION_KEY, _current_manifest_digest
+        from datetime import timedelta
+        from django.utils import timezone
+        now = timezone.now()
+        receipt = {
+            "status": "authorized", "intermediary": "notte",
+            "endpoint": "https://apis.justwatch.com/graphql",
+            "transport_endpoint": "https://api.notte.cc/scrape",
+            "countries": ["NL"], "operations": ["search"],
+            "maximum_requests": 2, "minimum_interval_seconds": 1.0,
+            "manifest_digest": _current_manifest_digest(),
+            "evidence_reference": "t2-preferred-route",
+            "authorization": {
+                "declared": True, "basis": "operator_reviewed_source_authorization",
+                "posture": "brokered_egress", "kill_switch_holder": "operator",
+                "granted_by": "owner",
+                "scope": {"source": "justwatch", "intermediary": "notte", "countries": ["NL"]},
+                "stop_conditions": ["digest_mismatch"],
+                "valid_from": (now - timedelta(minutes=1)).isoformat(),
+                "valid_until": (now + timedelta(hours=1)).isoformat(),
+            },
+            "evidence": {
+                "function_version": NOTTE_FUNCTION_VERSION,
+                "request_count_delta": {"before": 1, "after": 2, "delta": 1},
+                "probe_runs": [{"run_id": RUN_ID, "function_id": NOTTE_FUNCTION_ID,
+                                "function_version": NOTTE_FUNCTION_VERSION}],
+            },
+        }
+        src = SimpleNamespace(
+            slug="justwatch", enabled=True,
+            configuration={f"{PERMISSION_KEY}:notte": receipt},
+        )
+        with patch("availability.services.source_permissions.Source.objects.filter") as mocked:
+            mocked.return_value.first.return_value = None  # no separate notte Source row
+            self.assertIs(
+                reviewed_permission(src, "NL", ("search",), now=now, intermediary="notte"),
+                receipt,
+            )
