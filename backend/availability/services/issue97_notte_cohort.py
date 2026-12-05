@@ -8,7 +8,8 @@ from django.db.migrations.executor import MigrationExecutor
 from django.utils import timezone
 
 from availability.models import (
-    AvailabilityExperimentAttempt, AvailabilityStageDRun, JustWatchRequestBudget, Source,
+    AvailabilityExperimentAttempt, AvailabilityNotteBrokerCall, AvailabilityNotteCohortReconciliation,
+    AvailabilityNotteCohortRun, AvailabilityStageDRun, JustWatchRequestBudget, Source,
 )
 from availability.services.experiment_runner import (
     ExperimentBlocked, database_identity, manifest_digest, search_payload_for_scope,
@@ -19,7 +20,8 @@ from availability.services.issue97_stage_d_policy import sha256
 from availability.services.issue97_stage_d_runner import _identity_blockers, _lock_states, _queue_blockers
 from availability.services.source_permissions import (
     DIAGNOSTIC_REFERENCE, INTERMEDIARIES, NOTTE_FUNCTION_ID, NOTTE_FUNCTION_VERSION,
-    PERMISSION_KEY, reviewed_permission,
+    NOTTE_FUNCTIONS_CALLS, NOTTE_FUNCTIONS_ORIGIN, NOTTE_SDK_VERSION, PERMISSION_KEY,
+    reviewed_notte_cohort_permission, reviewed_permission,
 )
 from availability.sources.justwatch_client import SEARCH_TITLES_QUERY, SEASONS_QUERY
 
@@ -56,12 +58,10 @@ def proposal(root=None):
         "transport": "notte",
         "endpoint": INTERMEDIARIES["notte"]["destination"],
         "configured_receipt_transport_endpoint": INTERMEDIARIES["notte"]["transport_endpoint"],
-        "sdk_version": "1.10.20",
-        "broker_origin_to_review": "https://api.notte.cc",
+        "sdk_version": NOTTE_SDK_VERSION,
+        "broker_origin_to_review": NOTTE_FUNCTIONS_ORIGIN,
         "broker_requests_per_slot_to_review": [
-            {"method": "GET", "path": f"/functions/{NOTTE_FUNCTION_ID}"},
-            {"method": "POST", "path": f"/functions/{NOTTE_FUNCTION_ID}/runs/create"},
-            {"method": "POST", "path": f"/functions/{NOTTE_FUNCTION_ID}/runs/{{run_id}}"},
+            {"method": method, "path": path} for method, path in NOTTE_FUNCTIONS_CALLS
         ],
         "function_id": NOTTE_FUNCTION_ID,
         "function_version": NOTTE_FUNCTION_VERSION,
@@ -89,6 +89,8 @@ def proposal(root=None):
 
 def inspect_target(policy):
     """Report installed schema, locks, identities and accounting using SELECTs only."""
+    from availability.services.issue97_notte_admission import PROPOSAL_SHA256, batch_policy
+
     if connection.vendor != "postgresql":
         raise ExperimentBlocked("Cohort target must be PostgreSQL")
     executor = MigrationExecutor(connection)
@@ -106,6 +108,7 @@ def inspect_target(policy):
         "locks": _lock_states(),
         "queue_blockers": _queue_blockers() if not pending else None,
         "runtime_notte_receipt": None,
+        "cohort_functions_receipt": None,
         "accounting": None,
         "status": "blocked_pending_reviewed_cohort_execution",
     }
@@ -113,6 +116,7 @@ def inspect_target(policy):
         return report
     now = timezone.now()
     budgets = JustWatchRequestBudget.objects.all()
+    broker_calls = AvailabilityNotteBrokerCall.objects.all()
     report["accounting"] = {
         "budget_rows": budgets.count(),
         "reviewed_attempts": budgets.exclude(evidence_reference=DIAGNOSTIC_REFERENCE).aggregate(
@@ -126,10 +130,19 @@ def inspect_target(policy):
         "cooldowns": budgets.filter(blocked_until__gt=now).count(),
         "stage_d_owns_target": AvailabilityStageDRun.objects.exists(),
         "justwatch_experiment_attempts": AvailabilityExperimentAttempt.objects.filter(source_slug="justwatch").count(),
+        "cohort_owns_target": AvailabilityNotteCohortRun.objects.exists(),
+        "cohort_broker_reservations": broker_calls.count(),
+        "cohort_broker_unknown_outcomes": broker_calls.filter(http_status__isnull=True).count(),
+        "cohort_upstream_awaiting_reconciliation": (
+            broker_calls.filter(ordinal=len(NOTTE_FUNCTIONS_CALLS)).count()
+            - AvailabilityNotteCohortReconciliation.objects.count()
+        ),
+        "cohort_upstream_reconciled": AvailabilityNotteCohortReconciliation.objects.count(),
     }
     # The current application validates a route receipt against its existing
     # manifest pin. A valid receipt here still does not authorize this proposal.
-    receipt = reviewed_permission(source, "NL", ["search"], now=now, intermediary="notte", allow_diagnostics=False)
+    receipt = (reviewed_permission(source, "NL", ["search"], now=now, intermediary="notte", allow_diagnostics=False)
+               if source and source.enabled else None)
     if receipt is not None:
         report["runtime_notte_receipt"] = {
             key: receipt.get(key) for key in (
@@ -137,4 +150,11 @@ def inspect_target(policy):
             )
         }
         report["runtime_notte_receipt"]["sha256"] = manifest_digest(receipt)
+    _, route = batch_policy()
+    cohort_receipt = reviewed_notte_cohort_permission(source, PROPOSAL_SHA256, route, now=now)
+    if cohort_receipt:
+        report["cohort_functions_receipt"] = {
+            "sha256": manifest_digest(cohort_receipt), "valid_from": cohort_receipt["valid_from"],
+            "valid_until": cohort_receipt["valid_until"], "maximum_requests": cohort_receipt["maximum_requests"],
+        }
     return report

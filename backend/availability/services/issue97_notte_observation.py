@@ -139,7 +139,6 @@ def project_capture(scope, request_payload, response, *, observed_at, parent_nod
                 if match and edge["node"].get("id") == match.id:
                     _check_node(country, edge["node"])
         offers = _offers(scope, nodes, observed_at)
-        response_sha256 = sha256(response.content)
     except (JustWatchError, KeyError, TypeError, ValueError, AttributeError) as exc:
         raise ExperimentBlocked("capture does not match the reviewed response contract") from exc
 
@@ -148,7 +147,8 @@ def project_capture(scope, request_payload, response, *, observed_at, parent_nod
         "country": country, "source": "justwatch", "claim": "source_reported", "authoritative": False,
         "operation": "GetTitleNode" if parent_node_id else "GetSearchTitles",
         "native_title_id": _token(parent_node_id or (nodes[0].id if nodes else None)),
-        "observed_at": observed_at.isoformat(), "response_sha256": response_sha256,
+        "observed_at": observed_at.isoformat(),
+        "transport": response.transport_identity,
         "identity_matched": bool(parent_node_id or nodes),
         "status": "observed" if any(row["mapping_status"] == "mapped" for row in offers) else "unknown",
         "variants": offers,
