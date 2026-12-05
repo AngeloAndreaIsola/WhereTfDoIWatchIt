@@ -31,6 +31,7 @@ from availability.models import (
     AvailabilityExperimentAttemptOutcome,
     AvailabilityExperimentScope,
     AvailabilityStageDRun,
+    AvailabilityNotteCohortRun,
     Country,
     Offer,
     Source,
@@ -803,8 +804,8 @@ def execute_manifest(manifest, authorization):
     with title_drain_lock() as acquired:
         if not acquired:
             raise ExperimentBlocked("shared A7 title-drain lock is held")
-        if AvailabilityStageDRun.objects.exists():
-            raise ExperimentBlocked("the disposable Stage D run owns JustWatch on this database")
+        if AvailabilityStageDRun.objects.exists() or AvailabilityNotteCohortRun.objects.exists():
+            raise ExperimentBlocked("a disposable run owns JustWatch on this database")
         experiment, _ = AvailabilityExperiment.objects.get_or_create(
             authorization_id=authorization["authorization_id"],
             defaults={

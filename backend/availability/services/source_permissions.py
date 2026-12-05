@@ -47,6 +47,16 @@ CURRENT_MANIFEST_DIGEST = "d7308681ae99376352eeedf9d271e63fa2a6e02e63a6e801d7e9b
 # "country offers" probe function, which would bypass the document pin).
 NOTTE_FUNCTION_ID = "09303f5b-32b0-4fc3-8ae9-332838cbc53b"
 NOTTE_FUNCTION_VERSION = "v20261201_085723"
+NOTTE_COHORT_PERMISSION_KEY = f"{PERMISSION_KEY}:notte:issue97-cohort"
+NOTTE_COHORT_REFERENCE_PREFIX = "issue97-notte-cohort:"
+NOTTE_FUNCTIONS_ORIGIN = "https://api.notte.cc"
+NOTTE_FUNCTIONS_PATH = f"/functions/{NOTTE_FUNCTION_ID}"
+NOTTE_SDK_VERSION = "1.10.20"
+NOTTE_FUNCTIONS_CALLS = (
+    ("GET", NOTTE_FUNCTIONS_PATH),
+    ("POST", f"{NOTTE_FUNCTIONS_PATH}/runs/create"),
+    ("POST", f"{NOTTE_FUNCTIONS_PATH}/runs/{{run_id}}"),
+)
 
 PERMISSION_MODE = os.environ.get("AVAILABILITY_PERMISSION_MODE", "strict")
 DIAGNOSTIC_REFERENCE = "local-dev:justwatch-nl"
@@ -199,7 +209,8 @@ def _open_receipt(source, country, operations, *, now=None):
     }
 
 
-def _brokered_receipt(receipt, route, intermediary, countries, operations, now, credit_request_id):
+def _brokered_receipt(receipt, route, intermediary, countries, operations, now, credit_request_id,
+                      *, manifest_digest=None, cohort=False):
     """Validate a route-bound brokered receipt (shared by preferred and legacy paths)."""
     if not isinstance(receipt, dict):
         return None
@@ -207,7 +218,7 @@ def _brokered_receipt(receipt, route, intermediary, countries, operations, now, 
         receipt.get("intermediary") == intermediary
         and receipt.get("endpoint") == route["destination"]
         and receipt.get("transport_endpoint") == route["transport_endpoint"]
-        and receipt.get("manifest_digest") == _current_manifest_digest()
+        and receipt.get("manifest_digest") == (manifest_digest or _current_manifest_digest())
         and "authorization" in receipt and "evidence" in receipt
     ):
         return None
@@ -220,6 +231,7 @@ def _brokered_receipt(receipt, route, intermediary, countries, operations, now, 
         and isinstance(receipt.get("evidence_reference"), str)
         and 0 < len(receipt["evidence_reference"].strip()) <= 255
         and receipt["evidence_reference"].strip() != DIAGNOSTIC_REFERENCE
+        and receipt["evidence_reference"].strip().startswith(NOTTE_COHORT_REFERENCE_PREFIX) == cohort
     ):
         return None
     limit = receipt.get("maximum_requests")
@@ -229,6 +241,29 @@ def _brokered_receipt(receipt, route, intermediary, countries, operations, now, 
         or type(interval) not in (int, float) or not 0 < interval <= 86_400
         or not isfinite(interval)
     ):
+        return None
+    return receipt
+
+
+def reviewed_notte_cohort_permission(source, manifest_sha256, route, *, now):
+    """Validate the independent Functions grant on the enabled canonical source."""
+    if source is None or not source.enabled or source.slug != "justwatch":
+        return None
+    config = source.configuration if isinstance(source.configuration, Mapping) else {}
+    receipt = config.get(NOTTE_COHORT_PERMISSION_KEY)
+    if not isinstance(receipt, dict) or receipt.get("route") != route:
+        return None
+    validated = _brokered_receipt(
+        receipt, {"destination": ENDPOINTS["justwatch"],
+                  "transport_endpoint": NOTTE_FUNCTIONS_ORIGIN + NOTTE_FUNCTIONS_PATH},
+        "notte", ["NL"], ["search"], now, None, manifest_digest=manifest_sha256, cohort=True,
+    )
+    if validated is None:
+        return None
+    scope = receipt["authorization"]["scope"]
+    if (receipt.get("countries") != ["NL"] or receipt.get("operations") != ["search"]
+            or scope.get("route") != route or scope.get("manifest_digest") != manifest_sha256
+            or not _text(receipt.get("reviewed_by"))):
         return None
     return receipt
 
@@ -296,6 +331,7 @@ def reviewed_permission(source, country, operations, *, now=None, intermediary=N
             for key in ("evidence_reference", "reviewed_by")
         )
         and receipt["evidence_reference"].strip() != DIAGNOSTIC_REFERENCE
+        and not receipt["evidence_reference"].strip().startswith(NOTTE_COHORT_REFERENCE_PREFIX)
         and _covers(countries, receipt.get("countries"))
         and _covers(operations, receipt.get("operations"))
         and _valid_window(receipt, now) is not None

@@ -15,6 +15,7 @@ from availability.models import (
     AvailabilityExperimentAttempt,
     AvailabilityExperimentAttemptOutcome,
     AvailabilityExperimentScope,
+    AvailabilityNotteCohortRun,
     AvailabilityStageDAttemptEvent,
     AvailabilityStageDRun,
     Country,
@@ -117,7 +118,8 @@ def _identity_blockers(scopes):
 def _ledger(policy, database):
     """Read durable progress and check consistency across the linked ledgers."""
     run_id = stable_run_id(policy, database)
-    if (AvailabilityStageDRun.objects.exclude(pk=run_id).exists()
+    if (AvailabilityNotteCohortRun.objects.exists()
+            or AvailabilityStageDRun.objects.exclude(pk=run_id).exists()
             or AvailabilityExperimentAttempt.objects.filter(source_slug=SOURCE).exclude(experiment_id=run_id).exists()):
         raise ExperimentBlocked("another JustWatch experiment owns or has spent on this target")
     run = AvailabilityStageDRun.objects.select_related("experiment", "grant").filter(pk=run_id).first()
