@@ -73,3 +73,37 @@ For any future authorized Stage E comparison (`backend/availability/services/iss
 2. **Cross-source & operational gates (`X1–X9` pending):** Signed private allowlist/manifest digests, newly reviewed future UTC slots (the `2026-12-02` slots are expired/unexecuted), host clock synchronization receipts (`<= 5s` uncertainty), named custodian/reviewers, integrated Stage E preflight on disposable PostgreSQL, and separate owner authorization.
 3. **Authenticated NL access (`untested`):** Required for all 15 rows if moving beyond advertised availability to entitlement and actual playback verification; remains out of scope for Stage E.
 4. **Other NL cohort titles (8 / 15 titles):** `The Godfather` (`238`), `Parasite` (`496243`), `The Matrix` (`603`), `The Farewell` (`565310`), `Coherence` (`220289`, `BLOCKED_YEAR_MISMATCH`), `Paddington` (`116149`), `The Office US` (`2316`, `VERIFIED_REVIEWED_ALIAS`), and `The Wire` (`1438`) remain outside the Stage E independent panel under their Stage D dispositions.
+
+---
+
+## 6. Alignment with Worker C (#103 Activation B Per-Tuple Requirements)
+
+This section maps the Stage E availability/offer-evidence layer to Worker C's `#103` Activation B schema (`backend/tracker/models.py`: `EntitlementPlan`, `EntitlementChannel`, `ReviewedEntitlementPackage`, `EntitlementCoverage`) without deriving entitlement mappings or activating retained rows.
+
+### 6.1 `EntitlementPlan` (Public NL Product Specifics Passed to Worker C)
+
+| `provider_slug` | `billing_country` | Public NL Plans / Product Options (`display_name`, `plan_class` candidates) | Public Conditions & `starts_at` / `ends_at` Status |
+| --- | --- | --- | --- |
+| `netflix` | `NL` | Public NL consumer tiers: *Basis* (€9,99/mo, 720p, 1 screen), *Standaard* (€15,99/mo, 1080p, 2 screens), *Premium* (€20,99/mo, 4K+HDR, 4 screens). No NL ad-supported tier is listed on public NL plan pages, though historical title payloads carry `isPlayableOnAdsPlan=true`. | Exact `plan_id` and `starts_at`/`ends_at` require Worker C product review; no live/retained activation here. |
+| `prime` | `NL` | Base Amazon Prime membership (`plan_class=base` candidate) for `prime/subscription`; Prime Video Store individual transactions (`rent`: 30-day library / 48-hour playback window; `buy`: digital library, 1-Click payment, no Prime membership required). | Exact `plan_id` and `starts_at`/`ends_at` require Worker C product review. |
+| `max_amazon` | `NL` | Prime Video Channel add-on (`addon`); public NL Prime Video Channels terms require an active Amazon Prime membership plus a separate monthly channel fee. | Hosted-channel dependency (`parent_provider="prime"`, `package_id="wbdmaxnl"` on historical E-C2); exact `plan_id` and `starts_at`/`ends_at` unreviewed. |
+| `rakuten_tv` | `NL` | TVOD (`rent`: 48-hour playback window; `buy`: digital library, no monthly subscription required, free account or TV guest rental); AVOD/FAST (*Rakuten TV Gratis*, `free_with_ads`). | Exact `plan_id` and `starts_at`/`ends_at` require Worker C product review. |
+
+### 6.2 `ReviewedEntitlementPackage` & `EntitlementChannel` (Evidence Layer Status)
+
+| Candidate Rows | `country` | `provider_slug` | `offer_type` | Historical `source_package_id` / Signal (Non-Fresh) | `EntitlementChannel` (`parent_provider`, `package_id`, `country`) | `public_conditions_met` | `starts_at` / `ends_at` & Freshness |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **E01, E10–E13** | `NL` | `netflix` | `subscription` | First-party: `isAvailable`, `isPlayableOnAdsPlan` (JW: `netflix`) | `None` | N/A | **Unset / stale** (Nov 23 `15:13–15:32Z` only) |
+| **E02** | `NL` | `prime` | `subscription` | First-party: `PRIME` / `isPrime` (JW: `amazonprimevideo`) | `None` | N/A | **Unset / stale** (Nov 23 `15:12:31Z` only) |
+| **E03, E04** | `NL` | `prime` | `rent`, `buy` | First-party: `TVOD_RENTAL` (€2.99), `TVOD_PURCHASE` (€4.99) | `None` | N/A | **Unset / stale** (Nov 23 `15:12:31Z` only) |
+| **E05** | `NL` | `max_amazon` | `addon` | First-party: `PV_CHANNEL` benefit `wbdmaxnl` (JW: `amazonhbomax`) | `parent_provider="prime"`, `country="NL"`, `package_id="wbdmaxnl"` | N/A | **Unset / stale** (Nov 23 `15:12:31Z` only) |
+| **E06, E07, E14, E15** | `NL` | `rakuten_tv` | `rent`, `buy` | First-party: `rent-details-button`, `buy-details-button` (JW: `wuaki`) | `None` | N/A | **Unset / stale** (Nov 23 `15:14:34–40Z` only) |
+| **E08** | `NL` | `prime` | `free` | Unassigned control (shares `E-C2` document assignment only) | `None` | **`False` / unverified** | **Unset** (no fresh or historical observation) |
+| **E09** | `NL` | `rakuten_tv` | `free_with_ads` | Unassigned control (shares `E-C3` document assignment only) | `None` | **`False` / unverified** | **Unset** (no fresh or historical observation) |
+
+### 6.3 `EntitlementCoverage` (Why Coverage Remains `UNKNOWN` for Activation B)
+
+- **`offer_identity`, `variant_id`, `offer_country`:** Typed title + native ID/GTI bindings and `offer_country="NL"` are documented in Section 3; variant-level completeness (`variants_complete`) is not established for any row.
+- **`portability` (`allowed` / `denied` / `unspecified`):** Public Netflix NL help docs document EU portability within the EU subject to EU streaming rights and block VPN/proxy mismatches; Prime Video NL binds offers to NL country of residence (`recordTerritory` & `currentTerritory` = `NL`); Rakuten TV NL has no public EU portability assertion (`unspecified`).
+- **`observed_at`, `fresh_until`, `starts_at`, `ends_at`, `provenance_reference`:** All historical first-party captures (`2026-11-23T15:12Z–15:32Z`, raw custody digests in Section 3) are advertised-only (`entitlement=untested`, `playback=untested`), temporally stale (no active `fresh_until`), and lack substantiated `N1–N11`/`P1–P11`/`R1–R11` source decisions and independent second-reviewer sign-off.
+- **Activation B disposition:** **`UNKNOWN`** across all 15 rows (`effect` is neither `allow` nor `deny`; no JustWatch-derived availability may be used to infer entitlement).
