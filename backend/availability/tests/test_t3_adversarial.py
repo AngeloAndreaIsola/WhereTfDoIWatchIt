@@ -25,7 +25,7 @@ from availability.services.source_permissions import (
 )
 from availability.sources import justwatch_transport as transport
 from availability.sources.justwatch_client import (
-    GRAPHQL_URL, SEARCH_TITLES_QUERY, JustWatchClient,
+    GRAPHQL_URL, SEARCH_TITLES_QUERY, JustWatchClient, offers_for_countries_query,
 )
 from availability.sources.justwatch_transport import (
     DirectHTTPTransport, NotteFunctionTransport,
@@ -121,7 +121,7 @@ class T3bBehavioralTests(TransactionTestCase):
             ):
                 with self.subTest(payload=payload):
                     with self.assertRaises(SourceFetchStopped):
-                        NotteFunctionTransport().execute(
+                        NotteFunctionTransport()._send(
                             self._route_request(json_payload=payload, operation=op, countries=countries)
                         )
         self.assertEqual(client.call_count, 0)
@@ -132,12 +132,13 @@ class T3bBehavioralTests(TransactionTestCase):
             for key, value in (("function_id", "evil"), ("function_version", "vEvil")):
                 with self.subTest(key=key):
                     with self.assertRaises(SourceFetchStopped):
-                        NotteFunctionTransport().execute(self._route_request(**{key: value}))
+                        NotteFunctionTransport()._send(self._route_request(**{key: value}))
         self.assertEqual(client.call_count, 0)
 
     # 3. Disabled source fails.
     def test_3_disabled_source(self):
         src = Source.objects.get(slug="justwatch")
+        self.assertIsNotNone(reviewed_permission(src, "NL", ("search",), now=_now()))
         src.enabled = False
         src.save()
         self.assertIsNone(reviewed_permission(src, "NL", ("search",), now=_now()))
@@ -161,8 +162,10 @@ class T3bBehavioralTests(TransactionTestCase):
 
     # 6. Direct/brokered isolation.
     def test_6_cross_contamination(self):
-        src = SimpleNamespace(slug="justwatch", enabled=True,
-                              configuration={PERMISSION_KEY + ":notte": _receipt()})
+        receipt = _receipt()
+        src = self._broker_source(receipt)
+        self.assertEqual(reviewed_permission(src, "NL", ("search",), intermediary="notte"), receipt)
+        src.configuration[PERMISSION_KEY] = receipt
         self.assertIsNone(reviewed_permission(src, "NL", ("search",), now=_now()))
 
     # 7. Malformed SDK response / non-JSON 2xx fails closed.
@@ -171,7 +174,7 @@ class T3bBehavioralTests(TransactionTestCase):
             client.return_value.Function.return_value.run.return_value = Mock(
                 result={"status": 200, "body": "<html>blocked</html>"}
             )
-            response = NotteFunctionTransport().execute(self._route_request())
+            response = NotteFunctionTransport()._send(self._route_request())
             with self.assertRaises(SourceFetchStopped):
                 response.json()
 
@@ -237,6 +240,8 @@ class T3bBehavioralTests(TransactionTestCase):
                     transport._reserve("search", ["NL"])
             budget.refresh_from_db()
             self.assertEqual(budget.attempts, 2)
+            self.assertEqual(budget.diagnostic_started_at, NOW)
+            self.assertEqual(budget.last_reserved_at, NOW + timedelta(hours=11))
 
     @override_settings(DEBUG=True)
     def test_13_diagnostic_ledger_read_failure_is_closed(self):
@@ -275,7 +280,7 @@ class T3bBehavioralTests(TransactionTestCase):
             client.return_value.Function.return_value.run.return_value = Mock(
                 result={"status": 200, "body": {"data": {}}, "headers": {}}
             )
-            response = NotteFunctionTransport().execute(self._route_request())
+            response = NotteFunctionTransport()._send(self._route_request())
             self.assertEqual(response.transport_identity, "notte")
             self.assertEqual(response.metadata["function_id"], NOTTE_FUNCTION_ID)
             self.assertEqual(response.json(), {"data": {}})
@@ -332,6 +337,21 @@ class T3bBehavioralTests(TransactionTestCase):
                 transport._reserve("search", ["NL"], intermediary="notte")
         self.assertEqual(JustWatchRequestBudget.objects.count(), 1)
 
+    def test_settled_allowance_applies_across_routes_and_references(self):
+        receipt = _receipt(maximum_requests=1)
+        self.assertEqual(self._accepted_broker_receipt(receipt), receipt)
+        source = Source.objects.get(slug="justwatch")
+        source.configuration[PERMISSION_KEY]["maximum_requests"] = 1
+        source.save(update_fields=["configuration"])
+        self.assertIsNotNone(reviewed_permission(source, "NL", ["search"]))
+        now = _now()
+        direct = transport._reserve("search", ["NL"])
+        record_request_budget_response(direct, 200, {}, now)
+        with patch.object(dj_timezone, "now", return_value=now + timedelta(seconds=5)):
+            with self.assertRaisesRegex(SourceQuotaExceeded, "budget exhausted"):
+                transport._reserve("search", ["NL"], intermediary="notte")
+        self.assertEqual(JustWatchRequestBudget.objects.count(), 1)
+
     def test_nested_market_scope_applies_to_every_market(self):
         receipt = _receipt(countries=["NL", "GB"])
         receipt["authorization"]["scope"]["countries"] = ["NL", "GB"]
@@ -361,7 +381,8 @@ class T3bBehavioralTests(TransactionTestCase):
             lambda: client.search_titles("fixture", country="NL"),
             lambda: client.seasons("fixture", country="NL"),
         )
-        response = Mock(status_code=200, headers={}, text='{"data": {"node": {}, "packages": []}}')
+        response = Mock(status_code=200, headers={"Content-Type": "application/json"},
+                        text='{"data": {"node": {}, "packages": []}}')
         now = _now()
         with patch("requests.Session.post", return_value=response) as send:
             for operation, call in zip(operations, calls):
@@ -385,6 +406,29 @@ class T3bBehavioralTests(TransactionTestCase):
             with patch.object(dj_timezone, "now", return_value=now + timedelta(seconds=5)):
                 with self.assertRaisesRegex(SourceFetchStopped, "market"):
                     post(GRAPHQL_URL, json=payload, operation="search", countries=["NL"], selected_transport="direct")
+            send.assert_not_called()
+        self.assertEqual(JustWatchRequestBudget.objects.get().attempts, 1)
+
+    def test_dynamic_offer_document_and_market_scope_checked_before_send(self):
+        source = Source.objects.get(slug="justwatch")
+        source.configuration[PERMISSION_KEY]["operations"].append("title_offers")
+        source.save(update_fields=["configuration"])
+        document = offers_for_countries_query(["GB", "NL"])
+        payload = {"query": document, "operationName": "GetTitleOffers", "variables": {"nodeId": "fixture"}}
+        response = Mock(status_code=200, headers={}, text='{"data": {}}')
+        with patch("requests.Session.post", return_value=response) as send:
+            now = _now()
+            with patch.object(dj_timezone, "now", return_value=now):
+                post(GRAPHQL_URL, json=payload, operation="title_offers", countries=["GB", "NL"],
+                     selected_transport="direct")
+            send.assert_called_once()
+            send.reset_mock()
+            with patch.object(dj_timezone, "now", return_value=now + timedelta(seconds=5)):
+                for query, markets in ((document + "\n", ["GB", "NL"]), (document, ["NL"])):
+                    with self.subTest(markets=markets):
+                        with self.assertRaises(SourceFetchStopped):
+                            post(GRAPHQL_URL, json={**payload, "query": query}, operation="title_offers",
+                                 countries=markets, selected_transport="direct")
             send.assert_not_called()
         self.assertEqual(JustWatchRequestBudget.objects.get().attempts, 1)
 
@@ -418,11 +462,11 @@ class T3bBehavioralTests(TransactionTestCase):
         sdk_result = {"status": 200, "body": {"data": {"popularTitles": {"edges": [{"node": {}}]}}}}
 
         def fetch(*args, **kwargs):
-            return post(GRAPHQL_URL, json=payload, operation="search", countries=["NL"],
-                        headers={"Authorization": "synthetic"}, selected_transport="notte") and result
+            post(GRAPHQL_URL, json=payload, operation="search", countries=["NL"],
+                 headers={"Authorization": "synthetic"}, selected_transport="notte")
+            return result
 
         with TemporaryDirectory() as directory, patch.dict("os.environ", {"AVAILABILITY_EGRESS": "notte"}), \
-                patch.object(transport, "EGRESS_MODE", "notte", create=True), \
                 patch("tracker.management.commands.probe_justwatch_passthrough.EVIDENCE_DIR", Path(directory)), \
                 patch("tracker.management.commands.probe_justwatch_passthrough.source_registry.get") as source, \
                 patch("notte_sdk.NotteClient") as client:
@@ -434,3 +478,4 @@ class T3bBehavioralTests(TransactionTestCase):
         self.assertEqual(evidence["status"], 200)
         self.assertEqual(evidence["edge_count"], 1)
         self.assertEqual(evidence["request_headers"]["Authorization"], "<redacted>")
+        self.assertEqual(evidence["transport_attempts"], [{"operation": "search", "route": "notte", "status": 200}])

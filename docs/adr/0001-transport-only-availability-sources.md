@@ -64,11 +64,11 @@ Transport returns `{status, body}` (body = raw GraphQL JSON). Errors classified:
 
 ## 11. Existing Stage D isolation and execution controls
 
-`grant_notte_stage_d_permission` (#245) and Stage D runner/manifest/HMAC/execution-token validation remain intact. Stricter controls preserved.
+The Stage D signed title policy pins direct transport. The runner checks the signed scope again at handoff and consumes the existing durable reservation once. It commits the handoff before sending and uses the same debit for response settlement.
 
 ## 12. Development-only diagnostics
 
-`probe_justwatch_passthrough` and `grant_notte_stage_d_permission` are dev/diagnostic tooling, not runtime dependencies.
+`probe_justwatch_passthrough` captures the budgeted Notte transport in development and requires an independently reviewed NL receipt. Direct open-mode diagnostics retain their own fixed 12-hour window and cap. The provisioning command proposed on #245 is outside the canonical runtime.
 
 ## 13. Extension points for future #248 collectors
 

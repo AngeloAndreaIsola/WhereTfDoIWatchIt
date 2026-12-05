@@ -1,8 +1,12 @@
 """T2 durable accounting tests: concurrency, restart durability, diagnostics."""
 
+from datetime import timedelta
 from unittest.mock import patch
 
+from django.db import connection
+from django.db.migrations.executor import MigrationExecutor
 from django.test import TransactionTestCase, override_settings
+from django.utils import timezone
 
 from availability.models import JustWatchRequestBudget, Source
 from availability.services.source_permissions import PERMISSION_KEY
@@ -75,6 +79,7 @@ class DurableAccountingTests(TransactionTestCase):
         from availability.models import JustWatchRequestBudget
         JustWatchRequestBudget.objects.create(
             evidence_reference="local-dev:justwatch-nl",
+            diagnostic_started_at=sp.timezone.now() - sp.timedelta(hours=13),
             last_reserved_at=sp.timezone.now() - sp.timedelta(hours=13),
         )
         with patch.object(sp, "PERMISSION_MODE", "open"), override_settings(DEBUG=True):
@@ -89,3 +94,33 @@ class DurableAccountingTests(TransactionTestCase):
             Source.objects.filter(slug="justwatch").update(configuration={})
             with self.assertRaises(SourceFetchStopped):
                 _reserve("search", ["NL"])
+
+    def test_diagnostic_anchor_migration_preserves_accounting_and_closes_ambiguous_window(self):
+        before = [("availability", "0020_merge_stage_d_offerprice_variants")]
+        after = [("availability", "0021_justwatch_diagnostic_start")]
+
+        def migrate(target):
+            executor = MigrationExecutor(connection)
+            executor.migrate(target)
+            return executor.loader.project_state(target).apps.get_model("availability", "JustWatchRequestBudget")
+
+        self.addCleanup(migrate, after)
+        now = timezone.now()
+        for attempts, start in ((1, now), (2, now - timedelta(hours=12))):
+            with self.subTest(attempts=attempts):
+                old = migrate(before)
+                legacy = old.objects.create(
+                    evidence_reference="local-dev:justwatch-nl", attempts=attempts,
+                    last_reserved_at=now, denied=True, blocked_until=now + timedelta(minutes=10),
+                )
+                upgraded = migrate(after).objects.get(pk=legacy.pk)
+                self.assertEqual(upgraded.diagnostic_started_at, start)
+                self.assertEqual(upgraded.last_reserved_at, now)
+                self.assertEqual(upgraded.attempts, attempts)
+                self.assertTrue(upgraded.denied)
+                self.assertEqual(upgraded.blocked_until, legacy.blocked_until)
+                restored = migrate(before).objects.get(pk=legacy.pk)
+                self.assertEqual(restored.attempts, attempts)
+                self.assertEqual(restored.last_reserved_at, now)
+                self.assertTrue(restored.denied)
+                restored.delete()

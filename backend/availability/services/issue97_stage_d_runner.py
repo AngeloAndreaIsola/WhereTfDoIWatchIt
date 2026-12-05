@@ -27,12 +27,12 @@ from availability.services.experiment_runner import (
 )
 from availability.services.issue97_stage_d_observation import observe_title
 from availability.services.issue97_stage_d_policy import (
-    MANIFEST_SHA256, authorization_scope, batch_bounds, check_authorization, load_policy,
+    MANIFEST_SHA256, STAGE_D_TRANSPORT, authorization_scope, batch_bounds, check_authorization, load_policy,
     review_evidence, sha256, stable_run_id,
 )
 from availability.sources.justwatch_client import DEFAULT_HEADERS, DEFAULT_TIMEOUT
 from availability.sources.justwatch_transport import (
-    charge_request_budget, check_request_budget, post_once, record_request_budget_response,
+    DirectHTTPTransport, charge_request_budget, check_request_budget, record_request_budget_response,
 )
 from availability.sources.base import SourceFetchStopped, SourceQuotaExceeded
 from tracker.models import CatalogueRefreshRequest, Movie, RefreshRequest, RefreshRun
@@ -335,6 +335,7 @@ def _reserve(policy, database, batch, scope, digest, token):
                 )
                 _event(attempt, "reservation", now, {
                     "phase": policy["phase"], "batch": batch, "scope": scope,
+                    "transport": STAGE_D_TRANSPORT,
                     "manifest_sha256": MANIFEST_SHA256, "document_sha256": policy["document_sha256"],
                     "variables_sha256": manifest_digest(payload["variables"]),
                     "evidence_sha256": manifest_digest(evidence), "runtime_receipt_sha256": manifest_digest(receipt),
@@ -395,6 +396,49 @@ def _checkpoint(attempt, response):
     return checkpoint
 
 
+def _send_reserved_attempt(policy, database, batch, scope, digest, token, attempt, grant, payload):
+    with transaction.atomic(durable=True):
+        source = Source.objects.select_for_update().filter(slug=SOURCE).first()
+        now = timezone.now()
+        evidence, receipt, _, token_digest = _authorization(policy, database, batch, digest, source, token, now)
+        blockers = _queue_blockers() + _identity_blockers([scope])
+        if blockers:
+            raise ExperimentBlocked(blockers[0])
+
+        run_id = stable_run_id(policy, database)
+        reservation = AvailabilityStageDAttemptEvent.objects.filter(
+            attempt_id=attempt.pk, kind="reservation",
+            attempt__experiment_id=run_id,
+            attempt__scope_id=scope["scope_id"], attempt__source_slug=SOURCE,
+            attempt__operation=policy["operation"], attempt__method=policy["method"],
+            attempt__destination_host=urlsplit(policy["endpoint"]).hostname,
+        ).first()
+        owned = AvailabilityStageDRun.objects.filter(
+            pk=run_id,
+            grant_id=grant.pk, grant__in_progress=True,
+            grant__evidence_reference=receipt["evidence_reference"].strip(),
+            grant__last_reserved_at=reservation.occurred_at,
+        ).exists() if reservation else False
+        if (
+            not owned or not reservation
+            or reservation.evidence.get("transport") != STAGE_D_TRANSPORT
+            or reservation.evidence.get("authorization_sha256") != token_digest
+            or reservation.evidence.get("evidence_sha256") != manifest_digest(evidence)
+            or reservation.evidence.get("runtime_receipt_sha256") != manifest_digest(receipt)
+            or payload != search_payload_for_scope(scope)
+            or reservation.evidence.get("variables_sha256") != manifest_digest(payload["variables"])
+            or AvailabilityStageDAttemptEvent.objects.filter(attempt_id=attempt.pk, kind="handoff").exists()
+        ):
+            raise ExperimentBlocked("JustWatch handoff requires an unused signed Stage D reservation")
+        _event(attempt, "handoff", now, {"transport": STAGE_D_TRANSPORT})
+
+    return DirectHTTPTransport()._send({
+        "source_identity": SOURCE, "destination": policy["endpoint"],
+        "json_payload": payload, "operation": "search", "countries": [scope["country"]],
+        "headers": DEFAULT_HEADERS, "timeout": DEFAULT_TIMEOUT,
+    })
+
+
 def execute(batch, token, confirmed_database):
     """Run one signed batch, with one HTTP client call per committed reservation."""
     _check_autocommit()
@@ -410,17 +454,9 @@ def execute(batch, token, confirmed_database):
             raise ExperimentBlocked(blockers[0])
         for scope in pending:
             attempt, grant, payload = _reserve(policy, database, batch, scope, digest, token)
-            with transaction.atomic(durable=True):
-                source = Source.objects.select_for_update().filter(slug=SOURCE).first()
-                now = timezone.now()
-                _authorization(policy, database, batch, digest, source, token, now)
-                blockers = _queue_blockers() + _identity_blockers([scope])
-                if blockers:
-                    raise ExperimentBlocked(blockers[0])
-                _event(attempt, "handoff", now, {})
             try:
-                response = post_once(policy["endpoint"], json=payload, headers=DEFAULT_HEADERS, timeout=DEFAULT_TIMEOUT)
-            except requests.RequestException as exc:
+                response = _send_reserved_attempt(policy, database, batch, scope, digest, token, attempt, grant, payload)
+            except (requests.RequestException, SourceFetchStopped) as exc:
                 raise ExperimentBlocked("JustWatch send is unconfirmed; charged reservation needs reconciliation") from exc
             observed = _record_response(attempt, grant, scope, response, timezone.now())
             if "stop_reason" in observed.evidence:

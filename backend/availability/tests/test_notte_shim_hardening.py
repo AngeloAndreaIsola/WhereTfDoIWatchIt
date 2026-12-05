@@ -4,8 +4,8 @@ These tests cover the hardening steps required by PHASE_4 (see the dispatch)
 that were not covered by the pre-existing reviewed-transport suite:
   * open mode returns a receipt and it has no "intermediary" key
   * strict mode still returns None
-  * post_once on a 200-with-HTML raises a fetch error (Cloudflare interstitial)
-  * post_once on a 429 preserves the Retry-After header on the shim
+  * response decoding rejects a 200-with-HTML interstitial
+  * response decoding preserves the Retry-After header
   * shim exposes .content as bytes and observe_title still parses a real fixture
 """
 
@@ -17,14 +17,12 @@ from django.utils import timezone
 
 from availability.services.source_permissions import reviewed_permission
 from availability.services.source_permissions import (
-    _OPEN_FROM,
-    _OPEN_UNTIL,
     _DEV_MAX_REQUESTS,
     _DEV_MIN_INTERVAL_SECONDS,
     _open_receipt,
 )
-from availability.sources.justwatch_transport import _Response, post_once
-import availability.sources.justwatch_transport as _jw
+from availability.models import JustWatchRequestBudget
+from availability.sources.justwatch_transport import _Response
 from availability.sources.base import SourceFetchStopped
 
 
@@ -70,18 +68,15 @@ class OpenModeReceiptTests(TestCase):
         self.assertIsNone(_open_receipt(self.source, "NL", ("search",)))
 
     def test_open_receipt_window_is_durable_not_module_constant(self):
-        from datetime import timedelta
-        _src = type("Source", (), {"slug": "justwatch", "enabled": True, "configuration": {}})()
-        with patch("availability.models.JustWatchRequestBudget.objects.filter") as mocked:
-            mocked.return_value.first.return_value = type(
-                "Row", (), {"last_reserved_at": __import__("django.utils", fromlist=["timezone"]).timezone.now()}
-            )()
-            r = _open_receipt(_src, "NL", ("search",))
-        self.assertIsNotNone(r)
-        # The window is a 12-hour span anchored to the durable ledger row.
-        start = __import__("datetime").datetime.fromisoformat(r["valid_from"])
-        stop = __import__("datetime").datetime.fromisoformat(r["valid_until"])
-        self.assertEqual(stop - start, timedelta(hours=12))
+        now = timezone.now()
+        start = now - timedelta(hours=2)
+        JustWatchRequestBudget.objects.create(
+            evidence_reference="local-dev:justwatch-nl", attempts=2,
+            diagnostic_started_at=start, last_reserved_at=now,
+        )
+        receipt = _open_receipt(self.source, "NL", ("search",), now=now)
+        self.assertEqual(receipt["valid_from"], start.isoformat())
+        self.assertEqual(receipt["valid_until"], (start + timedelta(hours=12)).isoformat())
 
 
 class StrictModeReceiptTests(TestCase):
@@ -142,36 +137,7 @@ class ShimContentTests(TestCase):
         self.assertEqual(r.json(), {"error": "rate limited"})
 
 
-class PostOnceHardeningTests(TestCase):
-    """post_once must harden the shim against HTML interstitials and preserve headers."""
-
-    def setUp(self):
-        self._prev = _jw.EGRESS_MODE
-        _jw.EGRESS_MODE = "notte"
-
-    def tearDown(self):
-        _jw.EGRESS_MODE = self._prev
-
-    @patch("availability.sources.justwatch_transport._invoke_notte_gql_passthrough")
-    def test_200_with_html_raises_fetch_error(self, mock_invoke):
-        mock_invoke.side_effect = SourceFetchStopped(
-            "JustWatch Notte returned HTTP 200 with non-JSON body"
-        )
-        with self.assertRaises(SourceFetchStopped) as ctx:
-            post_once("/graphql", json={"query": "{}", "variables": {}})
-        self.assertIn("non-JSON body", str(ctx.exception))
-
-    @patch("availability.sources.justwatch_transport._invoke_notte_gql_passthrough")
-    def test_429_preserves_retry_after_header(self, mock_invoke):
-        mock_invoke.return_value = _Response(429, {}, {"Retry-After": "30"})
-        response = post_once("/graphql", json={"query": "{}", "variables": {}})
-        self.assertEqual(response.status_code, 429)
-        self.assertEqual(response.headers.get("Retry-After"), "30")
-
-    @patch("availability.sources.justwatch_transport._invoke_notte_gql_passthrough")
-    def test_200_json_preserves_body(self, mock_invoke):
-        mock_invoke.return_value = _Response(200, {"data": {"popularTitles": {"edges": []}}}, {})
-        response = post_once("/graphql", json={"query": "{}", "variables": {}})
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"data": {"popularTitles": {"edges": []}}})
-        self.assertIsInstance(response.content, bytes)
+    def test_200_with_html_raises_fetch_error(self):
+        response = _Response(200, "<html>interstitial</html>")
+        with self.assertRaisesRegex(SourceFetchStopped, "non-JSON body"):
+            response.json()

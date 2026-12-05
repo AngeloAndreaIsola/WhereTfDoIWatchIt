@@ -61,9 +61,12 @@ def _has_reference(item):
                for key in ("evidence_reference", "reviewed_by"))
 
 
+STAGE_D_TRANSPORT = "direct"
+
+
 def review_evidence(policy, database, source, now):
     """Check both permission layers, the reconciled quota, and the rate policy."""
-    receipt = reviewed_permission(source, "NL", ["search"], now=now)
+    receipt = reviewed_permission(source, "NL", ["search"], now=now, allow_diagnostics=False)
     if not receipt or receipt["countries"] != ["NL"] or receipt["operations"] != ["search"]:
         raise ExperimentBlocked("current runtime source receipt must cover NL search only")
     grant = receipt["evidence_reference"].strip()
@@ -132,6 +135,7 @@ def authorization_scope(policy, database, batch, checkpoint_digest, evidence, re
         "scope_ids": [scope["scope_id"] for scope in policy["scopes"][start:end]],
         "country": "NL",
         "endpoint": policy["endpoint"],
+        "transport": STAGE_D_TRANSPORT,
         "method": policy["method"],
         "operation": policy["operation"],
         "document_sha256": policy["document_sha256"],

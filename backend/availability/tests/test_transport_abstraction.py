@@ -42,7 +42,7 @@ class TransportAbstractionTests(TestCase):
                 text='{"data": {"__typename": "Query"}}',
                 headers={"Content-Type": "application/json"}
             )
-            response = transport.execute(request)
+            response = transport._send(request)
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json(), {"data": {"__typename": "Query"}})
             self.assertEqual(response.transport_identity, "direct")
@@ -50,12 +50,12 @@ class TransportAbstractionTests(TestCase):
     def test_direct_http_transport_missing_destination(self):
         transport = DirectHTTPTransport()
         with self.assertRaises(ValueError):
-            transport.execute({"json_payload": {"query": "{}"}, "operation": "search"})
+            transport._send({"json_payload": {"query": "{}"}, "operation": "search"})
 
     def test_direct_http_transport_missing_query(self):
         transport = DirectHTTPTransport()
         with self.assertRaises(ValueError):
-            transport.execute({"destination": "https://apis.justwatch.com/graphql", "json_payload": {}, "operation": "search"})
+            transport._send({"destination": "https://apis.justwatch.com/graphql", "json_payload": {}, "operation": "search"})
 
     def test_notte_function_transport_execution(self):
         transport = NotteFunctionTransport()
@@ -71,7 +71,7 @@ class TransportAbstractionTests(TestCase):
             mock_run.result = {"status": 200, "body": {"data": {"__typename": "Query"}}, "headers": {}}
             mock_client_cls.return_value.Function.return_value.run.return_value = mock_run
 
-            response = transport.execute(request)
+            response = transport._send(request)
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json(), {"data": {"__typename": "Query"}})
             self.assertEqual(response.transport_identity, "notte")
@@ -89,7 +89,7 @@ class TransportAbstractionTests(TestCase):
             mock_client_cls.return_value.Function.return_value.run.return_value = mock_run
 
             with self.assertRaises(SourceFetchStopped):
-                transport.execute(request)
+                transport._send(request)
 
     def test_notte_function_transport_non_numeric_status(self):
         transport = NotteFunctionTransport()
@@ -104,7 +104,7 @@ class TransportAbstractionTests(TestCase):
             mock_client_cls.return_value.Function.return_value.run.return_value = mock_run
 
             with self.assertRaises(SourceFetchStopped):
-                transport.execute(request)
+                transport._send(request)
 
     @override_settings(DEBUG=False)
     def test_route_selection_explicit_and_env(self):

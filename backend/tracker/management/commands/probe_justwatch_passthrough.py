@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import traceback
 from datetime import datetime, timezone as stdlib_timezone
 from pathlib import Path
 
@@ -24,6 +23,7 @@ VERDICTS = {
     "errors": (3, "GraphQL errors present"),
     "html": (4, "non-JSON body (interstitial)"),
     "client_reject": (7, "edges present but adapter produced no offers"),
+    "malformed": (9, "JSON response lacks a search edge list"),
 }
 
 
@@ -58,13 +58,15 @@ def _collect_tmdb_ids(payload):
 
 def _edges(payload):
     if not isinstance(payload, dict):
-        return []
-    data = payload.get("data") or {}
+        return None
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        return None
     for key in ("popularTitles", "searchTitles"):
         node = data.get(key)
         if isinstance(node, dict) and isinstance(node.get("edges"), list):
             return node["edges"]
-    return []
+    return None
 
 
 class Command(BaseCommand):
@@ -176,50 +178,20 @@ class Command(BaseCommand):
             GRAPHQL_URL, json=payload, headers=DEFAULT_HEADERS, timeout=DEFAULT_TIMEOUT
         )
 
-    def _install_recorder(self, captured):
-        import availability.sources.justwatch_transport as transport
-        real = transport.post_once
-        targets = [transport]
-        for module_name in ("availability.sources.justwatch", "availability.sources.justwatch_client"):
-            try:
-                module = __import__(module_name, fromlist=["_"])
-            except Exception:
-                continue
-            if getattr(module, "post_once", None) is real:
-                targets.append(module)
-        def recorder(url, *args, **kwargs):
-            captured["url"] = url
-            captured["payload"] = kwargs.get("json")
-            captured["headers"] = dict(kwargs.get("headers") or {})
-            response = real(url, *args, **kwargs)
-            captured["status"] = getattr(response, "status_code", None)
-            body = getattr(response, "text", None)
-            if body is None:
-                content = getattr(response, "content", b"") or b""
-                body = content.decode("utf-8", "replace") if isinstance(content, bytes) else str(content)
-            captured["body"] = body
-            return response
-        originals = []
-        for target in targets:
-            originals.append((target, target.post_once))
-            target.post_once = recorder
-        return originals
-
     def handle(self, *args, **options):
         from availability.services.source_permissions import PERMISSION_MODE
-        import availability.sources.justwatch_transport as transport
+        from availability.sources.justwatch_transport import capture_transport_attempts, configured_transport_name
 
         if not settings.DEBUG:
             raise CommandError("Notte diagnostics are local/development-only (DJANGO_DEBUG=1 required)")
         if options["force"]:
             raise CommandError("--force cannot bypass the egress or reviewed-document guards")
-        egress = getattr(transport, "EGRESS_MODE", None)
+        egress = configured_transport_name()
         if egress != "notte":
             raise CommandError(f"AVAILABILITY_EGRESS is {egress!r}; set AVAILABILITY_EGRESS=notte")
-        if PERMISSION_MODE != "open":
-            self.stderr.write(f"warning: AVAILABILITY_PERMISSION_MODE is {PERMISSION_MODE!r}")
-
         country = self._country(options)
+        if country != "NL" or options["diff_country"].strip().upper() not in ("", "NL"):
+            raise CommandError("Notte diagnostics are restricted to NL")
         movie = self._movie(options)
         query, query_source = self._query(options)
         query_hash = _sha(query)
@@ -235,7 +207,6 @@ class Command(BaseCommand):
                 deleted, _ = TitleAvailabilityCheck.objects.filter(movie=movie, source="justwatch", country=country, content_type=movie.content_type).delete()
                 self.stdout.write(f"cleared {deleted} cache row(s)")
 
-        captured = {}
         record = {
             "started_at": timezone.now().isoformat(),
             "country": country, "content_type": movie.content_type,
@@ -245,60 +216,56 @@ class Command(BaseCommand):
         }
 
         result = None
-        try:
-            if options["raw"]:
-                variables = json.loads(options["variables"])
-                payload = {"query": query, "operationName": "GetSearchTitles", "variables": variables}
-                captured["payload"] = payload
-                from availability.sources.justwatch_client import GRAPHQL_URL
-                captured["url"] = GRAPHQL_URL
-                response = self._send_raw_query(
-                    query=query, variables=variables, movie=movie, country=country
-                )
-                captured["status"] = response.status_code
-                captured["body"] = response.text
-                from availability.sources.justwatch_client import DEFAULT_HEADERS
-                captured["headers"] = dict(DEFAULT_HEADERS)
-            else:
-                originals = self._install_recorder(captured)
-                try:
+        error = None
+        with capture_transport_attempts() as attempts:
+            try:
+                if options["raw"]:
+                    self._send_raw_query(
+                        query=query, variables=json.loads(options["variables"]), movie=movie, country=country,
+                    )
+                else:
                     source = source_registry.get("justwatch")
                     request = ContentRequest.from_content(movie)
                     result = source.fetch(request, country=country)
-                finally:
-                    for target, original in originals:
-                        target.post_once = original
-        except Exception:
-            traceback.print_exc()
-            raise CommandError("probe raised")
+            except Exception as exc:
+                error = exc
 
-        body = captured.get("body") or ""
-        payload = captured.get("payload") or {}
-        variables = payload.get("variables") if isinstance(payload, dict) else None
+        captured = next((item for item in attempts if item["request"]["operation"] == "search"), {})
+        request = captured.get("request", {})
+        response = captured.get("response")
+        status = response.status_code if response is not None else captured.get("status")
+        body = response.text if response is not None else ""
+        payload = request.get("json_payload", {})
+        variables = payload.get("variables")
 
         record.update({
-            "url": captured.get("url"), "request_headers": _sanitize(captured.get("headers") or {}),
+            "url": request.get("destination"), "request_headers": _sanitize(request.get("headers") or {}),
             "forwarded_variables": variables,
             "forwarded_variable_keys": sorted(variables) if isinstance(variables, dict) else None,
-            "query_sha256_sent": _sha(payload.get("query", "")) if isinstance(payload, dict) else None,
-            "status": captured.get("status"), "body_sha256": _sha(body),
+            "query_sha256_sent": _sha(payload["query"]) if payload else None,
+            "status": status, "body_sha256": _sha(body) if response is not None else None,
             "body_length": len(body),
+            "transport_attempts": [
+                {"operation": item["request"]["operation"], "route": item["route"],
+                 "status": getattr(item.get("response"), "status_code", item.get("status"))}
+                for item in attempts
+            ],
         })
 
         try:
             parsed = json.loads(body)
         except Exception:
             parsed = None
-        edges = _edges(parsed) if parsed else []
-        record["edge_count"] = len(edges)
+        edges = _edges(parsed)
+        record["edge_count"] = len(edges) if edges is not None else None
         record["graphql_errors"] = (parsed or {}).get("errors") if isinstance(parsed, dict) else None
         record["tmdb_ids"] = sorted(_collect_tmdb_ids(parsed)) if parsed else []
 
-        self.stdout.write(f"url              {captured.get('url')}")
-        self.stdout.write(f"status           {captured.get('status')}")
+        self.stdout.write(f"url              {record['url']}")
+        self.stdout.write(f"status           {status}")
         self.stdout.write(f"query_source     {query_source}")
         self.stdout.write(f"variables sent   {json.dumps(variables, sort_keys=True)}")
-        self.stdout.write(f"edges            {len(edges)}")
+        self.stdout.write(f"edges            {record['edge_count']}")
         if record["tmdb_ids"]:
             self.stdout.write(f"tmdbIds in body  {record['tmdb_ids']}")
         if record["graphql_errors"]:
@@ -308,7 +275,7 @@ class Command(BaseCommand):
         self.stdout.write("body:")
         self.stdout.write(body[:options["max_body"]])
 
-        if options["diff_country"] and isinstance(variables, dict):
+        if error is None and options["diff_country"] and isinstance(variables, dict):
             other = options["diff_country"].strip().upper()
             mutated = {k: (other if k.lower() == "country" else v) for k, v in variables.items()}
             self.stdout.write(f"\ndiff: same payload with country={other}")
@@ -325,7 +292,7 @@ class Command(BaseCommand):
             if other_ids == record["tmdb_ids"]:
                 self.stdout.write("identical sets are inconclusive; inspect country forwarding and offer evidence")
 
-        if options["write"]:
+        if error is None and options["write"]:
             from availability.services.refresh import AvailabilityRefreshService
             service = AvailabilityRefreshService(source=source_registry.get("justwatch"))
             written = service.refresh_content(movie, country=country)
@@ -344,17 +311,20 @@ class Command(BaseCommand):
             self.stdout.write(f"adapter: contents={record['adapter']['contents']} offers={record['adapter']['offers']}")
 
         # verdict
-        status = captured.get("status")
-        if parsed is None:
-            verdict, code = VERDICTS["html"]
+        if error is not None or response is None or not 200 <= status < 300:
+            code, verdict = 8, "request failed"
+        elif parsed is None:
+            code, verdict = VERDICTS["html"]
         elif record["graphql_errors"]:
-            verdict, code = VERDICTS["errors"]
+            code, verdict = VERDICTS["errors"]
+        elif edges is None:
+            code, verdict = VERDICTS["malformed"]
         elif not edges:
-            verdict, code = VERDICTS["edges_empty"]
+            code, verdict = VERDICTS["edges_empty"]
         elif result is not None and not getattr(result, "offers", None):
-            verdict, code = VERDICTS["client_reject"]
+            code, verdict = VERDICTS["client_reject"]
         else:
-            verdict, code = VERDICTS["offers"]
+            code, verdict = VERDICTS["offers"]
 
         record["verdict"] = verdict
         record["exit_code"] = code
@@ -365,5 +335,7 @@ class Command(BaseCommand):
             path.write_text(json.dumps(record, indent=2, sort_keys=True))
             self.stdout.write(f"evidence         {path}")
         self.stdout.write(f"\nVERDICT {code}: {verdict}")
+        if error is not None:
+            raise CommandError("probe raised") from error
         if code:
             raise SystemExit(code)

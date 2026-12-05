@@ -86,13 +86,18 @@ def source(value=None, *, slug="notte", enabled=True):
 
 
 class RouteBoundAuthorizationTests(SimpleTestCase):
+    def assert_broker_accepts(self, value, **kwargs):
+        self.assertIs(
+            reviewed_permission(source(value), "NL", ("search",), now=NOW, intermediary="notte", **kwargs),
+            value,
+        )
+
     def test_intermediary_route_is_exact(self):
         self.assertEqual(INTERMEDIARIES["notte"]["destination"], "https://apis.justwatch.com/graphql")
         self.assertEqual(INTERMEDIARIES["notte"]["transport_endpoint"], "https://api.notte.cc/scrape")
 
     def test_valid_brokered_receipt_passes(self):
-        value = receipt()
-        self.assertIs(reviewed_permission(source(value), "NL", ("search",), now=NOW, intermediary="notte"), value)
+        self.assert_broker_accepts(receipt())
 
     def test_direct_receipt_cannot_authorize_notte(self):
         # A direct JustWatch receipt has no intermediary/evidence blocks.
@@ -106,17 +111,25 @@ class RouteBoundAuthorizationTests(SimpleTestCase):
             "valid_until": (NOW + timedelta(hours=1)).isoformat(),
             "maximum_requests": 5, "minimum_interval_seconds": 1.0,
         }
-        self.assertIsNone(reviewed_permission(source(direct), "NL", ("search",), now=NOW, intermediary="notte"))
+        configured = source(direct, slug="justwatch")
+        self.assertIs(reviewed_permission(configured, "NL", ("search",), now=NOW), direct)
+        configured.configuration[f"{PERMISSION_KEY}:notte"] = direct
+        self.assertIsNone(reviewed_permission(configured, "NL", ("search",), now=NOW, intermediary="notte"))
 
     def test_brokered_receipt_cannot_be_replayed_direct(self):
-        self.assertIsNone(reviewed_permission(source(receipt()), "NL", ("search",), now=NOW))
+        value = receipt()
+        configured = source(value, slug="justwatch")
+        configured.configuration[f"{PERMISSION_KEY}:notte"] = value
+        self.assertIs(reviewed_permission(configured, "NL", ("search",), now=NOW, intermediary="notte"), value)
+        self.assertIsNone(reviewed_permission(configured, "NL", ("search",), now=NOW))
 
     def test_probe_evidence_cannot_self_authorize(self):
         # The credit request id (the probe itself) is excluded from valid runs.
-        self.assertIsNone(reviewed_permission(
-            source(receipt()), "NL", ("search",), now=NOW, intermediary="notte",
-            credit_request_id=RUN_ID,
-        ))
+        value = receipt()
+        self.assert_broker_accepts(value, credit_request_id=CREDIT_ID)
+        value["evidence"]["probe_runs"][0]["run_id"] = CREDIT_ID
+        self.assertIsNone(reviewed_permission(source(value), "NL", ("search",), now=NOW,
+                                              intermediary="notte", credit_request_id=CREDIT_ID))
 
     def test_expired_and_undeclared_fail(self):
         for value in (
@@ -125,6 +138,7 @@ class RouteBoundAuthorizationTests(SimpleTestCase):
             receipt(authorization=authorization(stop_conditions=[])),
             receipt(authorization=authorization(scope={})),
         ):
+            self.assert_broker_accepts(receipt())
             self.assertIsNone(reviewed_permission(source(value), "NL", ("search",), now=NOW, intermediary="notte"))
 
     def test_route_mismatches_fail(self):
@@ -134,10 +148,13 @@ class RouteBoundAuthorizationTests(SimpleTestCase):
             receipt(transport_endpoint="https://example.test/scrape"),
             receipt(evidence=evidence(function_version="v1999")),
         ):
+            self.assert_broker_accepts(receipt())
             self.assertIsNone(reviewed_permission(source(value), "NL", ("search",), now=NOW, intermediary="notte"))
 
     def test_wrong_market_scope_fails(self):
-        self.assertIsNone(reviewed_permission(source(receipt()), "US", ("search",), now=NOW, intermediary="notte"))
+        value = receipt()
+        self.assert_broker_accepts(value)
+        self.assertIsNone(reviewed_permission(source(value), "US", ("search",), now=NOW, intermediary="notte"))
 
     def test_direct_justwatch_path_preserved(self):
         direct = {

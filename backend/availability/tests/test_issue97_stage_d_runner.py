@@ -23,7 +23,9 @@ from availability.models import (
     Country, JustWatchRequestBudget, Offer, Source,
 )
 from availability.services import issue97_stage_d_runner as runner
-from availability.services.experiment_runner import APPROVED_MANIFEST, ExperimentBlocked, database_identity
+from availability.services.experiment_runner import (
+    APPROVED_MANIFEST, ExperimentBlocked, database_identity, search_payload_for_scope,
+)
 from availability.services.issue97_stage_d_policy import EVIDENCE_ENV, KEY_ENV, load_policy
 from availability.services.source_permissions import PERMISSION_KEY
 from availability.sources import justwatch_transport
@@ -123,6 +125,20 @@ class StageDRunnerTests(TransactionTestCase):
         self.assertEqual(result["http_client_handoffs"], 2)
         self.assertEqual(result["http_transmitted_confirmed"], 2)
         self.assertEqual(JustWatchRequestBudget.objects.get().attempts, 2)
+        routes = AvailabilityStageDAttemptEvent.objects.filter(kind="handoff").values_list("evidence", flat=True)
+        self.assertEqual(list(routes), [{"transport": "direct"}] * 2)
+
+    def test_signed_route_mutation_is_rejected_before_handoff(self):
+        scope = self.reviewed_scope()
+        self.assertEqual(scope["transport"], "direct")
+        token = self.sign_fixture(scope)
+        runner._authorization(
+            self.policy, self.database, 1, scope["prior_checkpoints_sha256"], self.source, token, self.now,
+        )
+        with self.assertRaisesRegex(ExperimentBlocked, "authorization does not match"):
+            runner.execute(1, self.sign_fixture({**scope, "transport": "notte"}), self.database)
+        self.http.assert_not_called()
+        self.assertFalse(AvailabilityExperimentAttempt.objects.exists())
 
     def mock_send(self, session, url, *, json, headers, timeout, allow_redirects):
         self.assertEqual(url, self.endpoint)
@@ -682,7 +698,7 @@ class StageDRunnerTests(TransactionTestCase):
                 self.source.save(update_fields=["configuration"])
                 with self.assertRaisesRegex(SourceFetchStopped, "owns JustWatch"):
                     justwatch_transport.post(self.endpoint, operation="search", countries=["NL"],
-                                             json={}, headers={}, timeout=1)
+                                             json=search_payload_for_scope(self.policy["scopes"][0]), timeout=1)
         finally:
             finish.set()
             thread.join(10)
