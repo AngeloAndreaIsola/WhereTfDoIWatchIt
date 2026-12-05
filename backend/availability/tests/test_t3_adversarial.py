@@ -254,7 +254,8 @@ class T3bBehavioralTests(TransactionTestCase):
         self.assertIsNotNone(reviewed_permission(source, "NL", ("search",)))
         source.configuration[PERMISSION_KEY]["status"] = "revoked"
         source.save(update_fields=["configuration"])
-        with patch("requests.Session.post") as send:
+        response = Mock(status_code=200, headers={}, text='{"data": {}}')
+        with patch("requests.Session.post", return_value=response) as send:
             with self.assertRaises(SourceFetchStopped):
                 post(GRAPHQL_URL, json=payload, operation="search",
                      countries=["NL"], selected_transport="direct")
@@ -335,8 +336,6 @@ class T3bBehavioralTests(TransactionTestCase):
         receipt = _receipt(countries=["NL", "GB"])
         receipt["authorization"]["scope"]["countries"] = ["NL", "GB"]
         self.assertEqual(self._accepted_broker_receipt(receipt), receipt)
-        with transaction.atomic():
-            budget = None
         now = _now()
         budget = transport._reserve("search", ["NL", "GB"], intermediary="notte")
         self.assertEqual(budget.attempts, 1)
@@ -365,12 +364,13 @@ class T3bBehavioralTests(TransactionTestCase):
         response = Mock(status_code=200, headers={}, text='{"data": {"node": {}, "packages": []}}')
         now = _now()
         with patch("requests.Session.post", return_value=response) as send:
-            for index, (operation, call) in enumerate(zip(operations, calls)):
+            for operation, call in zip(operations, calls):
                 with self.subTest(operation=operation):
-                    with patch.object(dj_timezone, "now", return_value=now + timedelta(seconds=5 * index)):
-                        self.assertIsNotNone(reviewed_permission(source, "NL", (operation,)))
-                        call()
-                        self.assertEqual(send.call_count, index + 1)
+                    JustWatchRequestBudget.objects.all().delete()
+                    send.reset_mock()
+                    self.assertIsNotNone(reviewed_permission(source, "NL", (operation,), now=now))
+                    call()
+                    send.assert_called_once()
 
     def test_actual_market_is_required_before_reservation(self):
         request = self._route_request()
