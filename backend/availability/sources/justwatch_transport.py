@@ -345,7 +345,8 @@ class NotteFunctionTransport(AvailabilityTransport):
                 "notte client unavailable; Notte transport is mandatory for egress"
             ) from exc
         try:
-            client = NotteClient(api_key=os.environ.get("NOTTE_API_KEY"))
+            # One application reservation must never trigger an SDK retry.
+            client = NotteClient(api_key=os.environ.get("NOTTE_API_KEY"), max_retries=0)
         except ImportError as exc:
             raise SourceFetchStopped(
                 "notte client unavailable; Notte transport is mandatory for egress"
