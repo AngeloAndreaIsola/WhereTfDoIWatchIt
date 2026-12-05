@@ -113,6 +113,17 @@ class StageDRunnerTests(TransactionTestCase):
         token = self.sign_fixture(self.reviewed_scope(batch))
         return runner.execute(batch, token, self.database)
 
+    def test_signed_execution_uses_reserved_direct_route_despite_ambient_egress(self):
+        signed = self.sign_fixture(self.reviewed_scope())
+        with patch.dict(os.environ, {"AVAILABILITY_EGRESS": "notte"}), patch("notte_sdk.NotteClient") as broker:
+            result = runner.execute(1, signed, self.database)
+        broker.assert_not_called()
+        self.assertEqual(self.http.call_count, 2)
+        self.assertEqual(result["http_reservations_spent"], 2)
+        self.assertEqual(result["http_client_handoffs"], 2)
+        self.assertEqual(result["http_transmitted_confirmed"], 2)
+        self.assertEqual(JustWatchRequestBudget.objects.get().attempts, 2)
+
     def mock_send(self, session, url, *, json, headers, timeout, allow_redirects):
         self.assertEqual(url, self.endpoint)
         self.assertFalse(session.trust_env)

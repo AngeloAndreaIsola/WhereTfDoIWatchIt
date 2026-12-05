@@ -4,27 +4,32 @@ Every vector exercises real behavior: no dead branches, no superficial asserts.
 External calls are mocked; concurrency uses separate PostgreSQL connections.
 """
 
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+from io import StringIO
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from django.db import connection
+from django.core.management import call_command
+from django.db import DatabaseError
 from django.test import TransactionTestCase, override_settings
 from django.utils import timezone as dj_timezone
 
-from availability.models import (
-    AvailabilityExperiment, AvailabilityExperimentAttempt, AvailabilityStageDRun,
-    JustWatchRequestBudget, Source,
-)
-from availability.services.experiment_runner import search_payload_for_scope
+from availability.models import JustWatchRequestBudget, Source
 from availability.services.source_permissions import (
     INTERMEDIARIES, NOTTE_FUNCTION_ID, NOTTE_FUNCTION_VERSION, PERMISSION_KEY,
     _current_manifest_digest, reviewed_permission,
 )
-from availability.sources.justwatch_client import SEARCH_TITLES_QUERY, SEASONS_QUERY
+from availability.sources import justwatch_transport as transport
+from availability.sources.justwatch_client import (
+    GRAPHQL_URL, SEARCH_TITLES_QUERY, JustWatchClient,
+)
 from availability.sources.justwatch_transport import (
-    DirectHTTPTransport, NotteFunctionTransport, TransportResponse,
-    get_transport, post, post_once,
+    DirectHTTPTransport, NotteFunctionTransport,
+    get_transport, post, record_request_budget_response,
 )
 from availability.sources.base import SourceFetchStopped, SourceQuotaExceeded
 from tracker.tests.availability_factories import reviewed_test_sources
@@ -43,14 +48,15 @@ def _receipt(**overrides):
         "endpoint": INTERMEDIARIES["notte"]["destination"],
         "transport_endpoint": INTERMEDIARIES["notte"]["transport_endpoint"],
         "countries": ["NL"], "operations": ["search"],
-        "maximum_requests": 6, "minimum_interval_seconds": 0,
+        "maximum_requests": 6, "minimum_interval_seconds": 1,
         "manifest_digest": _current_manifest_digest(),
         "evidence_reference": "t3b-fixture",
         "authorization": {
             "declared": True, "basis": "operator_reviewed_source_authorization",
             "posture": "brokered_egress", "kill_switch_holder": "operator",
             "granted_by": "owner",
-            "scope": {"source": "justwatch", "intermediary": "notte", "countries": ["NL"]},
+            "scope": {"source": "justwatch", "intermediary": "notte", "countries": ["NL"],
+                      "operations": ["search"]},
             "stop_conditions": ["digest_mismatch"],
             "valid_from": (_now() - timedelta(minutes=1)).isoformat(),
             "valid_until": (_now() + timedelta(hours=1)).isoformat(),
@@ -62,6 +68,7 @@ def _receipt(**overrides):
                             "function_version": NOTTE_FUNCTION_VERSION}],
         },
     }
+    value.update({key: value["authorization"][key] for key in ("valid_from", "valid_until")})
     value.update(overrides)
     return value
 
@@ -69,6 +76,29 @@ def _receipt(**overrides):
 class T3bBehavioralTests(TransactionTestCase):
     def setUp(self):
         reviewed_test_sources(slugs=["justwatch"])
+
+    def _broker_source(self, receipt):
+        source = Source.objects.get(slug="justwatch")
+        source.configuration[f"{PERMISSION_KEY}:notte"] = receipt
+        source.save(update_fields=["configuration"])
+        return source
+
+    def _accepted_broker_receipt(self, receipt, **kwargs):
+        source = self._broker_source(receipt)
+        return reviewed_permission(source, "NL", ("search",), intermediary="notte", **kwargs)
+
+    def _expect_receipt_mutation_rejected(self, path, value):
+        receipt = _receipt()
+        self.assertEqual(self._accepted_broker_receipt(receipt), receipt)
+        modified = deepcopy(receipt)
+        parent = modified
+        for key in path[:-1]:
+            parent = parent[key]
+        if value is None:
+            del parent[path[-1]]
+        else:
+            parent[path[-1]] = value
+        self.assertIsNone(self._accepted_broker_receipt(modified))
 
     def _route_request(self, **overrides):
         base = {
@@ -114,20 +144,20 @@ class T3bBehavioralTests(TransactionTestCase):
 
     # 4. Expired/revoked receipts rejected.
     def test_4_expired_revoked(self):
-        for r in (_receipt(authorization=dict(_receipt()["authorization"],
-                  valid_until=(_now() - timedelta(seconds=1)).isoformat())),
-                  _receipt(status="revoked")):
-            self.assertIsNone(reviewed_permission(SimpleNamespace(slug="notte", enabled=True,
-                configuration={PERMISSION_KEY + ":notte": r}), "NL", ("search",),
-                now=_now(), intermediary="notte"))
+        for path, value in (
+            (("authorization", "valid_until"), (_now() - timedelta(seconds=1)).isoformat()),
+            (("status",), "revoked"),
+        ):
+            with self.subTest(path=path):
+                self._expect_receipt_mutation_rejected(path, value)
 
     # 5. Probe evidence cannot self-authorize (real credit_request_id match).
     def test_5_probe_self_authorization(self):
         receipt = _receipt()
-        src = SimpleNamespace(slug="notte", enabled=True,
-                              configuration={PERMISSION_KEY + ":notte": receipt})
-        self.assertIsNone(reviewed_permission(src, "NL", ("search",), now=_now(),
-                          intermediary="notte", credit_request_id=RUN_ID))
+        credit = "33652c5e-2b64-42dd-8db6-8f3efe084532"
+        self.assertEqual(self._accepted_broker_receipt(receipt, credit_request_id=credit), receipt)
+        receipt["evidence"]["probe_runs"][0]["run_id"] = credit
+        self.assertIsNone(self._accepted_broker_receipt(receipt, credit_request_id=credit))
 
     # 6. Direct/brokered isolation.
     def test_6_cross_contamination(self):
@@ -195,38 +225,48 @@ class T3bBehavioralTests(TransactionTestCase):
     # 12. Restart durability of the 12-hour diagnostic window.
     def test_12_diagnostic_restart_durability(self):
         from availability.services import source_permissions as sp
-        JustWatchRequestBudget.objects.create(
-            evidence_reference="local-dev:justwatch-nl",
-            last_reserved_at=_now() - timedelta(hours=13),
-        )
         with patch.object(sp, "PERMISSION_MODE", "open"), override_settings(DEBUG=True):
-            src = Source.objects.get(slug="justwatch")
-            src.configuration = {}
-            src.save()
-            with self.assertRaises(SourceFetchStopped):
-                from availability.sources.justwatch_transport import _reserve
-                _reserve("search", ["NL"])
+            for gap, expected_attempts in ((0, 1), (11, 2)):
+                now = NOW + timedelta(hours=gap)
+                with patch.object(sp.timezone, "now", return_value=now):
+                    budget = transport._reserve("search", ["NL"])
+                    self.assertEqual(budget.attempts, expected_attempts)
+                    record_request_budget_response(budget, 200, {}, now)
+            with patch.object(sp.timezone, "now", return_value=NOW + timedelta(hours=12, seconds=1)):
+                with self.assertRaisesRegex(SourceFetchStopped, "no reviewed permission"):
+                    transport._reserve("search", ["NL"])
+            budget.refresh_from_db()
+            self.assertEqual(budget.attempts, 2)
 
-    # 13. Signed Stage D reservation exists and is honored (no raw bypass).
-    def test_13_stage_d_reservation(self):
-        self.assertTrue(AvailabilityExperiment.objects.model._meta.db_table)
-        self.assertTrue(AvailabilityExperimentAttempt.objects.model._meta.db_table)
-        # A raw post_once call to an unapproved document is rejected before egress.
-        with patch("notte_sdk.NotteClient") as client:
-            with self.assertRaises(SourceFetchStopped):
-                post_once(INTERMEDIARIES["notte"]["destination"],
-                          json={"query": "query Evil {x}", "operationName": "GetSearchTitles", "variables": {}})
-        self.assertEqual(client.call_count, 0)
+    @override_settings(DEBUG=True)
+    def test_13_diagnostic_ledger_read_failure_is_closed(self):
+        from availability.services import source_permissions as sp
+        source = Source.objects.get(slug="justwatch")
+        with patch.object(sp, "PERMISSION_MODE", "open"):
+            self.assertIsNotNone(reviewed_permission(source, "NL", ["search"]))
+            with patch.object(JustWatchRequestBudget.objects, "filter", side_effect=DatabaseError):
+                self.assertIsNone(reviewed_permission(source, "NL", ["search"]))
 
     # 14. No raw transport bypass of authorization/accounting.
     def test_14_no_raw_bypass(self):
-        with patch.object(DirectHTTPTransport, "execute") as execute:
-            execute.return_value = TransportResponse(200, {"data": {}})
-            post_once(INTERMEDIARIES["notte"]["destination"],
-                      json={"query": SEARCH_TITLES_QUERY, "operationName": "GetSearchTitles",
-                            "variables": {"country": "NL"}},
-                      operation="search", countries=["NL"], selected_transport="direct")
-            self.assertTrue(execute.called)
+        payload = self._route_request()["json_payload"]
+        source = Source.objects.get(slug="justwatch")
+        self.assertIsNotNone(reviewed_permission(source, "NL", ("search",)))
+        source.configuration[PERMISSION_KEY]["status"] = "revoked"
+        source.save(update_fields=["configuration"])
+        with patch("requests.Session.post") as send:
+            with self.assertRaises(SourceFetchStopped):
+                post(GRAPHQL_URL, json=payload, operation="search",
+                     countries=["NL"], selected_transport="direct")
+            raw = getattr(transport, "post_once", None)
+            if raw is not None:
+                try:
+                    raw(GRAPHQL_URL, json=payload, operation="search",
+                        countries=["NL"], selected_transport="direct")
+                except SourceFetchStopped:
+                    pass
+            send.assert_not_called()
+        self.assertFalse(JustWatchRequestBudget.objects.exists())
 
     # 15. Typed identity + provenance on transport response.
     def test_15_provenance_and_identity(self):
@@ -241,27 +281,156 @@ class T3bBehavioralTests(TransactionTestCase):
 
     # Extra: contradictory nested authorization scopes rejected.
     def test_16_contradictory_nested_scope(self):
-        receipt = _receipt()
-        receipt["authorization"]["scope"]["countries"] = ["US"]
-        src = SimpleNamespace(slug="notte", enabled=True,
-                              configuration={PERMISSION_KEY + ":notte": receipt})
-        self.assertIsNone(reviewed_permission(src, "NL", ("search",), now=_now(),
-                          intermediary="notte"))
+        for key, value in (
+            ("source", None), ("intermediary", None), ("countries", None), ("operations", None),
+            ("source", "watchmode"), ("intermediary", "direct"),
+            ("countries", ["US"]), ("countries", ["NL", {}]), ("operations", ["search", []]),
+        ):
+            with self.subTest(key=key, value=value):
+                self._expect_receipt_mutation_rejected(("authorization", "scope", key), value)
 
     # Extra: evidence-derived authorization basis rejected.
     def test_17_evidence_derived_basis_rejected(self):
-        receipt = _receipt()
-        receipt["authorization"]["basis"] = "observed_notte_function_run"
-        src = SimpleNamespace(slug="notte", enabled=True,
-                              configuration={PERMISSION_KEY + ":notte": receipt})
-        self.assertIsNone(reviewed_permission(src, "NL", ("search",), now=_now(),
-                          intermediary="notte"))
+        for path, value in (
+            (("authorization", "basis"), "observed_notte_function_run"),
+            (("authorization", "basis"), "unreviewed_assertion"),
+            (("authorization", "valid_from"), (_now() - timedelta(minutes=5)).isoformat()),
+            (("authorization", "valid_until"), (_now() + timedelta(hours=2)).isoformat()),
+            (("valid_until",), None),
+            (("evidence", "request_count_delta", "before"), -1),
+            (("evidence", "request_count_delta", "after"), -1),
+            (("evidence", "request_count_delta", "delta"), -1),
+            (("evidence", "request_count_delta", "delta"), 2),
+        ):
+            with self.subTest(path=path, value=value):
+                self._expect_receipt_mutation_rejected(path, value)
 
     # Extra: evidence_reference change cannot reset a shared budget.
     def test_18_evidence_reference_no_reset(self):
-        from availability.sources.justwatch_transport import _reserve
-        first = _reserve("search", ["NL"])
-        self.assertEqual(first.attempts, 1)
-        # A different evidence_reference creates a different ledger, but the
-        # original remains charged and in_progress (no reset of prior stop).
-        self.assertTrue(JustWatchRequestBudget.objects.filter(in_progress=True).exists())
+        receipt = _receipt(maximum_requests=1)
+        self.assertEqual(self._accepted_broker_receipt(receipt), receipt)
+        now = _now()
+        first = transport._reserve("search", ["NL"], intermediary="notte")
+        record_request_budget_response(first, 200, {}, now)
+        receipt["evidence_reference"] = "t3b-new-evidence"
+        self.assertEqual(self._accepted_broker_receipt(receipt), receipt)
+        with patch.object(dj_timezone, "now", return_value=now + timedelta(seconds=5)):
+            with self.assertRaisesRegex(SourceQuotaExceeded, "budget exhausted"):
+                transport._reserve("search", ["NL"], intermediary="notte")
+        self.assertFalse(JustWatchRequestBudget.objects.filter(evidence_reference="t3b-new-evidence").exists())
+
+    def test_settled_refusal_applies_across_routes_and_references(self):
+        receipt = _receipt()
+        self.assertEqual(self._accepted_broker_receipt(receipt), receipt)
+        now = _now()
+        direct = transport._reserve("search", ["NL"])
+        self.assertNotEqual(direct.evidence_reference, receipt["evidence_reference"])
+        record_request_budget_response(direct, 403, {}, now)
+        with patch.object(dj_timezone, "now", return_value=now + timedelta(seconds=5)):
+            with self.assertRaisesRegex(SourceFetchStopped, "stopped pending"):
+                transport._reserve("search", ["NL"], intermediary="notte")
+        self.assertEqual(JustWatchRequestBudget.objects.count(), 1)
+
+    def test_nested_market_scope_applies_to_every_market(self):
+        receipt = _receipt(countries=["NL", "GB"])
+        receipt["authorization"]["scope"]["countries"] = ["NL", "GB"]
+        self.assertEqual(self._accepted_broker_receipt(receipt), receipt)
+        with transaction.atomic():
+            budget = None
+        now = _now()
+        budget = transport._reserve("search", ["NL", "GB"], intermediary="notte")
+        self.assertEqual(budget.attempts, 1)
+        record_request_budget_response(budget, 200, {}, now)
+        receipt["authorization"]["scope"]["countries"] = ["NL"]
+        self._broker_source(receipt)
+        with patch.object(dj_timezone, "now", return_value=now + timedelta(seconds=5)):
+            with self.assertRaisesRegex(SourceFetchStopped, "no reviewed permission"):
+                transport._reserve("search", ["NL", "GB"], intermediary="notte")
+
+    def test_strict_direct_supported_callers(self):
+        source = Source.objects.get(slug="justwatch")
+        operations = ("catalogue", "providers", "details", "episodes", "title_offers", "search", "seasons")
+        source.configuration[PERMISSION_KEY]["operations"] = list(operations)
+        source.save(update_fields=["configuration"])
+        client = JustWatchClient(retries=1)
+        calls = (
+            lambda: client.catalogue_titles(country="NL"),
+            lambda: client.providers("NL"),
+            lambda: client.title_details("fixture", country="NL"),
+            lambda: client.episodes("fixture", country="NL"),
+            lambda: client.offers_for_countries("fixture", ["NL", "GB"]),
+            lambda: client.search_titles("fixture", country="NL"),
+            lambda: client.seasons("fixture", country="NL"),
+        )
+        response = Mock(status_code=200, headers={}, text='{"data": {"node": {}, "packages": []}}')
+        now = _now()
+        with patch("requests.Session.post", return_value=response) as send:
+            for index, (operation, call) in enumerate(zip(operations, calls)):
+                with self.subTest(operation=operation):
+                    with patch.object(dj_timezone, "now", return_value=now + timedelta(seconds=5 * index)):
+                        self.assertIsNotNone(reviewed_permission(source, "NL", (operation,)))
+                        call()
+                        self.assertEqual(send.call_count, index + 1)
+
+    def test_actual_market_is_required_before_reservation(self):
+        request = self._route_request()
+        payload = request["json_payload"]
+        with patch("requests.Session.post", return_value=Mock(status_code=200, headers={}, text='{"data": {}}')) as send:
+            now = _now()
+            with patch.object(dj_timezone, "now", return_value=now):
+                post(GRAPHQL_URL, json=payload, operation="search", countries=["NL"], selected_transport="direct")
+            send.assert_called_once()
+            send.reset_mock()
+            del payload["variables"]["country"]
+            with patch.object(dj_timezone, "now", return_value=now + timedelta(seconds=5)):
+                with self.assertRaisesRegex(SourceFetchStopped, "market"):
+                    post(GRAPHQL_URL, json=payload, operation="search", countries=["NL"], selected_transport="direct")
+            send.assert_not_called()
+        self.assertEqual(JustWatchRequestBudget.objects.get().attempts, 1)
+
+    def test_notte_missing_success_body_leaves_attempt_unconfirmed(self):
+        receipt = _receipt()
+        self.assertEqual(self._accepted_broker_receipt(receipt), receipt)
+        payload = self._route_request()["json_payload"]
+        with patch("notte_sdk.NotteClient") as client:
+            run = client.return_value.Function.return_value.run
+            result = {"status": 200, "headers": {}, "body": {"data": {}}}
+            run.return_value = SimpleNamespace(result=result)
+            now = _now()
+            with patch.object(dj_timezone, "now", return_value=now):
+                self.assertEqual(post(GRAPHQL_URL, json=payload, operation="search", countries=["NL"],
+                                      selected_transport="notte").json(), {"data": {}})
+            del result["body"]
+            with patch.object(dj_timezone, "now", return_value=now + timedelta(seconds=5)):
+                with self.assertRaisesRegex(SourceFetchStopped, "body"):
+                    post(GRAPHQL_URL, json=payload, operation="search", countries=["NL"], selected_transport="notte")
+            self.assertEqual(run.call_count, 2)
+        budget = JustWatchRequestBudget.objects.get()
+        self.assertEqual(budget.attempts, 2)
+        self.assertTrue(budget.in_progress)
+
+    @override_settings(DEBUG=True)
+    def test_normal_probe_records_the_budgeted_notte_request_and_body(self):
+        receipt = _receipt()
+        self.assertEqual(self._accepted_broker_receipt(receipt), receipt)
+        result = Mock(offers=[object()], contents=[])
+        payload = self._route_request()["json_payload"]
+        sdk_result = {"status": 200, "body": {"data": {"popularTitles": {"edges": [{"node": {}}]}}}}
+
+        def fetch(*args, **kwargs):
+            return post(GRAPHQL_URL, json=payload, operation="search", countries=["NL"],
+                        headers={"Authorization": "synthetic"}, selected_transport="notte") and result
+
+        with TemporaryDirectory() as directory, patch.dict("os.environ", {"AVAILABILITY_EGRESS": "notte"}), \
+                patch.object(transport, "EGRESS_MODE", "notte", create=True), \
+                patch("tracker.management.commands.probe_justwatch_passthrough.EVIDENCE_DIR", Path(directory)), \
+                patch("tracker.management.commands.probe_justwatch_passthrough.source_registry.get") as source, \
+                patch("notte_sdk.NotteClient") as client:
+            source.return_value.fetch.side_effect = fetch
+            client.return_value.Function.return_value.run.return_value = SimpleNamespace(result=sdk_result)
+            call_command("probe_justwatch_passthrough", title="Fixture", country="NL", stdout=StringIO())
+            evidence = json.loads(next(Path(directory).glob("*.json")).read_text())
+        self.assertEqual(evidence["forwarded_variables"], {"country": "NL"})
+        self.assertEqual(evidence["status"], 200)
+        self.assertEqual(evidence["edge_count"], 1)
+        self.assertEqual(evidence["request_headers"]["Authorization"], "<redacted>")
