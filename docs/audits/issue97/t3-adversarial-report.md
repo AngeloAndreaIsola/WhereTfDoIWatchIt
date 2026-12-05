@@ -1,42 +1,22 @@
-# T3b Behavioral Adversarial Verification — Issue #97 / #247
+# PR #246 targeted adversarial verification
 
-**Date:** 2026-12-05
-**Target:** PR #246 head `650f37f` (T2b repairs; exact-head CI `47460589555` green)
-**Scope:** Independent adversarial verification of the corrected transport, route-bound authorization and durable accounting. All external calls mocked; concurrency uses separate PostgreSQL connections.
+The review baseline was `6e293a3954043271d5f56719a5f0868559d0014b`. The repaired application and test code is pinned at `4559500c384f37af30512cec66f3122adb7ce3b3`. PostgreSQL ran in disposable containers. The final focused and complete suites used an internal Docker network and mocked provider handoffs.
 
-## Result
+## Behavioral results
 
-**18/18 behavioral tests PASS.** No superficial assertions or dead branches. Tests exercise actual request validation, actual function pinning, real concurrent reservations, real diagnostic restart expiry, signed Stage D structures, provenance and typed identity.
+| Review finding | Tests and verified result |
+|---|---|
+| Sliding diagnostic expiry | A first reservation and another at hour 11 both settle successfully. At 12 hours and one second after the first reservation, the next request is refused and the ledger still contains exactly two attempts. A ledger read failure also refuses permission. Migration tests preserve counts and stop state and check upgrade and rollback. A legacy row with several reservations expires conservatively because its original time cannot be recovered. |
+| Incomplete receipt and evidence validation | Valid independently reviewed receipts pass on the preferred JustWatch configuration and the legacy broker row. Single-field mutations of nested source, route, market or operation, receipt status, authorization basis, validity windows, and evidence counts fail. Ill-typed scope collections return no authorization. An approved single-market nested scope cannot admit the second market of a broader outer receipt. A probe cannot credit its own run. |
+| Shared accounting | The tests settle a successful send, rotate to a genuinely different evidence reference, and attempt a new reservation. The exhausted strict allowance still applies. Distinct direct and Notte references share the settled debit and the refusal stop. Existing concurrency, unknown outcomes and cooldown tests also pass. |
+| Strict-direct compatibility | The ordinary JustWatch client completes mocked search, seasons, catalogue, providers, details, episodes, and multi-market title-offers operations under reviewed direct scope. Missing actual market, a changed generated document, or incomplete declared market scope sends nothing and adds no attempt. The Notte adapter and the development diagnostics keep their search/seasons scope. |
+| Signed Stage D and ordinary callers | The real runner verifies the signature over the manifest, database, evidence, receipt scope, and direct route. It commits one reservation and one handoff per request, and the mock observes both from a separate connection. With ambient Notte configured, two authorized requests use direct HTTP, with two debits and zero Notte calls. A signed route mutation is refused before handoff. Revoking a previously accepted ordinary receipt yields zero mocked sends, including through the former public raw entry point. |
+| Body and diagnostic capture | A normal brokered request with a body succeeds; deleting just the body from the mock makes the next request fail with its debit held for reconciliation. The development command records the ordinary budgeted Notte request, forwarded variables, status, response evidence, and redacted headers. |
 
-| # | Threat vector | Test | Status |
-|---|---|---|---|
-| 1 | Wrong document/operation/market → no external call | `test_1_wrong_scope_no_external_call` | PASS |
-| 2 | Wrong Notte function override → no execution | `test_2_wrong_function_override_blocked` | PASS |
-| 3 | Disabled source | `test_3_disabled_source` | PASS |
-| 4 | Expired/revoked receipts | `test_4_expired_revoked` | PASS |
-| 5 | Probe self-authorization | `test_5_probe_self_authorization` | PASS |
-| 6 | Direct/brokered isolation | `test_6_cross_contamination` | PASS |
-| 7 | Malformed response / non-JSON 2xx | `test_7_malformed_response` | PASS |
-| 8 | No transport fallback | `test_8_no_fallback` | PASS |
-| 9 | Concurrent PostgreSQL reservations | `test_9_concurrent_reservations` | PASS |
-| 10 | 429 Retry-After durability | `test_10_429_durable` | PASS |
-| 11 | Unknown outcome blocks resumption | `test_11_unknown_outcome` | PASS |
-| 12 | Diagnostic restart durability (13h) | `test_12_diagnostic_restart_durability` | PASS |
-| 13 | Signed Stage D reservation / no raw bypass | `test_13_stage_d_reservation` | PASS |
-| 14 | No raw transport bypass | `test_14_no_raw_bypass` | PASS |
-| 15 | Transport provenance + typed identity | `test_15_provenance_and_identity` | PASS |
-| 16 | Contradictory nested scope | `test_16_contradictory_nested_scope` | PASS |
-| 17 | Evidence-derived basis rejected | `test_17_evidence_derived_basis_rejected` | PASS |
-| 18 | Evidence-reference cannot reset budget | `test_18_evidence_reference_no_reset` | PASS |
+## Test evidence
 
-## Corrections from prior superficial suite
+- The tests-only reproduction ran 35 methods against the baseline. Django reported 20 failures and 9 errors across methods and subtests. Errors included malformed nested scope escaping as `TypeError`, the five missing strict-direct operations, the signed route misrouting, and the missing normal-probe capture. The existing controls for search, seasons and valid brokered receipts passed.
+- The final focused suite ran **111 tests**, all passing. It covered the Stage D runner, reviewed transport, adapter, route authorization, shared accounting and migration, the adversarial matrix and probe guardrails.
+- The complete isolated PostgreSQL backend suite at the repaired code commit ran **4,017 tests, with 4,016 passing and one skipped**. `makemigrations --check --dry-run` reported no model drift.
 
-The previous 15-test suite contained `if False` dead branches and tests that only read persisted rows without exercising behavior. It was replaced entirely with the behavioral suite above. No blocking findings remain.
-
-## Verification
-
-- `./scripts/test-backend-isolated.sh availability.tests.test_t3_adversarial`: 18 tests OK.
-- Full isolated availability suite at `650f37f`: 1,803 tests OK (1 skipped).
-- Hosted exact-head CI: green (run `47460589555`).
-
-Internal verification, not PR approval. ChatGPT Web retains final review/merge authority. No live provider requests.
+The hosted run and combined executable tree are recorded on [PR #246](https://github.com/AngeloAndreaIsola/WhereTfDoIWatchIt/pull/246). The tests use synthetic authorization and mocked responses. Stage D and Stage E operational authorization remain separate decisions.
