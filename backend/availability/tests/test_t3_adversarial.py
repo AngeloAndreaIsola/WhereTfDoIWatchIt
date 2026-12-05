@@ -393,6 +393,28 @@ class T3bBehavioralTests(TransactionTestCase):
                     call()
                     send.assert_called_once()
 
+    def test_missing_or_disabled_justwatch_source_raises_fetch_stopped(self):
+        source = Source.objects.get(slug="justwatch")
+        source.enabled = False
+        source.save()
+        request = self._route_request()
+        payload = request["json_payload"]
+        with patch("requests.Session.post") as send:
+            now = _now()
+            with patch.object(dj_timezone, "now", return_value=now):
+                with self.assertRaises(SourceFetchStopped) as ctx:
+                    post(GRAPHQL_URL, json=payload, operation="search", countries=["NL"], selected_transport="direct")
+            self.assertIn("JustWatch source is missing or disabled", str(ctx.exception))
+            send.assert_not_called()
+
+        source.delete()
+        with patch("requests.Session.post") as send:
+            with patch.object(dj_timezone, "now", return_value=now):
+                with self.assertRaises(SourceFetchStopped) as ctx:
+                    post(GRAPHQL_URL, json=payload, operation="search", countries=["NL"], selected_transport="direct")
+            self.assertIn("JustWatch source is missing or disabled", str(ctx.exception))
+            send.assert_not_called()
+
     def test_actual_market_is_required_before_reservation(self):
         request = self._route_request()
         payload = request["json_payload"]

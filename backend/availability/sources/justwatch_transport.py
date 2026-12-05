@@ -127,7 +127,13 @@ def _reserve(operation, countries, *, intermediary=None):
     while True:
         with transaction.atomic():
             now = timezone.now()
-            source = Source.objects.select_for_update().filter(slug="justwatch").first()
+            source = Source.objects.select_for_update().filter(
+                slug="justwatch"
+            ).first()
+            if source is None or not source.enabled:
+                raise SourceFetchStopped(
+                    "JustWatch source is missing or disabled"
+                )
             permission = reviewed_permission(
                 source, countries, [operation], now=now, intermediary=intermediary,
             )
