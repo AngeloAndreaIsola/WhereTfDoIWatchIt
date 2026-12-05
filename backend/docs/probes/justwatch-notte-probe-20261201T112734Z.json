@@ -1,0 +1,26 @@
+{
+  "record_kind": "historical_source_reported_transport_smoke",
+  "retention_note": "Sanitized historical summary; raw response, request headers and internal execution identifiers omitted. Not an authorization or independent availability verification.",
+  "started_at": "2026-12-01T11:27:26.518258+00:00",
+  "country": "NL",
+  "content_type": "movie",
+  "title": "Fight Club",
+  "year": 1999,
+  "tmdb_id": 550,
+  "status": 200,
+  "body_length": 25757,
+  "body_sha256": "bfd4d411072c5ecf71de793541cc7f9dfa282fb1524ef6404c03245ba3c68ce3",
+  "query_sha256": "997e0b1f6ce3bafba0fd722cf62936762a2dfd5d0c2ad3305ad9a382da373f51",
+  "query_sha256_sent": "997e0b1f6ce3bafba0fd722cf62936762a2dfd5d0c2ad3305ad9a382da373f51",
+  "pinned_sha256": "997e0b1f6ce3bafba0fd722cf62936762a2dfd5d0c2ad3305ad9a382da373f51",
+  "edge_count": 20,
+  "verdict": 0,
+  "egress_mode": "notte",
+  "permission_mode": "open",
+  "exit_code": "offers observed",
+  "adapter": {
+    "contents": 1,
+    "offers": 3,
+    "sync_mode": "targeted"
+  }
+}

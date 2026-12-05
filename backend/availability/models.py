@@ -146,6 +146,7 @@ class JustWatchRequestBudget(models.Model):
     evidence_reference = models.CharField(max_length=255, unique=True)
     attempts = models.PositiveIntegerField(default=0)
     last_reserved_at = models.DateTimeField(null=True, blank=True)
+    diagnostic_started_at = models.DateTimeField(null=True, editable=False)
     in_progress = models.BooleanField(default=False)
     denied = models.BooleanField(default=False)
     blocked_until = models.DateTimeField(null=True, blank=True)
