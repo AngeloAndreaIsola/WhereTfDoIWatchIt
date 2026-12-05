@@ -415,6 +415,42 @@ class T3bBehavioralTests(TransactionTestCase):
             self.assertIn("JustWatch source is missing or disabled", str(ctx.exception))
             send.assert_not_called()
 
+    def test_legacy_broker_cannot_bypass_missing_justwatch_source(self):
+        receipt = _receipt()
+        source = Source.objects.get(slug="justwatch")
+        Source.objects.update_or_create(
+            slug="notte",
+            defaults={
+                "name": "Legacy Notte fixture",
+                "enabled": True,
+                "configuration": {PERMISSION_KEY: receipt},
+            },
+        )
+        self.assertEqual(
+            reviewed_permission(source, "NL", ("search",), intermediary="notte"),
+            receipt,
+        )
+        payload = self._route_request()["json_payload"]
+        with patch("notte_sdk.NotteClient") as broker, patch("requests.Session.post") as direct:
+            source.enabled = False
+            source.save(update_fields=["enabled"])
+            with self.assertRaisesRegex(SourceFetchStopped, "JustWatch source is missing or disabled"):
+                post(GRAPHQL_URL, json=payload, operation="search",
+                     countries=["NL"], selected_transport="notte")
+            source.delete()
+            # The legacy receipt is still valid in isolation, but without the
+            # canonical source row there is no reservation lock or authority.
+            self.assertEqual(
+                reviewed_permission(None, "NL", ("search",), intermediary="notte"),
+                receipt,
+            )
+            with self.assertRaisesRegex(SourceFetchStopped, "JustWatch source is missing or disabled"):
+                post(GRAPHQL_URL, json=payload, operation="search",
+                     countries=["NL"], selected_transport="notte")
+            broker.assert_not_called()
+            direct.assert_not_called()
+            self.assertFalse(JustWatchRequestBudget.objects.exists())
+
     def test_actual_market_is_required_before_reservation(self):
         request = self._route_request()
         payload = request["json_payload"]
