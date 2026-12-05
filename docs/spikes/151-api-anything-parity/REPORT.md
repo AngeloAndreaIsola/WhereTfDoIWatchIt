@@ -8,9 +8,9 @@ collectors; KEEP all six; CONDITIONAL HYBRID only for a new eligible source afte
 - **Base commit probed:** `f659f97905d20bd836f82a67f38e1fe031c42cba` (a **historical pinned revision**, not today's master)
 - **Runtime:** Django `5.2.19`, Python `3.12`
 - **Safeguards & Container Isolation:**
-  - **Network isolation:** Executed strictly within container runtime with `--network none` (verified `network_requests = 0`).
+  - **Network isolation:** The recorded container command used `--network none`.
   - **Mocked transport:** All scraper HTTP requests are intercepted and replaced by static retained/synthetic fixtures via `fetch_url` patching.
-  - **Disposable database:** Utilizes an in-memory SQLite database configured strictly as a dummy fallback; verified that `database_rows_written = 0` and `offers_created = 0`.
+  - **Disposable database:** The probe configured an in-memory SQLite database as a dummy fallback and ran the gate and parser paths.
 - **Upstream `goodnight000/api-anything`:** **not pinned, not executed, not fetched** — every
   API Anything capability claim in this report is **CLAIMED/UNVERIFIED** (derived exclusively from static #149/#151 issue text).
 - **Changes:** docs + fixtures only. No production code changes, no live requests, no DB writes.
@@ -22,16 +22,16 @@ its documented capabilities are a *strict superset* of what the six current
 Python collectors already guarantee, such that adopting it would be a pure win.
 
 Because the upstream is unpinned and unexecuted, this spike cannot validate API
-Anything itself. It instead measures the **current-master collectors** against the
-same 17 contract dimensions, so any future adoption has a concrete baseline to
-match. "Parity" here means: *the current code already satisfies the dimension, so
-API Anything must at minimum not regress it.*
+Anything itself. It measures the six collectors at the **pinned historical
+revision** against the same 17 contract dimensions. Future comparisons can
+check each dimension against that baseline.
 
 ## 2. Method (reproducible, offline)
 
-Every `fetch_url` was replaced with a retained/synthetic fixture; the database was
-an in-memory SQLite that was never queried. Verified counters from the run:
-`network_requests=0`, `database_rows_written=0`, `offers_created=0`.
+The container command, the fixture-backed `fetch_url` patch, and the in-memory
+database settings document the offline controls. The probe declares
+`network_requests=0`, `database_rows_written=0`, and `offers_created=0` as
+expected values in its output. It does not instrument those three counters.
 
 ```
 docker run --rm --network none \
@@ -94,9 +94,11 @@ Measured dedupe effect (returned / unique URLs / unique native IDs):
 
 Key parse findings:
 
-1. **AnimeWorld browse path has no dedupe and cross-types.** The same URL is
-   emitted once as `movie` and once as `series` (8 returned, 2 unique, 6 duplicates dropped in parser).
-   **Stage Reconciliation Note**: AnimeWorld RSS snapshot returns 2 items (`returned=2`, types: 1 movie, 1 series), whereas the search/browse stage processes raw parsed items and handles deduplication/type resolution separately. Do not mix parser stage counters with persistence stage counters.
+1. **AnimeWorld browse path has no dedupe and cross-types.** The parser returned
+   8 items for 2 unique URLs, with 6 duplicate URL occurrences still present in
+   the returned items. The same URLs appear as both `movie` and `series`.
+   The separate RSS snapshot returned 2 items, one movie and one series. The
+   probe exercised parser output and recorded no persistence-stage dedupe count.
    RSS path is typed correctly and uses `guid`. This is the only outright correctness bug
    found; it is *not* fixed here (no production changes in this spike).
 2. **HydraHD carries no native ID**, so identity is URL-only and can fragment on
