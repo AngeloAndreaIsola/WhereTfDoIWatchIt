@@ -580,3 +580,58 @@ for _field in DEDUP_ADDED_FIELDS:
         f"test_dedupe_keeps_{_field}",
         _make_dedup_test(_field, _raw_override, _mutate),
     )
+
+
+class R3dMissingRegressionTests(SimpleTestCase):
+    """The five explicit regression scenarios required by ChatGPT Web review."""
+
+    @staticmethod
+    def _envelope(statuses, requested=None, unsupported=None, offers=None):
+        return build_envelope(
+            query={"title": "The Matrix", "markets": "NL,DE"},
+            identity=IDENTITY,
+            requested_markets=requested or ["NL", "DE"],
+            market_statuses=statuses,
+            offers=offers or [],
+            unsupported_markets=unsupported or [],
+        )
+
+    def test_conflicting_normalized_aliases_both_insertion_orders(self):
+        # "de" and "DE" normalize to the same market in either dict insertion order.
+        for statuses in (
+            {"de": "partial", "DE": "failed"},
+            {"DE": "failed", "de": "partial"},
+        ):
+            with self.subTest(order=list(statuses)):
+                with self.assertRaisesRegex(ValueError, "conflicting market status"):
+                    self._envelope(statuses, unsupported=["DE"])
+
+    def test_conflicting_partial_and_failed_alias_states(self):
+        for statuses in (
+            {"nl": "partial", "NL": "failed"},
+            {"NL": "failed", "nl": "partial"},
+        ):
+            with self.subTest(order=list(statuses)):
+                with self.assertRaisesRegex(ValueError, "conflicting market status"):
+                    self._envelope(statuses)
+
+    def test_identical_duplicate_aliases_are_accepted(self):
+        # Identical aliases with the SAME status collapse, not conflict.
+        result = self._envelope({"nl": "success_empty", "NL": "success_empty"})
+        self.assertIn(
+            "NL", [m["country"] for m in result["markets"]]
+        )
+
+    def test_malformed_non_string_status_values_rejected(self):
+        for value in (True, False, 1, 0, 1.5, None, [], {}):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, "market status must be a string"):
+                    self._envelope({"NL": value})
+
+    def test_unsupported_market_coverage_consistency(self):
+        # An unsupported market with no status stays unsupported, never not_checked.
+        result = self._envelope({"NL": "success_empty"}, unsupported=["DE"])
+        self.assertIn("DE", result["coverage"].get("unsupported_markets", []))
+        self.assertNotIn(
+            "DE", [m["country"] for m in result["markets"] if m["status"] == "not_checked"]
+        )

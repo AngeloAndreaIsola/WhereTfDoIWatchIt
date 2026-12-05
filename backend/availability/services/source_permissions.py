@@ -1,8 +1,6 @@
 """Operator-reviewed outbound permissions for application availability checks."""
 
-import os
-from datetime import datetime, timedelta
-from datetime import timezone as _stdlib_timezone
+from datetime import datetime
 from math import isfinite
 from typing import Mapping
 
@@ -17,35 +15,11 @@ ENDPOINTS = {
     "streaming_availability": "https://streaming-availability.p.rapidapi.com",
 }
 
-PERMISSION_MODE = os.environ.get("AVAILABILITY_PERMISSION_MODE", "strict")
-_OPEN_FROM = datetime(2026, 1, 1, tzinfo=_stdlib_timezone.utc)
-_OPEN_UNTIL = datetime(2036, 1, 1, tzinfo=_stdlib_timezone.utc)
-
-
-def _open_receipt(source, country, operations):
-    """Stand-in receipt with the shape the guard validates."""
-    if not source or source.slug not in ENDPOINTS:
-        return None
-    return {
-        "status": "authorized",
-        "endpoint": ENDPOINTS[source.slug],
-        "evidence_reference": "open:no-upstream-permission",
-        "reviewed_by": "AVAILABILITY_PERMISSION_MODE=open",
-        "countries": [country],
-        "operations": list(operations),
-        "valid_from": _OPEN_FROM.isoformat(),
-        "valid_until": _OPEN_UNTIL.isoformat(),
-        "maximum_requests": 10_000,
-        "minimum_interval_seconds": 1.0,
-    }
-
 
 def reviewed_permission(source, country, operations, *, now=None):
     """Return the receipt only for a current and explicitly approved scope."""
     if not source or not source.enabled or not country:
         return None
-    if PERMISSION_MODE == "open":
-        return _open_receipt(source, country, operations)
     config = source.configuration
     receipt = config.get(PERMISSION_KEY) if isinstance(config, Mapping) else None
     if not isinstance(receipt, dict):
