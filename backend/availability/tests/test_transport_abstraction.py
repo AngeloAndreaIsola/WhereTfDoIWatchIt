@@ -1,7 +1,8 @@
 """Comprehensive tests for the transport abstraction layer (Task #247 / PR #246)."""
 
 from unittest.mock import Mock, patch
-from django.test import TestCase, override_settings
+import httpx
+from django.test import SimpleTestCase, TestCase, override_settings
 
 from availability.sources.justwatch_client import SEARCH_TITLES_QUERY, SEASONS_QUERY
 from availability.sources.justwatch_transport import (
@@ -124,3 +125,36 @@ class TransportAbstractionTests(TestCase):
             with patch.dict("os.environ", {"AVAILABILITY_EGRESS": "unknown_mode"}):
                 with self.assertRaises(ValueError):
                     get_transport()
+
+
+class NotteSDKRetryTests(SimpleTestCase):
+    @patch("notte_sdk.endpoints.base._version_check_performed", True)
+    @patch("notte_core.telemetry.DISABLE_TELEMETRY", True)
+    @patch.dict("os.environ", {"NOTTE_API_KEY": "test-credential"})
+    def test_refused_broker_post_is_counted_once(self):
+        request = {
+            "destination": "https://apis.justwatch.com/graphql",
+            "json_payload": {"query": SEARCH_TITLES_QUERY, "operationName": "GetSearchTitles",
+                             "variables": {"country": "NL"}},
+            "operation": "search",
+        }
+
+        function_id = "09303f5b-32b0-4fc3-8ae9-332838cbc53b"
+
+        def refused(_, request, **kwargs):
+            if request.method == "GET":
+                return httpx.Response(200, request=request, json={
+                    "function_id": function_id, "created_at": "2026-12-01T00:00:00Z",
+                    "updated_at": "2026-12-01T00:00:00Z", "latest_version": "v20261201_085723",
+                    "versions": ["v20261201_085723"], "status": "active",
+                    "url": "https://example.test/unused",
+                })
+            return httpx.Response(503, headers={"Retry-After": "0"}, request=request, json={"detail": "fixture"})
+
+        with patch.object(httpx.Client, "send", autospec=True, side_effect=refused) as send:
+            with self.assertRaises(SourceFetchStopped):
+                NotteFunctionTransport()._send(request)
+        self.assertEqual([(call.args[1].method, call.args[1].url.path) for call in send.call_args_list], [
+            ("GET", f"/functions/{function_id}"),
+            ("POST", f"/functions/{function_id}/runs/create"),
+        ])

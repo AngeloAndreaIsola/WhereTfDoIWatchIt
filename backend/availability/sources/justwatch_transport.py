@@ -24,7 +24,7 @@ from django.db import connection, transaction
 from django.db.models import Sum
 from django.utils import timezone
 
-from availability.models import AvailabilityStageDRun, JustWatchRequestBudget, Source
+from availability.models import AvailabilityNotteCohortRun, AvailabilityStageDRun, JustWatchRequestBudget, Source
 from availability.services.source_permissions import (
     DIAGNOSTIC_REFERENCE, ENDPOINTS, NOTTE_FUNCTION_ID, NOTTE_FUNCTION_VERSION, reviewed_permission,
 )
@@ -141,6 +141,8 @@ def _reserve(operation, countries, *, intermediary=None):
                 raise SourceFetchStopped("JustWatch has no reviewed permission for this operation and market")
             if AvailabilityStageDRun.objects.exists():
                 raise SourceFetchStopped("The disposable Stage D run owns JustWatch on this database")
+            if AvailabilityNotteCohortRun.objects.exists():
+                raise SourceFetchStopped("The disposable Notte cohort owns JustWatch on this database")
             budget, _ = JustWatchRequestBudget.objects.get_or_create(
                 evidence_reference=permission["evidence_reference"].strip(),
             )
@@ -345,20 +347,16 @@ class NotteFunctionTransport(AvailabilityTransport):
                 "notte client unavailable; Notte transport is mandatory for egress"
             ) from exc
         try:
-            client = NotteClient(api_key=os.environ.get("NOTTE_API_KEY"))
-        except ImportError as exc:
-            raise SourceFetchStopped(
-                "notte client unavailable; Notte transport is mandatory for egress"
-            ) from exc
-        except Exception as exc:
-            logger.error("NotteFunctionTransport client construction failed")
-            raise SourceFetchStopped("JustWatch Notte transport configuration failed") from exc
-        try:
-            run = client.Function(function_id).run(
-                query=query, variables=variables, version=function_version,
-                raise_on_failure=True, stream=False,
-            )
-            result = run.result
+            cohort = request.get("cohort")
+            if cohort is None:
+                client = NotteClient(api_key=os.environ.get("NOTTE_API_KEY"), max_retries=0)
+                result = self._run(client, function_id, function_version, query, variables)
+            else:
+                from .notte_cohort_sdk import reviewed_sdk_client
+                with reviewed_sdk_client(cohort, json_payload) as client:
+                    result = self._run(client, function_id, function_version, query, variables)
+        except SourceFetchStopped:
+            raise
         except Exception as exc:
             logger.error("NotteFunctionTransport execution failed")
             raise SourceFetchStopped("JustWatch Notte GraphQL Passthrough failed") from exc
@@ -381,6 +379,13 @@ class NotteFunctionTransport(AvailabilityTransport):
             )
         except ValueError as exc:
             raise _MalformedNotteResponse(status, response_headers) from exc
+
+    @staticmethod
+    def _run(client, function_id, function_version, query, variables):
+        return client.Function(function_id).run(
+            query=query, variables=variables, version=function_version,
+            raise_on_failure=True, stream=False,
+        ).result
 
 
 class _MalformedNotteResponse(SourceFetchStopped):
@@ -405,7 +410,8 @@ def get_transport(selected_transport: Optional[str] = None) -> AvailabilityTrans
         raise ValueError(f"Unknown transport selection: {transport_choice}")
 
 
-def post(url, *, json, headers=None, timeout=None, operation=None, countries=None, selected_transport=None):
+def post(url, *, json, headers=None, timeout=None, operation=None, countries=None, selected_transport=None,
+         cohort=None):
     """Budgeted, reviewed JustWatch request through an explicitly selected transport.
 
     All scope information is required; missing operation or market fails closed.
@@ -431,7 +437,6 @@ def post(url, *, json, headers=None, timeout=None, operation=None, countries=Non
     is_notte = isinstance(effective, NotteFunctionTransport)
     if is_notte and operation not in _NOTTE_OPERATIONS:
         raise SourceFetchStopped("GraphQL operation has no reviewed Notte transport")
-    budget = _reserve(operation, list(countries), intermediary="notte" if is_notte else None)
     request = {
         "source_identity": "justwatch",
         "destination": url,
@@ -441,6 +446,17 @@ def post(url, *, json, headers=None, timeout=None, operation=None, countries=Non
         "timeout": timeout,
         "headers": headers,
     }
+    if cohort is not None:
+        from availability.services.issue97_notte_runner import CohortSlot
+
+        if not is_notte or operation != "search":
+            raise SourceFetchStopped("Cohort reservation requires the reviewed Notte search route")
+        if type(cohort) is not CohortSlot:
+            raise SourceFetchStopped("JustWatch requires a signed cohort reservation")
+        cohort.reserve(request)
+        return effective._send({**request, "cohort": cohort})
+
+    budget = _reserve(operation, list(countries), intermediary="notte" if is_notte else None)
     recorded = _recorded_attempts.get()
     attempt = {"request": request, "route": "notte" if is_notte else "direct"}
     if recorded is not None:

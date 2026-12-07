@@ -104,7 +104,9 @@ class DurableAccountingTests(TransactionTestCase):
             executor.migrate(target)
             return executor.loader.project_state(target).apps.get_model("availability", "JustWatchRequestBudget")
 
-        self.addCleanup(migrate, after)
+        # Restore the whole graph after exercising this historical migration.
+        current = MigrationExecutor(connection).loader.graph.leaf_nodes()
+        self.addCleanup(migrate, current)
         now = timezone.now()
         for attempts, start in ((1, now), (2, now - timedelta(hours=12))):
             with self.subTest(attempts=attempts):

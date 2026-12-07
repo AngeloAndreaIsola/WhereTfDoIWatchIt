@@ -82,6 +82,34 @@ def collection_preflight(scopes):
     }
 
 
+def match_cohort_title(scope, nodes):
+    """Use a typed native ID anchor and reviewed labels for audit collection."""
+    typed_nodes = [node for node in nodes if JustWatchSource._content_type(node) == scope["media_type"]]
+    exact = [node for node in typed_nodes if node.tmdb_id_int == scope["tmdb_id"] and node.has_native_id]
+    native_ids = {node.id for node in exact}
+    match = JustWatchSource._merge_title_matches(
+        [node for node in typed_nodes if node.has_native_id and node.id in native_ids], nodes,
+    )
+    reviewed_title = normalized_title(scope["title"])
+    # A typed native-ID anchor authorizes coalescing only if *every*
+    # edge for that identity agrees where it states title/year. Blank
+    # metadata is common in replay fixtures and remains admissible.
+    coalesced = [node for node in typed_nodes if node.has_native_id and node.id in native_ids]
+    labels = [(normalized_title(node.title), node.year) for node in coalesced]
+    has_reviewed_anchor = any(
+        node.tmdb_id_int == scope["tmdb_id"] and label and year == scope["year"]
+        for node, (label, year) in zip(coalesced, labels)
+    )
+    conflicting_label = any(
+        (label and not titles_match(scope, reviewed_title, label))
+        or (year is not None and year != scope["year"])
+        for label, year in labels
+    )
+    if match is None or not has_reviewed_anchor or conflicting_label:
+        return None
+    return match
+
+
 def replay_scope(scope, search_response, *, seasons_response=None):
     """Parse synthetic GraphQL fixtures using a transport with no socket path."""
     mock_attempts = []
@@ -166,28 +194,8 @@ def replay_scope(scope, search_response, *, seasons_response=None):
             scope["title"], country=scope["country"],
             object_types=["MOVIE" if scope["media_type"] == "movie" else "SHOW"],
         )
-        typed_nodes = [node for node in page.titles if JustWatchSource._content_type(node) == scope["media_type"]]
-        exact = [node for node in typed_nodes if node.tmdb_id_int == scope["tmdb_id"] and node.has_native_id]
-        native_ids = {node.id for node in exact}
-        match = JustWatchSource._merge_title_matches(
-            [node for node in typed_nodes if node.has_native_id and node.id in native_ids], page.titles,
-        )
-        reviewed_title = normalized_title(scope["title"])
-        # A typed native-ID anchor authorizes coalescing only if *every*
-        # edge for that identity agrees where it states title/year. Blank
-        # metadata is common in replay fixtures and remains admissible.
-        coalesced = [node for node in typed_nodes if node.has_native_id and node.id in native_ids]
-        labels = [(normalized_title(node.title), node.year) for node in coalesced]
-        has_reviewed_anchor = any(
-            node.tmdb_id_int == scope["tmdb_id"] and label and year == scope["year"]
-            for node, (label, year) in zip(coalesced, labels)
-        )
-        conflicting_label = any(
-            (label and not titles_match(scope, reviewed_title, label))
-            or (year is not None and year != scope["year"])
-            for label, year in labels
-        )
-        if match is None or not has_reviewed_anchor or conflicting_label:
+        match = match_cohort_title(scope, page.titles)
+        if match is None:
             report["reason"] = "typed_title_missing_ambiguous_or_label_mismatch"
             return report
 

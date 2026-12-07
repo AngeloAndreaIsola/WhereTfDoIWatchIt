@@ -174,6 +174,7 @@ class AvailabilityExperimentAttempt(models.Model):
     operation = models.CharField(max_length=50)
     method = models.CharField(max_length=8)
     destination_host = models.CharField(max_length=255)
+    request_sha256 = models.CharField(max_length=64, blank=True)
     reserved_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -238,6 +239,56 @@ class AvailabilityStageDAttemptEvent(models.Model):
     class Meta:
         constraints = [
             models.UniqueConstraint(fields=("attempt", "kind"), name="uniq_stage_d_attempt_event"),
+        ]
+
+
+class AvailabilityNotteCohortRun(models.Model):
+    """Exclusive ownership of JustWatch on an admitted disposable target."""
+
+    source = models.OneToOneField(Source, on_delete=models.PROTECT)
+    experiment = models.OneToOneField(AvailabilityExperiment, on_delete=models.PROTECT, primary_key=True)
+    grant = models.OneToOneField(JustWatchRequestBudget, on_delete=models.PROTECT)
+    admission_sha256 = models.CharField(max_length=64)
+
+
+class AvailabilityNotteCohortCapture(models.Model):
+    """Original broker evidence and the observation derived from one attempt."""
+
+    attempt = models.OneToOneField(
+        AvailabilityExperimentAttempt, on_delete=models.PROTECT, primary_key=True, related_name="notte_capture",
+    )
+    broker_run_id = models.UUIDField(unique=True)
+    broker_body_sha256 = models.CharField(max_length=64)
+    observed_at = models.DateTimeField()
+    observation = models.JSONField()
+
+
+class AvailabilityNotteCohortReconciliation(models.Model):
+    """An independently verified checkpoint and external counter readings."""
+
+    capture = models.OneToOneField(
+        AvailabilityNotteCohortCapture, on_delete=models.PROTECT, primary_key=True, related_name="reconciliation",
+    )
+    evidence = models.JSONField()
+    signature_sha256 = models.CharField(max_length=64)
+
+
+class AvailabilityNotteBrokerCall(models.Model):
+    """One pre-send broker reservation, with a recorded HTTP outcome if known."""
+
+    attempt = models.ForeignKey(
+        AvailabilityExperimentAttempt, on_delete=models.PROTECT, related_name="notte_broker_calls",
+    )
+    ordinal = models.PositiveSmallIntegerField()
+    broker_run_id = models.UUIDField(null=True)
+    reserved_at = models.DateTimeField(default=timezone.now)
+    responded_at = models.DateTimeField(null=True)
+    http_status = models.PositiveSmallIntegerField(null=True)
+    body_sha256 = models.CharField(max_length=64, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("attempt", "ordinal"), name="uniq_notte_broker_call_ordinal"),
         ]
 
 
