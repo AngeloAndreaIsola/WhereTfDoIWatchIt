@@ -1,0 +1,709 @@
+{
+  "schema_version": 1,
+  "artifact": "issue103-nl-activation-b-candidates",
+  "status": "PENDING_INDEPENDENT_EVIDENCE_AND_OWNER_APPROVAL",
+  "live_activation_authorized": false,
+  "base_commit": "a30b66808b566548da3a3ab53d8cd30c9ff1e058",
+  "market": "NL",
+  "coordinate_refs": {
+    "issue_103": "https://github.com/AngeloAndreaIsola/WhereTfDoIWatchIt/issues/103",
+    "entitlement_contract": "docs/contracts/issue103-entitlement.md",
+    "worker_b_nl_packet": "docs/audits/issue97/stage-e-nl-evidence-packet.md",
+    "worker_b_commit": "e511d9b",
+    "prior_pr249_proposal": "docs/audits/issue103-activation-b-proposal-20261205.md",
+    "provider_mapping_decisions": "docs/audits/stage2b/issue97-provider-mapping-decisions.md"
+  },
+  "validity_and_expiry_rules": {
+    "interval_semantics": "Half-open [starts_at, ends_at) and [observed_at, fresh_until) evaluated at an injected UTC instant as_of.",
+    "earliest_bound_rule": "Effective Activation B ends_at must be the earliest of: title/variant rights expiry (if substantiated), product/plan sunset, channel/host agreement end, custody evidence retention deadline, and review validity horizon. fresh_until bounds observation freshness independently of ends_at.",
+    "justwatch_available_to_policy": "availability_reads._stream_offer and _window_timestamp suppress JustWatch availableTo on Offer rows because its expiry semantics are unverified; Activation B expiry for JustWatch-sourced rows MUST be enforced via EntitlementCoverage.ends_at, EntitlementCoverage.fresh_until, ReviewedEntitlementPackage.ends_at, and EntitlementPlan.ends_at.",
+    "renewal_policy": "No silent renewal. When as_of >= ends_at or as_of >= fresh_until, EntitlementCoverage.applies() and active_at() return false and evaluate_entitlement() reverts fail-closed to UNKNOWN unless a separately reviewed newer assertion applies.",
+    "portability_boundary": "Paid coverage applies only in billing_country by default. Foreign viewing requires explicit affirmative portability='allowed' for the exact (product, offer_country) pair. Explicit prohibition yields portability='denied' -> BLOCKED/REGION_EXCLUDED. Missing portability yields 'unspecified' -> UNKNOWN/PORTABILITY_UNVERIFIED. VPN affects potential reach (locality='vpn') only and never overrides portability."
+  },
+  "plans": [
+    {
+      "key": "netflix:NL:nl-netflix-basic",
+      "provider_slug": "netflix",
+      "billing_country": "NL",
+      "plan_id": "nl-netflix-basic",
+      "display_name": "Basic",
+      "plan_class": "base",
+      "caveat": "Netflix NL Basic plan (720p HD, 1 stream, ad-free). Requires independently reviewed title/variant coverage.",
+      "starts_at": "2026-12-05T00:00:00Z",
+      "ends_at": null,
+      "first_party_product_ref": {
+        "source": "Netflix NL Help Center & Plans (public first-party docs, EUR 9.99/mo, 720p, ad-free)",
+        "product_identity_status": "PUBLIC_DOCS_IDENTIFIED",
+        "title_coverage_status": "BLOCKED_MISSING_FRESH_STAGE_E_AND_AUTH_PROOF"
+      },
+      "activation_eligible": false
+    },
+    {
+      "key": "netflix:NL:nl-netflix-standard",
+      "provider_slug": "netflix",
+      "billing_country": "NL",
+      "plan_id": "nl-netflix-standard",
+      "display_name": "Standard",
+      "plan_class": "base",
+      "caveat": "Netflix NL Standard plan (1080p Full HD, 2 streams, ad-free). Requires independently reviewed title/variant coverage.",
+      "starts_at": "2026-12-05T00:00:00Z",
+      "ends_at": null,
+      "first_party_product_ref": {
+        "source": "Netflix NL Help Center & Plans (public first-party docs, EUR 15.99/mo, 1080p, ad-free)",
+        "product_identity_status": "PUBLIC_DOCS_IDENTIFIED",
+        "title_coverage_status": "BLOCKED_MISSING_FRESH_STAGE_E_AND_AUTH_PROOF"
+      },
+      "activation_eligible": false
+    },
+    {
+      "key": "netflix:NL:nl-netflix-premium",
+      "provider_slug": "netflix",
+      "billing_country": "NL",
+      "plan_id": "nl-netflix-premium",
+      "display_name": "Premium",
+      "plan_class": "premium",
+      "caveat": "Netflix NL Premium plan (4K UHD + HDR, 4 streams, ad-free). No implicit inheritance from Basic or Standard.",
+      "starts_at": "2026-12-05T00:00:00Z",
+      "ends_at": null,
+      "first_party_product_ref": {
+        "source": "Netflix NL Help Center & Plans (public first-party docs, EUR 20.99/mo, 4K/HDR, ad-free)",
+        "product_identity_status": "PUBLIC_DOCS_IDENTIFIED",
+        "title_coverage_status": "BLOCKED_MISSING_FRESH_STAGE_E_AND_AUTH_PROOF"
+      },
+      "activation_eligible": false
+    },
+    {
+      "key": "netflix:NL:nl-netflix-standard-with-ads",
+      "provider_slug": "netflix",
+      "billing_country": "NL",
+      "plan_id": "nl-netflix-standard-with-ads",
+      "display_name": "Standard with ads",
+      "plan_class": "paid_ads",
+      "caveat": "Future/unlaunched in NL as of 2026-12-05 (announced for 2027-03-01). Kept inactive until live NL launch and title-level ads-tier rules are verified.",
+      "starts_at": "2027-03-01T00:00:00Z",
+      "ends_at": null,
+      "first_party_product_ref": {
+        "source": "Netflix NL public announcement (Standard with ads not active in NL on 2026-12-05; scheduled 2027-03-01)",
+        "product_identity_status": "FUTURE_PRODUCT_NOT_YET_ACTIVE_IN_NL",
+        "title_coverage_status": "BLOCKED_FUTURE_PRODUCT"
+      },
+      "activation_eligible": false
+    },
+    {
+      "key": "netflix:DE:de-netflix-standard-with-ads",
+      "provider_slug": "netflix",
+      "billing_country": "DE",
+      "plan_id": "de-netflix-standard-with-ads",
+      "display_name": "Standard mit Werbung",
+      "plan_class": "paid_ads",
+      "caveat": "Paid subscription plan with ads in DE (cross-market & paid-ads-vs-free-with-ads negative/positive control).",
+      "starts_at": "2026-12-05T00:00:00Z",
+      "ends_at": null,
+      "first_party_product_ref": {
+        "source": "Netflix DE Plans & Pricing (control for paid_ads subscription vs public free_with_ads and DE->NL portability)",
+        "product_identity_status": "CROSS_MARKET_CONTROL_ONLY",
+        "title_coverage_status": "CONTROL_ONLY"
+      },
+      "activation_eligible": false
+    },
+    {
+      "key": "prime:NL:nl-prime-base",
+      "provider_slug": "prime",
+      "billing_country": "NL",
+      "plan_id": "nl-prime-base",
+      "display_name": "Amazon Prime NL",
+      "plan_class": "base",
+      "caveat": "Base Prime Video NL membership (EUR 4.99/mo). Does not cover Prime Video Store rent/buy or separately billed Prime Channels.",
+      "starts_at": "2026-12-05T00:00:00Z",
+      "ends_at": null,
+      "first_party_product_ref": {
+        "source": "Amazon.nl / Prime Video NL membership terms (public first-party docs, EUR 4.99/mo)",
+        "product_identity_status": "PUBLIC_DOCS_IDENTIFIED",
+        "title_coverage_status": "BLOCKED_MISSING_FRESH_STAGE_E_AND_AUTH_PROOF"
+      },
+      "activation_eligible": false
+    },
+    {
+      "key": "max:NL:nl-max-basic-ads",
+      "provider_slug": "max",
+      "billing_country": "NL",
+      "plan_id": "nl-max-basic-ads",
+      "display_name": "HBO Max Basic with Ads",
+      "plan_class": "paid_ads",
+      "caveat": "Standalone HBO Max NL paid plan with ads (EUR 5.99/mo, 1080p, 2 streams). Does not unlock HBO Max hosted on Prime Video.",
+      "starts_at": "2026-12-05T00:00:00Z",
+      "ends_at": null,
+      "first_party_product_ref": {
+        "source": "hbomax.com NL plans (public first-party docs, Basic with Ads, EUR 5.99/mo)",
+        "product_identity_status": "PUBLIC_DOCS_IDENTIFIED",
+        "title_coverage_status": "BLOCKED_NO_STAGE_E_STANDALONE_MAX_CANDIDATE"
+      },
+      "activation_eligible": false
+    },
+    {
+      "key": "max:NL:nl-max-standard",
+      "provider_slug": "max",
+      "billing_country": "NL",
+      "plan_id": "nl-max-standard",
+      "display_name": "HBO Max Standard",
+      "plan_class": "base",
+      "caveat": "Standalone HBO Max NL Standard plan (EUR 11.99/mo, 1080p, 2 streams). Distinct from HBO Max via Prime Video.",
+      "starts_at": "2026-12-05T00:00:00Z",
+      "ends_at": null,
+      "first_party_product_ref": {
+        "source": "hbomax.com NL plans (public first-party docs, Standard, EUR 11.99/mo)",
+        "product_identity_status": "PUBLIC_DOCS_IDENTIFIED",
+        "title_coverage_status": "BLOCKED_NO_STAGE_E_STANDALONE_MAX_CANDIDATE"
+      },
+      "activation_eligible": false
+    },
+    {
+      "key": "max:NL:nl-max-premium",
+      "provider_slug": "max",
+      "billing_country": "NL",
+      "plan_id": "nl-max-premium",
+      "display_name": "HBO Max Premium",
+      "plan_class": "premium",
+      "caveat": "Standalone HBO Max NL Premium plan (EUR 16.99/mo, 4K UHD/HDR, 4 streams). Distinct from HBO Max via Prime Video.",
+      "starts_at": "2026-12-05T00:00:00Z",
+      "ends_at": null,
+      "first_party_product_ref": {
+        "source": "hbomax.com NL plans (public first-party docs, Premium, EUR 16.99/mo)",
+        "product_identity_status": "PUBLIC_DOCS_IDENTIFIED",
+        "title_coverage_status": "BLOCKED_NO_STAGE_E_STANDALONE_MAX_CANDIDATE"
+      },
+      "activation_eligible": false
+    }
+  ],
+  "channels": [
+    {
+      "key": "prime:NL:wbdmaxnl",
+      "parent_provider": "prime",
+      "country": "NL",
+      "package_id": "wbdmaxnl",
+      "display_name": "HBO Max (via Prime Video)",
+      "caveat": "Hosted Prime Video Channel in NL (benefitId wbdmaxnl). Requires an active Amazon Prime NL base plan plus separate channel add-on; standalone HBO Max does not unlock this channel, and EU cross-border portability does not extend Prime Video Channels outside NL.",
+      "starts_at": "2026-12-05T00:00:00Z",
+      "ends_at": null,
+      "first_party_product_ref": {
+        "source": "Prime Video NL detail fixture detail_0SBS828HS99AGQUG5I7D667WMU.html (sType=PV_CHANNEL, benefitId=wbdmaxnl) & Worker B E05",
+        "channel_identity_status": "FIRST_PARTY_BENEFIT_ID_OBSERVED",
+        "title_coverage_status": "BLOCKED_MISSING_FRESH_STAGE_E_AND_AUTH_PROOF"
+      },
+      "activation_eligible": false
+    }
+  ],
+  "packages": [
+    {
+      "key": "jw-nl-netflix-sub",
+      "source": "justwatch",
+      "country": "NL",
+      "rehearsal_source_package_id": "rehearsal-jw-nl-netflix",
+      "source_package_id_status": "PENDING_AUTHORIZED_NOTTE_CAPTURE",
+      "expected_technical_name": "netflix",
+      "expected_short_name": "nfx",
+      "provider_slug": "netflix",
+      "offer_type": "subscription",
+      "channel_key": null,
+      "starts_at": "2026-12-05T00:00:00Z",
+      "ends_at": null,
+      "source_label": "Candidate NL Netflix subscription (JustWatch package pending authorized capture)",
+      "public_conditions_met": false,
+      "activation_eligible": false
+    },
+    {
+      "key": "jw-de-netflix-sub",
+      "source": "justwatch",
+      "country": "DE",
+      "rehearsal_source_package_id": "rehearsal-jw-de-netflix",
+      "source_package_id_status": "CROSS_MARKET_CONTROL_ONLY",
+      "expected_technical_name": "netflix",
+      "expected_short_name": "nfx",
+      "provider_slug": "netflix",
+      "offer_type": "subscription",
+      "channel_key": null,
+      "starts_at": "2026-12-05T00:00:00Z",
+      "ends_at": null,
+      "source_label": "Candidate DE Netflix subscription (EU portability control)",
+      "public_conditions_met": false,
+      "activation_eligible": false
+    },
+    {
+      "key": "jw-us-netflix-sub",
+      "source": "justwatch",
+      "country": "US",
+      "rehearsal_source_package_id": "rehearsal-jw-us-netflix",
+      "source_package_id_status": "CROSS_MARKET_CONTROL_ONLY",
+      "expected_technical_name": "netflix",
+      "expected_short_name": "nfx",
+      "provider_slug": "netflix",
+      "offer_type": "subscription",
+      "channel_key": null,
+      "starts_at": "2026-12-05T00:00:00Z",
+      "ends_at": null,
+      "source_label": "Candidate US Netflix subscription (non-EU region exclusion control)",
+      "public_conditions_met": false,
+      "activation_eligible": false
+    },
+    {
+      "key": "jw-nl-prime-sub",
+      "source": "justwatch",
+      "country": "NL",
+      "rehearsal_source_package_id": "rehearsal-jw-nl-amazonprimevideo",
+      "source_package_id_status": "PENDING_AUTHORIZED_NOTTE_CAPTURE",
+      "expected_technical_name": "amazonprimevideo",
+      "expected_short_name": "prv",
+      "provider_slug": "prime",
+      "offer_type": "subscription",
+      "channel_key": null,
+      "starts_at": "2026-12-05T00:00:00Z",
+      "ends_at": null,
+      "source_label": "Candidate NL Prime Video base subscription",
+      "public_conditions_met": false,
+      "activation_eligible": false
+    },
+    {
+      "key": "jw-nl-max-amazon-addon",
+      "source": "justwatch",
+      "country": "NL",
+      "rehearsal_source_package_id": "rehearsal-jw-nl-amazonhbomax",
+      "source_package_id_status": "PENDING_AUTHORIZED_NOTTE_CAPTURE",
+      "expected_technical_name": "amazonhbomax",
+      "expected_short_name": "aho",
+      "provider_slug": "max_amazon",
+      "offer_type": "addon",
+      "channel_key": "prime:NL:wbdmaxnl",
+      "starts_at": "2026-12-05T00:00:00Z",
+      "ends_at": null,
+      "source_label": "Candidate NL HBO Max via Prime Video (addon)",
+      "public_conditions_met": false,
+      "activation_eligible": false
+    },
+    {
+      "key": "jw-de-max-amazon-addon",
+      "source": "justwatch",
+      "country": "DE",
+      "rehearsal_source_package_id": "rehearsal-jw-de-amazonhbomax",
+      "source_package_id_status": "CROSS_MARKET_CONTROL_ONLY",
+      "expected_technical_name": "amazonhbomax",
+      "expected_short_name": "aho",
+      "provider_slug": "max_amazon",
+      "offer_type": "addon",
+      "channel_key": "prime:NL:wbdmaxnl",
+      "starts_at": "2026-12-05T00:00:00Z",
+      "ends_at": null,
+      "source_label": "Candidate DE HBO Max via Prime Video (home-country channel restriction control)",
+      "public_conditions_met": false,
+      "activation_eligible": false
+    },
+    {
+      "key": "jw-nl-max-standalone-sub",
+      "source": "justwatch",
+      "country": "NL",
+      "rehearsal_source_package_id": "rehearsal-jw-nl-max",
+      "source_package_id_status": "PENDING_AUTHORIZED_NOTTE_CAPTURE",
+      "expected_technical_name": "max",
+      "expected_short_name": "mxx",
+      "provider_slug": "max",
+      "offer_type": "subscription",
+      "channel_key": null,
+      "starts_at": "2026-12-05T00:00:00Z",
+      "ends_at": null,
+      "source_label": "Candidate NL Standalone HBO Max subscription",
+      "public_conditions_met": false,
+      "activation_eligible": false
+    },
+    {
+      "key": "jw-nl-prime-rent",
+      "source": "justwatch",
+      "country": "NL",
+      "rehearsal_source_package_id": "rehearsal-jw-nl-amazonprimevideo",
+      "source_package_id_status": "PENDING_AUTHORIZED_NOTTE_CAPTURE",
+      "expected_technical_name": "amazonprimevideo",
+      "expected_short_name": "prv",
+      "provider_slug": "prime",
+      "offer_type": "rent",
+      "channel_key": null,
+      "starts_at": "2026-12-05T00:00:00Z",
+      "ends_at": null,
+      "source_label": "Candidate NL Prime Video Store rental",
+      "public_conditions_met": false,
+      "activation_eligible": false
+    },
+    {
+      "key": "jw-nl-prime-buy",
+      "source": "justwatch",
+      "country": "NL",
+      "rehearsal_source_package_id": "rehearsal-jw-nl-amazonprimevideo",
+      "source_package_id_status": "PENDING_AUTHORIZED_NOTTE_CAPTURE",
+      "expected_technical_name": "amazonprimevideo",
+      "expected_short_name": "prv",
+      "provider_slug": "prime",
+      "offer_type": "buy",
+      "channel_key": null,
+      "starts_at": "2026-12-05T00:00:00Z",
+      "ends_at": null,
+      "source_label": "Candidate NL Prime Video Store purchase",
+      "public_conditions_met": false,
+      "activation_eligible": false
+    },
+    {
+      "key": "jw-nl-rakuten-rent",
+      "source": "justwatch",
+      "country": "NL",
+      "rehearsal_source_package_id": "rehearsal-jw-nl-wuaki",
+      "source_package_id_status": "PENDING_AUTHORIZED_NOTTE_CAPTURE",
+      "expected_technical_name": "wuaki",
+      "expected_short_name": "wki",
+      "provider_slug": "rakuten_tv",
+      "offer_type": "rent",
+      "channel_key": null,
+      "starts_at": "2026-12-05T00:00:00Z",
+      "ends_at": null,
+      "source_label": "Candidate NL Rakuten TV rental",
+      "public_conditions_met": false,
+      "activation_eligible": false
+    },
+    {
+      "key": "jw-nl-rakuten-buy",
+      "source": "justwatch",
+      "country": "NL",
+      "rehearsal_source_package_id": "rehearsal-jw-nl-wuaki",
+      "source_package_id_status": "PENDING_AUTHORIZED_NOTTE_CAPTURE",
+      "expected_technical_name": "wuaki",
+      "expected_short_name": "wki",
+      "provider_slug": "rakuten_tv",
+      "offer_type": "buy",
+      "channel_key": null,
+      "starts_at": "2026-12-05T00:00:00Z",
+      "ends_at": null,
+      "source_label": "Candidate NL Rakuten TV purchase",
+      "public_conditions_met": false,
+      "activation_eligible": false
+    },
+    {
+      "key": "jw-nl-npo-free",
+      "source": "justwatch",
+      "country": "NL",
+      "rehearsal_source_package_id": "rehearsal-jw-nl-npostart",
+      "source_package_id_status": "PENDING_AUTHORIZED_NOTTE_CAPTURE",
+      "expected_technical_name": "npostart",
+      "expected_short_name": "npo",
+      "provider_slug": "npo_start",
+      "offer_type": "free",
+      "channel_key": null,
+      "starts_at": "2026-12-05T00:00:00Z",
+      "ends_at": null,
+      "source_label": "Candidate NL NPO Start explicit free",
+      "public_conditions_met": true,
+      "activation_eligible": false
+    },
+    {
+      "key": "jw-nl-rakuten-free-with-ads",
+      "source": "justwatch",
+      "country": "NL",
+      "rehearsal_source_package_id": "rehearsal-jw-nl-wuaki",
+      "source_package_id_status": "PENDING_AUTHORIZED_NOTTE_CAPTURE",
+      "expected_technical_name": "wuaki",
+      "expected_short_name": "wki",
+      "provider_slug": "rakuten_tv",
+      "offer_type": "free_with_ads",
+      "channel_key": null,
+      "starts_at": "2026-12-05T00:00:00Z",
+      "ends_at": null,
+      "source_label": "Candidate NL Rakuten TV Gratis (AVOD/FAST free with ads)",
+      "public_conditions_met": true,
+      "activation_eligible": false
+    },
+    {
+      "key": "jw-nl-prime-free-control",
+      "source": "justwatch",
+      "country": "NL",
+      "rehearsal_source_package_id": "rehearsal-jw-nl-amazonprimevideo-free-ctrl",
+      "source_package_id_status": "NEGATIVE_CONTROL_E08",
+      "expected_technical_name": "amazonprimevideo",
+      "expected_short_name": "prv",
+      "provider_slug": "prime",
+      "offer_type": "free",
+      "channel_key": null,
+      "starts_at": "2026-12-05T00:00:00Z",
+      "ends_at": null,
+      "source_label": "Stage E E08 control (unconfirmed free conditions)",
+      "public_conditions_met": false,
+      "activation_eligible": false
+    },
+    {
+      "key": "jw-nl-rakuten-free-with-ads-control",
+      "source": "justwatch",
+      "country": "NL",
+      "rehearsal_source_package_id": "rehearsal-jw-nl-wuaki-avod-ctrl",
+      "source_package_id_status": "NEGATIVE_CONTROL_E09",
+      "expected_technical_name": "wuaki",
+      "expected_short_name": "wki",
+      "provider_slug": "rakuten_tv",
+      "offer_type": "free_with_ads",
+      "channel_key": null,
+      "starts_at": "2026-12-05T00:00:00Z",
+      "ends_at": null,
+      "source_label": "Stage E E09 control (unconfirmed public ad-funded conditions)",
+      "public_conditions_met": false,
+      "activation_eligible": false
+    }
+  ],
+  "coverage_candidates": [
+    {
+      "id": "CAND-NL-NETFLIX-INCEPTION-STANDARD",
+      "stage_e_id": "E01",
+      "tmdb_id": 27205,
+      "content_type": "movie",
+      "title": "Inception",
+      "package_key": "jw-nl-netflix-sub",
+      "product_key": "netflix:NL:nl-netflix-standard",
+      "offer_country": "NL",
+      "effect": "allow",
+      "portability": "unspecified",
+      "variant_policy": "Exact JustWatch source_offer_id required; rehearsed with synthetic rehearsal-nfx-nl-inception-hd",
+      "rehearsal_variant_id": "rehearsal-nfx-nl-inception-hd",
+      "rehearsal_provider_content_id": "rehearsal-tm27205-nfx-nl",
+      "source_label": "Rehearsal NL Netflix Standard coverage (Inception)",
+      "provenance_reference": "rehearsal://issue103/CAND-NL-NETFLIX-INCEPTION-STANDARD/pending-N1-N11-and-auth",
+      "required_evidence": [
+        "Fresh Stage E authorized Notte capture (Batch 1) giving exact NL packageId and source_offer_id",
+        "Netflix N1-N11 access/custody decision and fresh first-party NL capture within 10-minute slot",
+        "Substantiated SKU applicability for nl-netflix-standard and authenticated NL account playback verification"
+      ],
+      "activation_eligible": false
+    },
+    {
+      "id": "CAND-NL-NETFLIX-INCEPTION-BASIC",
+      "stage_e_id": "E01",
+      "tmdb_id": 27205,
+      "content_type": "movie",
+      "title": "Inception",
+      "package_key": "jw-nl-netflix-sub",
+      "product_key": "netflix:NL:nl-netflix-basic",
+      "offer_country": "NL",
+      "effect": "allow",
+      "portability": "unspecified",
+      "variant_policy": "Independent assertion per SKU; never inferred from Standard or Premium",
+      "rehearsal_variant_id": "rehearsal-nfx-nl-inception-hd",
+      "rehearsal_provider_content_id": "rehearsal-tm27205-nfx-nl",
+      "source_label": "Rehearsal NL Netflix Basic coverage (Inception)",
+      "provenance_reference": "rehearsal://issue103/CAND-NL-NETFLIX-INCEPTION-BASIC/pending-N1-N11-and-auth",
+      "required_evidence": [
+        "Same fresh Stage E + N1-N11 + authenticated nl-netflix-basic playback proof"
+      ],
+      "activation_eligible": false
+    },
+    {
+      "id": "CAND-NL-NETFLIX-BREAKING-BAD-SERIES-S1-EXCL",
+      "stage_e_id": "E10",
+      "tmdb_id": 1396,
+      "content_type": "series",
+      "title": "Breaking Bad",
+      "package_key": "jw-nl-netflix-sub",
+      "product_key": "netflix:DE:de-netflix-standard-with-ads",
+      "offer_country": "NL",
+      "effect": "deny",
+      "portability": "allowed",
+      "variant_policy": "Paid ads-tier exclusion control (isPlayableOnAdsPlan=false example -> BLOCKED/PLAN_EXCLUDED)",
+      "rehearsal_variant_id": "rehearsal-nfx-nl-bb-ads-excl",
+      "rehearsal_provider_content_id": "rehearsal-ts1396-nfx-nl",
+      "source_label": "Rehearsal paid ads-tier plan exclusion control",
+      "provenance_reference": "rehearsal://issue103/CAND-NL-NETFLIX-BREAKING-BAD-ADS-EXCL/control",
+      "required_evidence": [
+        "First-party licensing exclusion proof for paid ad-supported tier on exact title/variant"
+      ],
+      "activation_eligible": false
+    },
+    {
+      "id": "CAND-NL-NETFLIX-DE-PORTABILITY-ALLOW",
+      "stage_e_id": "E01",
+      "tmdb_id": 27205,
+      "content_type": "movie",
+      "title": "Inception",
+      "package_key": "jw-de-netflix-sub",
+      "product_key": "netflix:NL:nl-netflix-standard",
+      "offer_country": "DE",
+      "effect": "allow",
+      "portability": "allowed",
+      "variant_policy": "EU Portability Regulation (EU) 2017/1128 temporary travel control (NL billing -> DE viewing)",
+      "rehearsal_variant_id": "rehearsal-nfx-de-inception-hd",
+      "rehearsal_provider_content_id": "rehearsal-tm27205-nfx-de",
+      "source_label": "Rehearsal NL->DE EU portability allowed (Netflix Standard)",
+      "provenance_reference": "rehearsal://issue103/CAND-NL-NETFLIX-DE-PORTABILITY-ALLOW/control",
+      "required_evidence": [
+        "Verified temporary EU travel applicability and DE/NL catalogue rule for exact variant"
+      ],
+      "activation_eligible": false
+    },
+    {
+      "id": "CAND-NL-NETFLIX-US-REGION-DENY",
+      "stage_e_id": "E01",
+      "tmdb_id": 27205,
+      "content_type": "movie",
+      "title": "Inception",
+      "package_key": "jw-us-netflix-sub",
+      "product_key": "netflix:NL:nl-netflix-standard",
+      "offer_country": "US",
+      "effect": "allow",
+      "portability": "denied",
+      "variant_policy": "Non-EU viewing exclusion control (NL billing -> US viewing -> BLOCKED/REGION_EXCLUDED)",
+      "rehearsal_variant_id": "rehearsal-nfx-us-inception-hd",
+      "rehearsal_provider_content_id": "rehearsal-tm27205-nfx-us",
+      "source_label": "Rehearsal NL->US non-EU portability denied (Netflix Standard)",
+      "provenance_reference": "rehearsal://issue103/CAND-NL-NETFLIX-US-REGION-DENY/control",
+      "required_evidence": [
+        "First-party non-EU portability denial terms for NL subscription outside EEA"
+      ],
+      "activation_eligible": false
+    },
+    {
+      "id": "CAND-NL-PRIME-INCEPTION-BASE",
+      "stage_e_id": "E02",
+      "tmdb_id": 27205,
+      "content_type": "movie",
+      "title": "Inception",
+      "package_key": "jw-nl-prime-sub",
+      "product_key": "prime:NL:nl-prime-base",
+      "offer_country": "NL",
+      "effect": "allow",
+      "portability": "unspecified",
+      "variant_policy": "Exact Prime Video NL GTI/source_offer_id required; covers base Prime only",
+      "rehearsal_variant_id": "rehearsal-prv-nl-inception-hd",
+      "rehearsal_provider_content_id": "rehearsal-tm27205-prv-nl",
+      "source_label": "Rehearsal NL Prime base coverage (Inception)",
+      "provenance_reference": "rehearsal://issue103/CAND-NL-PRIME-INCEPTION-BASE/pending-P1-P11-and-auth",
+      "required_evidence": [
+        "Fresh Stage E authorized capture + P1-P11 decision + first-party Prime GTI/package lineage + authenticated NL playback"
+      ],
+      "activation_eligible": false
+    },
+    {
+      "id": "CAND-NL-MAX-AMAZON-INCEPTION-ADDON",
+      "stage_e_id": "E05",
+      "tmdb_id": 27205,
+      "content_type": "movie",
+      "title": "Inception",
+      "package_key": "jw-nl-max-amazon-addon",
+      "product_key": "prime:NL:nl-prime-base",
+      "offer_country": "NL",
+      "effect": "allow",
+      "portability": "unspecified",
+      "variant_policy": "Hosted channel max_amazon under host prime with channel package wbdmaxnl",
+      "rehearsal_variant_id": "rehearsal-aho-nl-inception-hd",
+      "rehearsal_provider_content_id": "rehearsal-tm27205-aho-nl",
+      "source_label": "Rehearsal NL HBO Max via Prime Video (Inception)",
+      "provenance_reference": "rehearsal://issue103/CAND-NL-MAX-AMAZON-INCEPTION-ADDON/pending-P1-P11-and-auth",
+      "required_evidence": [
+        "Fresh Stage E authorized capture + P1-P11 decision + verified wbdmaxnl GTI coverage + authenticated Prime + channel playback"
+      ],
+      "activation_eligible": false
+    },
+    {
+      "id": "CAND-NL-MAX-AMAZON-DE-DENY",
+      "stage_e_id": "E05",
+      "tmdb_id": 27205,
+      "content_type": "movie",
+      "title": "Inception",
+      "package_key": "jw-de-max-amazon-addon",
+      "product_key": "prime:NL:nl-prime-base",
+      "offer_country": "DE",
+      "effect": "allow",
+      "portability": "denied",
+      "variant_policy": "Prime Video Channels home-country limitation control (NL channel not portable to DE)",
+      "rehearsal_variant_id": "rehearsal-aho-de-inception-hd",
+      "rehearsal_provider_content_id": "rehearsal-tm27205-aho-de",
+      "source_label": "Rehearsal Prime Video Channel home-country restriction (NL->DE denied)",
+      "provenance_reference": "rehearsal://issue103/CAND-NL-MAX-AMAZON-DE-DENY/control",
+      "required_evidence": [
+        "First-party Amazon Prime Video Channels home-country terms"
+      ],
+      "activation_eligible": false
+    },
+    {
+      "id": "CAND-NL-MAX-STANDALONE-STANDARD",
+      "stage_e_id": null,
+      "tmdb_id": 438631,
+      "content_type": "movie",
+      "title": "Dune",
+      "package_key": "jw-nl-max-standalone-sub",
+      "product_key": "max:NL:nl-max-standard",
+      "offer_country": "NL",
+      "effect": "allow",
+      "portability": "unspecified",
+      "variant_policy": "Standalone HBO Max NL subscription (no host/channel); Dune used as synthetic rehearsal control since Stage E has no standalone Max candidate",
+      "rehearsal_variant_id": "rehearsal-mxx-nl-dune-hd",
+      "rehearsal_provider_content_id": "rehearsal-tm438631-mxx-nl",
+      "source_label": "Rehearsal NL Standalone HBO Max Standard (isolated from max_amazon)",
+      "provenance_reference": "rehearsal://issue103/CAND-NL-MAX-STANDALONE-STANDARD/no-stage-e-candidate",
+      "required_evidence": [
+        "Add standalone HBO Max title candidate to approved study, verify hbomax.com NL terms, native title binding, and authenticated playback"
+      ],
+      "activation_eligible": false
+    },
+    {
+      "id": "CAND-NL-MAX-STANDALONE-BASIC-ADS",
+      "stage_e_id": null,
+      "tmdb_id": 438631,
+      "content_type": "movie",
+      "title": "Dune",
+      "package_key": "jw-nl-max-standalone-sub",
+      "product_key": "max:NL:nl-max-basic-ads",
+      "offer_country": "NL",
+      "effect": "allow",
+      "portability": "unspecified",
+      "variant_policy": "Paid plan with ads stays subscription (INCLUDED / PLAN_COVERS_TITLE), never FREE_WITH_ADS",
+      "rehearsal_variant_id": "rehearsal-mxx-nl-dune-hd",
+      "rehearsal_provider_content_id": "rehearsal-tm438631-mxx-nl",
+      "source_label": "Rehearsal NL Standalone HBO Max Basic with Ads",
+      "provenance_reference": "rehearsal://issue103/CAND-NL-MAX-STANDALONE-BASIC-ADS/no-stage-e-candidate",
+      "required_evidence": [
+        "First-party hbomax.com NL Basic with Ads title coverage & authenticated playback"
+      ],
+      "activation_eligible": false
+    }
+  ],
+  "negative_controls": [
+    {
+      "id": "NC-01-JUSTWATCH-SUBSCRIPTION-NO-COVERAGE",
+      "description": "JustWatch verified subscription offer with ReviewedEntitlementPackage present and viewer holding selected plan, but zero EntitlementCoverage rows -> must remain UNKNOWN / NO_APPLICABLE_RULE (never infer entitlement from JustWatch subscription listing)."
+    },
+    {
+      "id": "NC-02-UNREVIEWED-PACKAGE",
+      "description": "Verified Offer with valid lineage and held plan, but missing ReviewedEntitlementPackage -> UNKNOWN / SOURCE_UNSUPPORTED."
+    },
+    {
+      "id": "NC-03-PREMIUM-NO-INHERITANCE",
+      "description": "Viewer holds nl-netflix-premium while EntitlementCoverage only covers nl-netflix-standard -> UNKNOWN / NO_APPLICABLE_RULE."
+    },
+    {
+      "id": "NC-04-FUTURE-NL-ADS-TIER",
+      "description": "nl-netflix-standard-with-ads starts_at=2027-03-01T00:00:00Z is hidden from GET /api/providers/?billing_country=NL at 2026-12-05 and rejected with 400 on PUT."
+    },
+    {
+      "id": "NC-05-HOSTED-CHANNEL-VS-STANDALONE-ISOLATION",
+      "description": "Holding standalone max (nl-max-standard) leaves max_amazon UNKNOWN/HOLDING_UNCONFIRMED; holding prime + wbdmaxnl leaves standalone max UNKNOWN/HOLDING_UNCONFIRMED; holding prime without wbdmaxnl yields REQUIRES_ADDON/CHANNEL_NOT_HELD (when 'no') or UNKNOWN/HOLDING_UNCONFIRMED (when unspecified); marking prime 'no' while wbdmaxnl='yes' yields BLOCKED/BASE_NOT_HELD."
+    },
+    {
+      "id": "NC-06-PAID-ADS-VS-FREE-WITH-ADS",
+      "description": "nl-max-basic-ads (plan_class='paid_ads', offer_type='subscription') evaluates to INCLUDED/PLAN_COVERS_TITLE, never FREE_WITH_ADS; Rakuten TV AVOD (offer_type='free_with_ads', public_conditions_met=True) evaluates to FREE_WITH_ADS/PUBLIC_AD_FUNDED; E09 control (public_conditions_met=False) stays UNKNOWN/PUBLIC_CONDITIONS_UNCONFIRMED."
+    },
+    {
+      "id": "NC-07-TVOD-SEPARATION",
+      "description": "Prime rent (E03) and buy (E04) and Rakuten rent (E06) and buy (E07) always stay RENT_OR_BUY with is_entitled=False, is_accessible=False, requires_payment=True even when nl-prime-base is held; rent never merges into buy."
+    },
+    {
+      "id": "NC-08-FREE-CONTROL-E08",
+      "description": "Prime Inception free control (E08) with public_conditions_met=False stays UNKNOWN/PUBLIC_CONDITIONS_UNCONFIRMED even though Prime is enabled."
+    },
+    {
+      "id": "NC-09-EXPIRY-AND-STALENESS-BOUNDARY",
+      "description": "Half-open [starts_at, ends_at) and [observed_at, fresh_until): 1s before ends_at/fresh_until -> INCLUDED; at ends_at or fresh_until -> UNKNOWN/NO_APPLICABLE_RULE; stale OfferEvidence -> UNKNOWN/STALE_EVIDENCE (needs_recheck); source_reported -> UNKNOWN/SOURCE_REPORTED."
+    },
+    {
+      "id": "NC-10-CONFLICT-VARIANT-SCOPE-CROSS-MARKET",
+      "description": "Simultaneous allow+deny rules -> UNKNOWN/EVIDENCE_CONFLICT; mismatched variant_id -> UNKNOWN/NO_APPLICABLE_RULE; series rule against season offer -> UNKNOWN/NO_APPLICABLE_RULE; NL->DE without portability rule -> UNKNOWN/PORTABILITY_UNVERIFIED (even with VPN on); NL->US or max_amazon NL->DE denied -> BLOCKED/REGION_EXCLUDED (even with VPN on); single-row filter conjunction rejects cross-row borrowing."
+    }
+  ]
+}
