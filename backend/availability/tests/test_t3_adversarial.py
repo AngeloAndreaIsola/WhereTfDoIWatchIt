@@ -76,6 +76,12 @@ def _receipt(**overrides):
 class T3bBehavioralTests(TransactionTestCase):
     def setUp(self):
         reviewed_test_sources(slugs=["justwatch"])
+        notte_key = patch.dict(
+            "os.environ",
+            {"NOTTE_API_KEY": "test-key", "NOTTE_API_KEY_FILE": ""},
+        )
+        notte_key.start()
+        self.addCleanup(notte_key.stop)
 
     def _broker_source(self, receipt):
         source = Source.objects.get(slug="justwatch")

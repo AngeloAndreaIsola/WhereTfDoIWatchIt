@@ -44,6 +44,36 @@ redacted request headers, and offer summaries;
 they do **not** embed the entire raw GraphQL body. Restricted raw evidence
 must be retained separately under an approved custody procedure.
 
+## Notte credential injection
+
+The credential is optional and inert unless `AVAILABILITY_EGRESS=notte` is set
+explicitly. The default transport remains `direct`. Compose passes
+`AVAILABILITY_EGRESS`, `NOTTE_API_KEY`, and `NOTTE_API_KEY_FILE` to **both**
+backend and worker. `AVAILABILITY_EGRESS` defaults to `direct`; credential
+variables default to empty. Keep development and stable runtime credentials
+separate. No key is committed, read implicitly from a repository file, baked
+into an image, or read from a keyring fallback.
+
+Supply `NOTTE_API_KEY` from a protected process environment, macOS Keychain
+injection, or a container secret. Alternatively, `NOTTE_API_KEY_FILE` may name a
+protected UTF-8 file containing only the key, separately mounted at the same
+container path in backend and worker. Recommend file mode `0600`. On POSIX,
+files with group or other permission bits are rejected; ownership and mount
+restrictions remain the deployment operator's responsibility. The file must not
+be inside Git or a Docker image. When `NOTTE_API_KEY` is present and non-blank,
+it takes precedence over `NOTTE_API_KEY_FILE`. Blank `NOTTE_API_KEY` permits
+file fallback.
+
+Only the pinned Notte transport reads the credential. When selected, a missing,
+blank, unreadable, mis-permissioned, or invalid credential fails closed before
+SDK construction. Changing `AVAILABILITY_EGRESS` or injecting a key is explicit
+and local; it does not activate production or authorize live execution.
+
+**Rollback:** set `AVAILABILITY_EGRESS=direct` (or unset it), remove the injected
+key reference/file mount and recreate backend and worker. Leave securely stored
+credentials intact; rollback does not require revocation. The previous personal
+workspace function remains untouched.
+
 ## Release boundary
 
 Passing transport tests or observing source-reported offers is not acceptance

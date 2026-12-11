@@ -760,8 +760,14 @@ class JustWatchClient:
         ``except JustWatchError`` boundary (where a failed fetch must stay
         distinguishable from an empty one).
         """
+        from .justwatch_transport import configured_transport_name
+
+        # The recovered Notte passthrough is a single pinned execution. A
+        # transient response must not silently invoke it again. Direct transport
+        # retains its existing bounded retry policy.
+        max_attempts = 1 if configured_transport_name() == "notte" else self.retries
         last_error: Optional[BaseException] = None
-        for attempt in range(1, self.retries + 1):
+        for attempt in range(1, max_attempts + 1):
             try:
                 response = self._http_post(
                     self.url, json=payload, headers=self.headers, timeout=self.timeout
@@ -772,9 +778,9 @@ class JustWatchClient:
                 last_error = exc
                 logger.warning(
                     "justwatch_retry label=%s reason=transport attempt=%s/%s error=%s",
-                    label, attempt, self.retries, exc,
+                    label, attempt, max_attempts, exc,
                 )
-                if attempt < self.retries:
+                if attempt < max_attempts:
                     self._sleep_backoff(attempt)
                 continue
             except requests.RequestException as exc:
@@ -792,13 +798,13 @@ class JustWatchClient:
             if status in RETRYABLE_STATUS:
                 last_error = JustWatchTransportError(
                     f"JustWatch HTTP {status} for {label} "
-                    f"(attempt {attempt}/{self.retries})"
+                    f"(attempt {attempt}/{max_attempts})"
                 )
                 logger.warning("justwatch_retry label=%s status=%s attempt=%s",
                                label, status, attempt)
                 # No pointless sleep after the last attempt: the retry budget
                 # is exhausted and the caller is about to see the failure.
-                if attempt < self.retries:
+                if attempt < max_attempts:
                     self._sleep_backoff(attempt)
                 continue
 
@@ -812,7 +818,7 @@ class JustWatchClient:
             return self._parse_envelope(response, label)
 
         raise JustWatchTransportError(
-            f"JustWatch transport failed for {label} after {self.retries} attempts: "
+            f"JustWatch transport failed for {label} after {max_attempts} attempts: "
             f"{last_error}"
         ) from last_error
 

@@ -1,0 +1,275 @@
+"""Offline tests for Notte credential injection and fail-closed configuration."""
+
+import os
+import sys
+import tempfile
+import traceback
+import unittest
+from unittest import mock
+
+from django.test import SimpleTestCase
+
+from availability.sources.base import SourceFetchStopped
+from availability.sources.justwatch_client import (
+    SEARCH_TITLES_QUERY,
+    JustWatchClient,
+    JustWatchTransportError,
+)
+from availability.sources.justwatch_transport import NotteFunctionTransport, _notte_api_key
+
+
+def _clear_notte_env():
+    os.environ.pop("NOTTE_API_KEY", None)
+    os.environ.pop("NOTTE_API_KEY_FILE", None)
+
+
+class NotteTransportConfigTests(SimpleTestCase):
+    def setUp(self):
+        self._saved = {
+            key: os.environ.get(key)
+            for key in ("NOTTE_API_KEY", "NOTTE_API_KEY_FILE")
+        }
+
+    def tearDown(self):
+        for key, value in self._saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+    def test_missing_fails_closed(self):
+        _clear_notte_env()
+        with self.assertRaises(SourceFetchStopped) as ctx:
+            _notte_api_key()
+        self.assertIn("NOTTE_API_KEY", str(ctx.exception))
+
+    def test_empty_fails_closed(self):
+        _clear_notte_env()
+        os.environ["NOTTE_API_KEY"] = "   "
+        with self.assertRaises(SourceFetchStopped) as ctx:
+            _notte_api_key()
+        self.assertIn("NOTTE_API_KEY", str(ctx.exception))
+
+    def test_env_is_returned(self):
+        _clear_notte_env()
+        os.environ["NOTTE_API_KEY"] = "test-key"
+        self.assertEqual(_notte_api_key(), "test-key")
+
+    def test_file_is_used_when_env_absent(self):
+        _clear_notte_env()
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False) as fh:
+            fh.write("test-file-key\n")
+            path = fh.name
+        try:
+            os.environ["NOTTE_API_KEY_FILE"] = path
+            self.assertEqual(_notte_api_key(), "test-file-key")
+        finally:
+            os.unlink(path)
+
+    def test_env_takes_precedence(self):
+        _clear_notte_env()
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False) as fh:
+            fh.write("file-key\n")
+            path = fh.name
+        try:
+            os.environ["NOTTE_API_KEY"] = "env-key"
+            os.environ["NOTTE_API_KEY_FILE"] = path
+            self.assertEqual(_notte_api_key(), "env-key")
+        finally:
+            os.unlink(path)
+
+    def test_unreadable_file_fails_closed(self):
+        _clear_notte_env()
+        os.environ["NOTTE_API_KEY_FILE"] = "/definitely/not/a/real/notte-key"
+        with self.assertRaises(SourceFetchStopped) as ctx:
+            _notte_api_key()
+        self.assertIn("NOTTE_API_KEY_FILE", str(ctx.exception))
+
+    def test_blank_env_uses_file(self):
+        _clear_notte_env()
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False) as fh:
+            fh.write("test-file-key\n")
+            path = fh.name
+        try:
+            os.environ["NOTTE_API_KEY"] = "   "
+            os.environ["NOTTE_API_KEY_FILE"] = path
+            self.assertEqual(_notte_api_key(), "test-file-key")
+        finally:
+            os.unlink(path)
+
+    def test_empty_file_fails_closed(self):
+        _clear_notte_env()
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False) as fh:
+            fh.write(" \n\t\n")
+            path = fh.name
+        try:
+            os.environ["NOTTE_API_KEY_FILE"] = path
+            with self.assertRaises(SourceFetchStopped):
+                _notte_api_key()
+        finally:
+            os.unlink(path)
+
+    def test_invalid_utf8_file_fails_closed(self):
+        _clear_notte_env()
+        with tempfile.NamedTemporaryFile(delete=False) as fh:
+            fh.write(b"\xff")
+            path = fh.name
+        try:
+            os.environ["NOTTE_API_KEY_FILE"] = path
+            with self.assertRaises(SourceFetchStopped) as ctx:
+                _notte_api_key()
+            self.assertIn("UTF-8", str(ctx.exception))
+        finally:
+            os.unlink(path)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX permission checks")
+    def test_group_or_other_permissions_fail_closed(self):
+        _clear_notte_env()
+        for mode in (0o644, 0o640, 0o604, 0o660, 0o606, 0o666):
+            with self.subTest(mode=oct(mode)):
+                with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False) as fh:
+                    fh.write("secret-value-that-must-not-appear\n")
+                    path = fh.name
+                try:
+                    os.chmod(path, mode)
+                    os.environ["NOTTE_API_KEY_FILE"] = path
+                    with self.assertRaises(SourceFetchStopped) as ctx:
+                        _notte_api_key()
+                    message = str(ctx.exception)
+                    self.assertIn("permissions", message)
+                    self.assertNotIn("secret-value-that-must-not-appear", message)
+                finally:
+                    os.unlink(path)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX permission checks")
+    def test_owner_only_file_permissions_are_accepted(self):
+        _clear_notte_env()
+        for mode in (0o400, 0o600):
+            with self.subTest(mode=oct(mode)):
+                with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False) as fh:
+                    fh.write("test-file-key\n")
+                    path = fh.name
+                try:
+                    os.chmod(path, mode)
+                    os.environ["NOTTE_API_KEY_FILE"] = path
+                    self.assertEqual(_notte_api_key(), "test-file-key")
+                finally:
+                    os.unlink(path)
+
+
+class NotteSingleExecutionTests(SimpleTestCase):
+    secret = "synthetic-key"
+
+    def test_run_is_single_non_streaming_and_retry_disabled_without_paid_fallback(self):
+        request = {
+            "destination": "https://apis.justwatch.com/graphql",
+            "json_payload": {
+                "query": SEARCH_TITLES_QUERY,
+                "operationName": "GetSearchTitles",
+                "variables": {"country": "NL"},
+            },
+            "operation": "search",
+        }
+        notte_sdk = mock.Mock()
+        function = notte_sdk.NotteClient.return_value.Function.return_value
+        function.run.return_value.result = {"status": 200, "body": {}, "headers": {}}
+        env = {"NOTTE_API_KEY": self.secret, "NOTTE_API_KEY_FILE": ""}
+        with mock.patch.dict(os.environ, env):
+            with mock.patch.dict(sys.modules, {"notte_sdk": notte_sdk}):
+                response = NotteFunctionTransport()._send(request)
+
+        self.assertEqual(response.status_code, 200)
+        notte_sdk.NotteClient.assert_called_once_with(
+            api_key=self.secret,
+            max_retries=0,
+            verbose=False,
+        )
+        function.run.assert_called_once_with(
+            query=SEARCH_TITLES_QUERY,
+            variables={"country": "NL"},
+            version="v20261201_085723",
+            raise_on_failure=True,
+            stream=False,
+        )
+        function.set_schedule.assert_not_called()
+        function.add_schedule.assert_not_called()
+        function.metadata_update.assert_not_called()
+        notte_sdk.NotteClient.return_value.functions.metadata_update.assert_not_called()
+        called_kwargs = function.run.call_args.kwargs
+        self.assertNotIn("runtime", called_kwargs)
+        self.assertNotIn("fallback", called_kwargs)
+        self.assertNotIn("paid_fallback", called_kwargs)
+        self.assertNotIn("retry", called_kwargs)
+
+
+class NotteSensitiveDiagnosticTests(SimpleTestCase):
+    secret = "synthetic-secret-value-that-must-not-appear"
+
+    def _request(self):
+        return {
+            "destination": "https://apis.justwatch.com/graphql",
+            "json_payload": {
+                "query": SEARCH_TITLES_QUERY,
+                "operationName": "GetSearchTitles",
+                "variables": {"country": "NL"},
+            },
+            "operation": "search",
+        }
+
+    def _assert_secret_free_failure(self, exc):
+        rendered = "".join(traceback.format_exception(exc))
+        self.assertNotIn(self.secret, rendered)
+        self.assertIsNone(exc.__cause__)
+        self.assertTrue(exc.__suppress_context__)
+
+    def test_client_construction_failure_does_not_expose_or_chain_provider_secrets(self):
+        env = {"NOTTE_API_KEY": self.secret, "NOTTE_API_KEY_FILE": ""}
+        notte_sdk = mock.Mock()
+        notte_sdk.NotteClient.side_effect = RuntimeError(self.secret)
+        with mock.patch.dict(os.environ, env):
+            with mock.patch.dict(sys.modules, {"notte_sdk": notte_sdk}):
+                with self.assertLogs("availability.sources.justwatch_transport", level="ERROR") as logs:
+                    with self.assertRaises(SourceFetchStopped) as ctx:
+                        NotteFunctionTransport()._send(self._request())
+        self._assert_secret_free_failure(ctx.exception)
+        self.assertNotIn(self.secret, "\n".join(logs.output))
+
+    def test_provider_run_failure_does_not_expose_or_chain_provider_secrets(self):
+        env = {"NOTTE_API_KEY": self.secret, "NOTTE_API_KEY_FILE": ""}
+        notte_sdk = mock.Mock()
+        notte_sdk.NotteClient.return_value.Function.return_value.run.side_effect = RuntimeError(self.secret)
+        with mock.patch.dict(os.environ, env):
+            with mock.patch.dict(sys.modules, {"notte_sdk": notte_sdk}):
+                with self.assertLogs("availability.sources.justwatch_transport", level="ERROR") as logs:
+                    with self.assertRaises(SourceFetchStopped) as ctx:
+                        NotteFunctionTransport()._send(self._request())
+        self._assert_secret_free_failure(ctx.exception)
+        self.assertNotIn(self.secret, "\n".join(logs.output))
+
+
+class JustWatchNotteNoRetryTests(SimpleTestCase):
+    def test_retryable_status_does_not_reinvoke_notte(self):
+        calls = []
+
+        def post(*args, **kwargs):
+            calls.append((args, kwargs))
+            return type("Response", (), {"status_code": 503, "headers": {}, "text": ""})()
+
+        client = JustWatchClient(http_post=post, retries=3, sleeper=lambda _delay: None)
+        with mock.patch.dict(os.environ, {"AVAILABILITY_EGRESS": "notte"}):
+            with self.assertRaises(JustWatchTransportError):
+                client._execute({"query": "offline"}, "offline")
+        self.assertEqual(len(calls), 1)
+
+    def test_direct_transport_retains_bounded_retries(self):
+        calls = []
+
+        def post(*args, **kwargs):
+            calls.append((args, kwargs))
+            return type("Response", (), {"status_code": 503, "headers": {}, "text": ""})()
+
+        client = JustWatchClient(http_post=post, retries=3, sleeper=lambda _delay: None)
+        with mock.patch.dict(os.environ, {"AVAILABILITY_EGRESS": "direct"}):
+            with self.assertRaises(JustWatchTransportError):
+                client._execute({"query": "offline"}, "offline")
+        self.assertEqual(len(calls), 3)

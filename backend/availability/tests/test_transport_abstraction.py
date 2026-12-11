@@ -66,12 +66,13 @@ class TransportAbstractionTests(TestCase):
             "function_id": "09303f5b-32b0-4fc3-8ae9-332838cbc53b",
             "function_version": "v20261201_085723",
         }
-        with patch("notte_sdk.NotteClient") as mock_client_cls:
-            mock_run = Mock()
-            mock_run.result = {"status": 200, "body": {"data": {"__typename": "Query"}}, "headers": {}}
-            mock_client_cls.return_value.Function.return_value.run.return_value = mock_run
+        with patch.dict("os.environ", {"NOTTE_API_KEY": "test-key", "NOTTE_API_KEY_FILE": ""}):
+            with patch("notte_sdk.NotteClient") as mock_client_cls:
+                mock_run = Mock()
+                mock_run.result = {"status": 200, "body": {"data": {"__typename": "Query"}}, "headers": {}}
+                mock_client_cls.return_value.Function.return_value.run.return_value = mock_run
 
-            response = transport._send(request)
+                response = transport._send(request)
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json(), {"data": {"__typename": "Query"}})
             self.assertEqual(response.transport_identity, "notte")
@@ -83,13 +84,14 @@ class TransportAbstractionTests(TestCase):
             "json_payload": {"query": SEARCH_TITLES_QUERY, "operationName": "GetSearchTitles", "variables": {"country": "NL"}},
             "operation": "search",
         }
-        with patch("notte_sdk.NotteClient") as mock_client_cls:
-            mock_run = Mock()
-            mock_run.result = "not-a-dict"
-            mock_client_cls.return_value.Function.return_value.run.return_value = mock_run
+        with patch.dict("os.environ", {"NOTTE_API_KEY": "test-key", "NOTTE_API_KEY_FILE": ""}):
+            with patch("notte_sdk.NotteClient") as mock_client_cls:
+                mock_run = Mock()
+                mock_run.result = "not-a-dict"
+                mock_client_cls.return_value.Function.return_value.run.return_value = mock_run
 
-            with self.assertRaises(SourceFetchStopped):
-                transport._send(request)
+                with self.assertRaises(SourceFetchStopped):
+                    transport._send(request)
 
     def test_notte_function_transport_non_numeric_status(self):
         transport = NotteFunctionTransport()
@@ -98,13 +100,14 @@ class TransportAbstractionTests(TestCase):
             "json_payload": {"query": SEARCH_TITLES_QUERY, "operationName": "GetSearchTitles", "variables": {"country": "NL"}},
             "operation": "search",
         }
-        with patch("notte_sdk.NotteClient") as mock_client_cls:
-            mock_run = Mock()
-            mock_run.result = {"status": "bad", "body": {}}
-            mock_client_cls.return_value.Function.return_value.run.return_value = mock_run
+        with patch.dict("os.environ", {"NOTTE_API_KEY": "test-key", "NOTTE_API_KEY_FILE": ""}):
+            with patch("notte_sdk.NotteClient") as mock_client_cls:
+                mock_run = Mock()
+                mock_run.result = {"status": "bad", "body": {}}
+                mock_client_cls.return_value.Function.return_value.run.return_value = mock_run
 
-            with self.assertRaises(SourceFetchStopped):
-                transport._send(request)
+                with self.assertRaises(SourceFetchStopped):
+                    transport._send(request)
 
     @override_settings(DEBUG=False)
     def test_route_selection_explicit_and_env(self):
