@@ -1,5 +1,6 @@
 """Offline tests for Notte credential injection and fail-closed configuration."""
 
+import json
 import os
 import sys
 import tempfile
@@ -17,11 +18,16 @@ from availability.sources.justwatch_client import (
     JustWatchGraphQLError,
     JustWatchResponseError,
     JustWatchTransportError,
+    _country,
+    _scrub_transport_exception,
 )
 from availability.sources.justwatch_transport import (
+    DirectHTTPTransport,
     NotteFunctionTransport,
     TransportResponse,
     _notte_api_key,
+    _retry_after_headers,
+    get_transport,
     post,
 )
 
@@ -491,6 +497,155 @@ class RenderedDiagnosticScrubbingTests(SimpleTestCase):
         self.assertIsNone(ctx.exception.__context__)
         self.assertNotIn(self.secret, "" if cause is None else str(cause))
         self.assertNotIn(self.secret, "" if cause is None else repr(cause))
+
+    def _direct_request(self):
+        return {
+            "destination": "https://apis.justwatch.com/graphql",
+            "json_payload": {
+                "query": SEARCH_TITLES_QUERY,
+                "operationName": "GetSearchTitles",
+                "variables": {"country": "NL"},
+            },
+            "operation": "search",
+        }
+
+    def test_direct_http_provider_value_error_is_not_rendered_or_chained(self):
+        with mock.patch("requests.Session.post", side_effect=ValueError(self.secret)):
+            with self.assertRaises(SourceFetchStopped) as ctx:
+                DirectHTTPTransport()._send(self._direct_request())
+        exc = ctx.exception
+        rendered = "".join(traceback.format_exception(exc))
+        for rendered_text in (rendered, str(exc), repr(exc), repr(exc.args)):
+            self.assertNotIn(self.secret, rendered_text)
+        self.assertIsNone(exc.__cause__)
+        self.assertIsNone(exc.__context__)
+        self.assertEqual(getattr(exc, "__notes__", []), [])
+
+    def test_direct_http_request_exception_type_is_kept_but_content_is_scrubbed(self):
+        error = requests.RequestException(self.secret)
+        error.add_note(self.secret)
+        for attribute in (
+            "request", "response", "url", "reason", "filename", "filename2", "strerror", "errno",
+            "doc", "msg", "pos", "lineno", "colno", "value", "name", "path", "code", "server",
+            "body", "detail", "hint", "message", "headers",
+        ):
+            try:
+                setattr(error, attribute, self.secret)
+            except Exception:
+                pass
+        with mock.patch("requests.Session.post", side_effect=error):
+            with self.assertRaises(requests.RequestException) as ctx:
+                DirectHTTPTransport()._send(self._direct_request())
+        exc = ctx.exception
+        self.assertIs(exc, error)
+        rendered = "".join(traceback.format_exception(exc))
+        self.assertNotIn(self.secret, rendered)
+        self.assertNotIn(self.secret, str(exc))
+        self.assertNotIn(self.secret, repr(exc))
+        self.assertEqual(exc.args, ("scrubbed transport failure",))
+        self.assertIsNone(exc.__cause__)
+        self.assertIsNone(exc.__context__)
+        self.assertEqual(getattr(exc, "__notes__", []), [])
+        for attribute in ("request", "response", "url", "reason", "body", "detail", "hint", "message", "headers"):
+            value = getattr(exc, attribute, None)
+            self.assertNotIn(self.secret, "" if value is None else repr(value))
+
+    def test_post_provider_value_error_is_safe_when_rendered_and_no_raw_attributes_remain(self):
+        effective = DirectHTTPTransport()
+        provider_error = ValueError(self.secret)
+        provider_error.add_note(self.secret)
+        effective._send = mock.Mock(side_effect=provider_error)  # type: ignore[method-assign]
+        payload = {
+            "query": SEARCH_TITLES_QUERY,
+            "operationName": "GetSearchTitles",
+            "variables": {"country": "NL"},
+        }
+        with mock.patch("availability.sources.justwatch_transport.get_transport", return_value=effective):
+            with mock.patch("availability.sources.justwatch_transport._reserve", return_value=mock.Mock()):
+                with self.assertRaises(ValueError) as ctx:
+                    post(
+                        "https://apis.justwatch.com/graphql",
+                        json=payload,
+                        operation="search",
+                        countries=["NL"],
+                        selected_transport="direct",
+                    )
+        exc = ctx.exception
+        rendered = "".join(traceback.format_exception(exc))
+        self.assertNotIn(self.secret, rendered)
+        self.assertNotIn(self.secret, str(exc))
+        self.assertNotIn(self.secret, repr(exc))
+        self.assertEqual(exc.args, ("scrubbed transport failure",))
+        self.assertIsNone(exc.__cause__)
+        self.assertIsNone(exc.__context__)
+        self.assertEqual(getattr(exc, "__notes__", []), [])
+
+    def test_transport_response_json_decode_failures_do_not_retain_raw_decode_fields(self):
+        secret = self.secret
+        response = TransportResponse(400, body=secret)
+        with self.assertRaises(ValueError) as ctx:
+            response.json()
+        exc = ctx.exception
+        rendered = "".join(traceback.format_exception(exc))
+        self.assertNotIn(secret, rendered)
+        self.assertIsNone(exc.__cause__)
+        self.assertIsNone(exc.__context__)
+
+    def test_transport_response_raw_json_decode_failure_is_safe(self):
+        secret = self.secret
+
+        def bad_json():
+            raise json.JSONDecodeError(secret, secret, 0)
+
+        raw = type("RawResponse", (), {"json": bad_json})()
+        response = TransportResponse(200, raw_response=raw)
+        with self.assertRaises(SourceFetchStopped) as ctx:
+            response.json()
+        exc = ctx.exception
+        rendered = "".join(traceback.format_exception(exc))
+        self.assertNotIn(secret, rendered)
+        self.assertNotIn(secret, str(exc))
+        self.assertIsNone(exc.__cause__)
+        self.assertIsNone(exc.__context__)
+        self.assertEqual(getattr(exc, "__notes__", []), [])
+
+    def test_json_decode_error_scrub_clears_doc_msg_value_name_path_code_server(self):
+        secret = self.secret
+        error = json.JSONDecodeError(secret, secret, 0)
+        error.add_note(secret)
+        _scrub_transport_exception(error)
+        rendered = "".join(traceback.format_exception(error))
+        self.assertNotIn(secret, rendered)
+        for attribute in ("doc", "msg", "value", "name", "path", "code", "server", "body", "detail", "hint", "message"):
+            value = getattr(error, attribute, None)
+            self.assertNotIn(secret, "" if value is None else repr(value))
+        self.assertEqual(error.args, ("scrubbed transport failure",))
+        self.assertEqual(error.__notes__, [])
+
+    def test_malformed_headers_retain_only_valid_retry_after(self):
+        secret = self.secret
+        headers = {
+            "Authorization": secret,
+            "X-Secret": secret,
+            "Retry-After": "30",
+        }
+        self.assertEqual(_retry_after_headers(headers), {"Retry-After": "30"})
+        self.assertEqual(_retry_after_headers({"Retry-After": secret}), {})
+        self.assertEqual(_retry_after_headers({"Retry-After": "30", "X-Secret": secret}), {"Retry-After": "30"})
+
+    def test_unknown_transport_selection_does_not_echo_input(self):
+        with self.assertRaises(ValueError) as ctx:
+            get_transport(self.secret)
+        rendered = "".join(traceback.format_exception(ctx.exception))
+        self.assertNotIn(self.secret, rendered)
+        self.assertNotIn(self.secret, str(ctx.exception))
+
+    def test_unsupported_country_does_not_echo_input(self):
+        with self.assertRaises(ValueError) as ctx:
+            _country(self.secret)
+        rendered = "".join(traceback.format_exception(ctx.exception))
+        self.assertNotIn(self.secret, rendered)
+        self.assertNotIn(self.secret, str(ctx.exception))
 
 
 class JustWatchNotteNoRetryTests(SimpleTestCase):

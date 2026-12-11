@@ -389,10 +389,11 @@ query GetTitleOffers(
 # ---------------------------------------------------------------------------
 # Errors
 # ---------------------------------------------------------------------------
-def _scrub_transport_exception(exc):
+def _scrub_transport_exception(exc, *, scrub_args=True):
     """Retain exception identity for callers while removing provider content."""
     try:
-        exc.args = ("scrubbed transport failure",)
+        if scrub_args:
+            exc.args = ("scrubbed transport failure",)
     except Exception:  # pragma: no cover - unusual immutable exception implementations
         return JustWatchTransportError("scrubbed transport failure")
     exc.__cause__ = None
@@ -400,11 +401,20 @@ def _scrub_transport_exception(exc):
     exc.__suppress_context__ = True
     exc.__traceback__ = None
     exc.__notes__ = []
-    for attribute in ("request", "response", "url", "reason", "filename", "filename2", "strerror", "errno"):
+    for attribute in (
+        "request", "response", "url", "reason", "filename", "filename2", "strerror", "errno",
+        "doc", "msg", "pos", "lineno", "colno", "value", "name", "path", "code", "server",
+        "body", "detail", "hint", "message", "headers",
+    ):
         try:
             setattr(exc, attribute, None)
         except Exception:  # pragma: no cover - exception-specific read-only attributes
             pass
+    try:
+        if hasattr(exc, "quota"):
+            exc.quota = {}
+    except Exception:  # pragma: no cover - exception-specific read-only attributes
+        pass
     return exc
 
 
@@ -749,7 +759,7 @@ class JustWatchClient:
                              extra_filter=None):
         if count > MAX_TITLES_PER_REQUEST:
             raise ValueError(
-                f"count={count} exceeds the measured JustWatch page ceiling "
+                f"count exceeds the measured JustWatch page ceiling "
                 f"({MAX_TITLES_PER_REQUEST}); raise MAX_TITLES_PER_REQUEST only "
                 f"after re-probing the endpoint"
             )
@@ -898,7 +908,7 @@ class JustWatchClient:
 def _country(value):
     code = str(value or "").strip().upper()
     if len(code) != 2 or not code.isalpha():
-        raise ValueError(f"Unsupported JustWatch country code: {value!r}")
+        raise ValueError("Unsupported JustWatch country code")
     return code
 
 

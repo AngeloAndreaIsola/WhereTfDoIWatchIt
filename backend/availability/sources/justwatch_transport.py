@@ -33,7 +33,7 @@ from availability.services.source_permissions import (
 from .base import SourceFetchStopped, SourceQuotaExceeded
 from .justwatch_client import (
     DETAILS_QUERY, EPISODES_QUERY, POPULAR_TITLES_QUERY, PROVIDERS_QUERY,
-    SEARCH_TITLES_QUERY, SEASONS_QUERY, offers_for_countries_query,
+    SEARCH_TITLES_QUERY, SEASONS_QUERY, _scrub_transport_exception, offers_for_countries_query,
 )
 
 _APPROVED_DOCUMENTS = {
@@ -75,6 +75,32 @@ def _retry_until(value, now):
         return max(now + timedelta(minutes=10), parsedate_to_datetime(value))
     except (TypeError, ValueError, OverflowError):
         return now + timedelta(minutes=10)
+
+
+def _retry_after_headers(headers):
+    if not isinstance(headers, dict):
+        return {}
+    for key, value in headers.items():
+        if str(key).lower() != "retry-after":
+            continue
+        if isinstance(value, bool) or value is None:
+            return {}
+        if isinstance(value, (int, float)):
+            return {"Retry-After": value} if value >= 0 else {}
+        if not isinstance(value, str):
+            return {}
+        value = value.strip()
+        if not value:
+            return {}
+        try:
+            return {"Retry-After": value} if int(value) >= 0 else {}
+        except ValueError:
+            pass
+        try:
+            return {"Retry-After": value} if parsedate_to_datetime(value).tzinfo is not None else {}
+        except (TypeError, ValueError, OverflowError):
+            return {}
+    return {}
 
 
 def check_request_budget(budget, permission, now):
@@ -209,19 +235,30 @@ class TransportResponse:
 
     def json(self) -> Any:
         if self._raw_response is not None:
-            return self._raw_response.json()
+            raw_decode_failed = False
+            try:
+                return self._raw_response.json()
+            except Exception:
+                raw_decode_failed = True
+            if raw_decode_failed:
+                if 200 <= self.status_code < 300:
+                    raise SourceFetchStopped(
+                        f"Transport returned HTTP {self.status_code} with non-JSON body"
+                    ) from None
+                raise ValueError("Malformed response body structure") from None
+
         decode_failed = False
         parsed = None
         try:
             parsed = _json.loads(self._body_str)
         except (TypeError, ValueError):
-            if not 200 <= self.status_code < 300:
-                raise
             decode_failed = True
         if decode_failed:
-            raise SourceFetchStopped(
-                f"Transport returned HTTP {self.status_code} with non-JSON body"
-            ) from None
+            if 200 <= self.status_code < 300:
+                raise SourceFetchStopped(
+                    f"Transport returned HTTP {self.status_code} with non-JSON body"
+                ) from None
+            raise ValueError("Malformed response body structure") from None
         return parsed
 
     @property
@@ -298,6 +335,8 @@ class DirectHTTPTransport(AvailabilityTransport):
         json_payload = request.get("json_payload") or request.get("json")
         destination = request["destination"]
         import requests
+        request_exception = None
+        execution_failed = False
         try:
             with requests.Session() as session:
                 session.trust_env = False
@@ -306,15 +345,22 @@ class DirectHTTPTransport(AvailabilityTransport):
                     destination, json=json_payload, headers=request.get("headers"),
                     timeout=request.get("timeout"), allow_redirects=False,
                 )
-        except requests.RequestException:
-            # Let network-level failures propagate unchanged: Stage D classifies
-            # requests.RequestException as an unconfirmed-but-spent send. The
-            # committed/held reservation remains for reconciliation across restarts.
+        except requests.RequestException as exc:
+            # Network-level failures retain type for Stage D's unconfirmed-but-
+            # spent classification. The original reservation remains for
+            # reconciliation; provider-controlled exception content is scrubbed.
+            request_exception = exc
             logger.error("DirectHTTPTransport network failure")
-            raise
-        except Exception as exc:
+        except Exception:
+            execution_failed = True
             logger.error("DirectHTTPTransport execution failed")
-            raise SourceFetchStopped("Direct HTTP transport execution failed") from exc
+
+        if request_exception is not None:
+            _scrub_transport_exception(request_exception)
+            raise request_exception from None
+        if execution_failed:
+            raise SourceFetchStopped("Direct HTTP transport execution failed") from None
+
         text = getattr(resp, "text", None)
         if isinstance(text, str):
             return TransportResponse(
@@ -456,8 +502,9 @@ class NotteFunctionTransport(AvailabilityTransport):
         body = result.get("body")
         headers = result.get("headers")
         response_headers = headers if isinstance(headers, dict) else {}
+        malformed_headers = _retry_after_headers(response_headers)
         if not isinstance(body, (dict, str, bytes)) or body in ("", b""):
-            raise _MalformedNotteResponse(status, response_headers)
+            raise _MalformedNotteResponse(status, malformed_headers)
         response_creation_failed = False
         try:
             response = TransportResponse(
@@ -469,7 +516,7 @@ class NotteFunctionTransport(AvailabilityTransport):
         except ValueError:
             response_creation_failed = True
         if response_creation_failed:
-            raise _MalformedNotteResponse(status, response_headers) from None
+            raise _MalformedNotteResponse(status, malformed_headers) from None
         return response
 
 
@@ -492,7 +539,7 @@ def get_transport(selected_transport: Optional[str] = None) -> AvailabilityTrans
     elif transport_choice == "notte":
         return NotteFunctionTransport()
     else:
-        raise ValueError(f"Unknown transport selection: {transport_choice}")
+        raise ValueError("Unknown transport selection")
 
 
 def post(url, *, json, headers=None, timeout=None, operation=None, countries=None, selected_transport=None):
@@ -542,6 +589,7 @@ def post(url, *, json, headers=None, timeout=None, operation=None, countries=Non
     attempt = {"request": request, "route": "notte" if is_notte else "direct"}
     if recorded is not None:
         recorded.append(attempt)
+    unexpected_failed = False
     try:
         response = effective._send(request)
     except _MalformedNotteResponse as exc:
@@ -550,12 +598,18 @@ def post(url, *, json, headers=None, timeout=None, operation=None, countries=Non
         if exc.status in (401, 403, 429) or 300 <= exc.status < 400:
             record_request_budget_response(budget, exc.status, exc.headers, timezone.now())
             if exc.status == 429:
+                _scrub_transport_exception(exc, scrub_args=False)
                 raise SourceQuotaExceeded("JustWatch returned HTTP 429", kind="rate_limit", status_code=429) from exc
+        _scrub_transport_exception(exc, scrub_args=False)
         raise
-    except (SourceFetchStopped, SourceQuotaExceeded, ValueError):
+    except (SourceFetchStopped, SourceQuotaExceeded, ValueError) as exc:
+        _scrub_transport_exception(exc)
         raise
-    except Exception as exc:
-        raise SourceFetchStopped("JustWatch request interrupted; reconciliation required") from exc
+    except Exception:
+        unexpected_failed = True
+
+    if unexpected_failed:
+        raise SourceFetchStopped("JustWatch request interrupted; reconciliation required") from None
 
     attempt["response"] = response
     status = response.status_code
