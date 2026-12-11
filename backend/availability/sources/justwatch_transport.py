@@ -164,7 +164,7 @@ class TransportResponse:
 
     def __init__(self, status_code: int, body: Any = None, headers: Optional[Dict[str, str]] = None, transport_identity: str = "direct", metadata: Optional[Dict[str, Any]] = None, raw_response: Any = None):
         if not isinstance(status_code, int) or isinstance(status_code, bool) or not (100 <= status_code <= 599):
-            raise ValueError(f"Invalid or out-of-range HTTP status value: {status_code}")
+            raise ValueError("Invalid or out-of-range HTTP status value")
         self.status_code = status_code
         self._body = body
         self.headers = headers or {}
@@ -187,13 +187,23 @@ class TransportResponse:
             self._content = body
             self._body_str = body.decode("utf-8", errors="replace")
         elif isinstance(body, str):
-            self._content = body.encode("utf-8")
+            content_failed = False
+            try:
+                content = body.encode("utf-8")
+            except UnicodeError:
+                content_failed = True
+            if content_failed:
+                raise ValueError("Malformed response body structure") from None
+            self._content = content
             self._body_str = body
         else:
+            serialization_failed = False
             try:
                 serialized = _json.dumps(body)
-            except (TypeError, ValueError) as exc:
-                raise ValueError(f"Malformed response body structure: {exc}") from exc
+            except (TypeError, ValueError):
+                serialization_failed = True
+            if serialization_failed:
+                raise ValueError("Malformed response body structure") from None
             self._content = serialized.encode("utf-8")
             self._body_str = serialized
 
