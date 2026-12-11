@@ -1,11 +1,13 @@
 """Offline tests for Notte credential injection and fail-closed configuration."""
 
 import json
+import logging
 import os
 import sys
 import tempfile
 import traceback
 import unittest
+from datetime import timedelta
 from unittest import mock
 
 import requests
@@ -479,7 +481,9 @@ class RenderedDiagnosticScrubbingTests(SimpleTestCase):
         self.assertNotIn(self.secret, rendered)
         self.assertNotIn(self.secret, str(ctx.exception))
         cause = ctx.exception.__cause__
-        self.assertIs(cause, error)
+        self.assertIsNotNone(cause)
+        self.assertNotIn(self.secret, str(cause))
+        self.assertNotIn(self.secret, repr(cause))
         self.assertEqual(getattr(cause, "__notes__", []), [])
 
     def test_retryable_transport_error_does_not_render_or_chain_raw_provider_data(self):
@@ -519,7 +523,7 @@ class RenderedDiagnosticScrubbingTests(SimpleTestCase):
             self.assertNotIn(self.secret, rendered_text)
         self.assertIsNone(exc.__cause__)
         self.assertIsNone(exc.__context__)
-        self.assertEqual(getattr(exc, "__notes__", []), [])
+        self.assertEqual(getattr(exc, "__notes__", None) or [], [])
 
     def test_direct_http_request_exception_type_is_kept_but_content_is_scrubbed(self):
         error = requests.RequestException(self.secret)
@@ -545,7 +549,7 @@ class RenderedDiagnosticScrubbingTests(SimpleTestCase):
         self.assertEqual(exc.args, ("scrubbed transport failure",))
         self.assertIsNone(exc.__cause__)
         self.assertIsNone(exc.__context__)
-        self.assertEqual(getattr(exc, "__notes__", []), [])
+        self.assertEqual(getattr(exc, "__notes__", None) or [], [])
         for attribute in ("request", "response", "url", "reason", "body", "detail", "hint", "message", "headers"):
             value = getattr(exc, attribute, None)
             self.assertNotIn(self.secret, "" if value is None else repr(value))
@@ -578,7 +582,7 @@ class RenderedDiagnosticScrubbingTests(SimpleTestCase):
         self.assertEqual(exc.args, ("scrubbed transport failure",))
         self.assertIsNone(exc.__cause__)
         self.assertIsNone(exc.__context__)
-        self.assertEqual(getattr(exc, "__notes__", []), [])
+        self.assertEqual(getattr(exc, "__notes__", None) or [], [])
 
     def test_transport_response_json_decode_failures_do_not_retain_raw_decode_fields(self):
         secret = self.secret
@@ -607,7 +611,7 @@ class RenderedDiagnosticScrubbingTests(SimpleTestCase):
         self.assertNotIn(secret, str(exc))
         self.assertIsNone(exc.__cause__)
         self.assertIsNone(exc.__context__)
-        self.assertEqual(getattr(exc, "__notes__", []), [])
+        self.assertEqual(getattr(exc, "__notes__", None) or [], [])
 
     def test_json_decode_error_scrub_clears_doc_msg_value_name_path_code_server(self):
         secret = self.secret
@@ -620,7 +624,7 @@ class RenderedDiagnosticScrubbingTests(SimpleTestCase):
             value = getattr(error, attribute, None)
             self.assertNotIn(secret, "" if value is None else repr(value))
         self.assertEqual(error.args, ("scrubbed transport failure",))
-        self.assertEqual(error.__notes__, [])
+        self.assertEqual(getattr(error, "__notes__", None) or [], [])
 
     def test_malformed_headers_retain_only_valid_retry_after(self):
         secret = self.secret
@@ -674,3 +678,191 @@ class JustWatchNotteNoRetryTests(SimpleTestCase):
             with self.assertRaises(JustWatchTransportError):
                 client._execute({"query": "offline"}, "offline")
         self.assertEqual(len(calls), 3)
+
+
+class JustWatchGraphQLErrorMalformedTests(SimpleTestCase):
+    def test_page_too_large_handles_valid_string_messages(self):
+        err = JustWatchGraphQLError([{"message": "page too large"}])
+        self.assertTrue(err.page_too_large)
+
+    def test_page_too_large_handles_malformed_error_entries(self):
+        cases = [
+            None,
+            [None],
+            [{"message": None}],
+            [{}],
+            [{"message": 123}],
+            [{"message": True}],
+            [{"message": False}],
+            [{"message": ["bad"]}],
+            [{"message": {"nested": "bad"}}],
+            ["not-a-dict"],
+            [123, False, {"message": None}],
+            {"unexpected": "shape"},  # non-list container without message
+            {"message": 123},         # non-list container with non-string message
+        ]
+        for errors in cases:
+            with self.subTest(errors=errors):
+                err = JustWatchGraphQLError(errors)
+                self.assertFalse(err.page_too_large)
+
+    def test_page_too_large_detects_valid_marker_among_malformed_entries(self):
+        errors = [None, {"message": 1}, {"message": "operation has complexity 9 exceeds the limit 1"}]
+        self.assertTrue(JustWatchGraphQLError(errors).page_too_large)
+
+    def test_page_too_large_does_not_raise_on_mixed_unvalidated_types(self):
+        errors = [object(), b"bytes", 3.14, {"message": object()}]
+        self.assertFalse(JustWatchGraphQLError(errors).page_too_large)
+
+
+
+
+class ExceptionSanitizationSafetyTests(SimpleTestCase):
+    secret = "SYNTHETIC_SENTINEL_SHOULD_NOT_LEAK"
+
+    def _assert_no_secret(self, exc):
+        rendered = "".join(traceback.format_exception(exc))
+        self.assertNotIn(self.secret, rendered)
+        self.assertNotIn(self.secret, str(exc))
+        self.assertNotIn(self.secret, repr(exc))
+        self.assertIsNone(exc.__cause__)
+        self.assertIsNone(exc.__context__)
+
+    def test_scrub_returns_safe_replacement_when_args_read_only(self):
+        class ReadOnlyArgs(Exception):
+            @property
+            def args(self):
+                return (self._secret,)
+            @args.setter
+            def args(self, value):
+                raise AttributeError("read-only")
+            def __init__(self, secret):
+                self._secret = secret
+
+        exc = ReadOnlyArgs(self.secret)
+        safe = _scrub_transport_exception(exc)
+        self.assertIsNot(safe, exc)
+        self._assert_no_secret(safe)
+        self.assertEqual(safe.args, ("scrubbed transport failure",))
+
+    def test_scrub_clears_chaining_and_traceback(self):
+        try:
+            try:
+                raise ValueError(self.secret)
+            except ValueError as inner:
+                raise JustWatchTransportError(self.secret) from inner
+        except JustWatchTransportError as exc:
+            original = exc
+
+        safe = _scrub_transport_exception(original)
+        self._assert_no_secret(safe)
+        self.assertIsNone(safe.__traceback__)
+        self.assertTrue(safe.__suppress_context__)
+
+    def test_scrub_clears_custom_attributes(self):
+        exc = JustWatchTransportError(self.secret)
+        exc.request = self.secret
+        exc.response = {"body": self.secret}
+        exc.body = self.secret
+        exc.headers = {"Authorization": self.secret}
+        exc.detail = self.secret
+        exc.custom_payload = {"token": self.secret}
+        safe = _scrub_transport_exception(exc)
+        self._assert_no_secret(safe)
+        for attr in ("request", "response", "body", "headers", "detail", "custom_payload"):
+            self.assertIsNone(getattr(safe, attr, None))
+
+    def test_scrub_never_returns_unsanitized_original_when_custom_str_leaks(self):
+        class Leaky(Exception):
+            def __init__(self, secret):
+                super().__init__("safe")
+                self._secret = secret
+            def __str__(self):
+                return self._secret
+
+        exc = Leaky(self.secret)
+        safe = _scrub_transport_exception(exc)
+        # either sanitized in place (unlikely) or replaced; must not leak
+        self._assert_no_secret(safe)
+        if safe is exc:
+            # then str() must not leak
+            self.assertNotIn(self.secret, str(safe))
+
+    def test_scrub_logs_do_not_require_original_secret(self):
+        exc = JustWatchTransportError(self.secret)
+        exc.body = self.secret
+        safe = _scrub_transport_exception(exc)
+        with self.assertLogs("availability.tests", level="ERROR") as logs:
+            logging.getLogger("availability.tests").error("transport failed: %s", safe)
+        joined = "\n".join(logs.output)
+        self.assertNotIn(self.secret, joined)
+
+    def test_scrub_handles_unusual_arg_objects(self):
+        class Weird:
+            def __repr__(self):
+                return self.secretish
+            secretish = "SYNTHETIC_SENTINEL_SHOULD_NOT_LEAK"
+        exc = JustWatchTransportError(Weird())
+        safe = _scrub_transport_exception(exc)
+        self._assert_no_secret(safe)
+
+class RetryAfterSafetyTests(SimpleTestCase):
+    def test_retry_after_headers_accepts_safe_values(self):
+        from django.utils import timezone
+        now = timezone.now()
+        cases = [
+            ("30", {"Retry-After": "30"}),
+            (30, {"Retry-After": "30"}),
+            (30.0, {"Retry-After": "30"}),
+            ("1.9", {"Retry-After": "1"}),  # fractional truncated safely
+            (1.5, {"Retry-After": "1"}),
+        ]
+        for value, expected in cases:
+            with self.subTest(value=value):
+                self.assertEqual(_retry_after_headers({"Retry-After": value}), expected)
+
+    def test_retry_after_headers_rejects_unsafe_or_malformed_values(self):
+        bad = [
+            None, "", "   ", "-1", -1, "-0.1", "nan", "NaN", "inf", "-inf", "Infinity",
+            "1e3", "999999999999999999999999999999", 10**30, float("nan"), float("inf"),
+            float("-inf"), True, False, [], {}, object(), "Wed, 21 Oct 2015 07:28:00",  # missing tz
+            "not-a-date",
+        ]
+        for value in bad:
+            with self.subTest(value=value):
+                self.assertEqual(_retry_after_headers({"Retry-After": value}), {})
+
+    def test_retry_after_headers_accepts_http_date_with_timezone(self):
+        self.assertEqual(
+            _retry_after_headers({"Retry-After": "Wed, 21 Oct 2015 07:28:00 GMT"}),
+            {"Retry-After": "Wed, 21 Oct 2015 07:28:00 GMT"},
+        )
+
+    def test_retry_until_bounds_and_falls_back_safely(self):
+        from django.utils import timezone
+        from availability.sources.justwatch_transport import _retry_until, _MAX_RETRY_AFTER_SECONDS
+
+        now = timezone.now()
+        # valid numeric
+        self.assertEqual(_retry_until("30", now), now + timedelta(seconds=600))
+        self.assertEqual(_retry_until("700", now), now + timedelta(seconds=700))
+        # http date
+        dt = _retry_until("Wed, 21 Oct 2015 07:28:00 GMT", now)
+        self.assertGreaterEqual(dt, now + timedelta(minutes=10))
+        # malformed/unsafe fall back to 10 minutes, never raise
+        bad = [None, "", "abc", "-1", -999, "nan", "inf", "-inf", "1e3", 10**30,
+               float("nan"), float("inf"), float("-inf"), True, False, [], {}, object(),
+               "Wed, 21 Oct 2015 07:28:00", "999999999999999999999999999"]
+        for value in bad:
+            with self.subTest(value=value):
+                result = _retry_until(value, now)
+                self.assertEqual(result, now + timedelta(minutes=10))
+
+    def test_retry_until_rejects_excessive_delay(self):
+        from django.utils import timezone
+        from availability.sources.justwatch_transport import _retry_until, _MAX_RETRY_AFTER_SECONDS
+
+        now = timezone.now()
+        too_large = str(_MAX_RETRY_AFTER_SECONDS + 1)
+        self.assertEqual(_retry_until(too_large, now), now + timedelta(minutes=10))
+        self.assertEqual(_retry_until(_MAX_RETRY_AFTER_SECONDS, now), now + timedelta(seconds=_MAX_RETRY_AFTER_SECONDS))

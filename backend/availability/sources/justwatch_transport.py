@@ -11,6 +11,7 @@ handling of missing scope. Notte is a transport only; JustWatch is the source.
 import abc
 import json as _json
 import logging
+import math
 import os
 import re
 import stat
@@ -66,40 +67,83 @@ def capture_transport_attempts():
         _recorded_attempts.reset(token)
 
 
+_MAX_RETRY_AFTER_SECONDS = 3600
+
+
+def _coerce_retry_after_seconds(value):
+    """Parse Retry-After seconds as a finite, bounded non-negative integer delay.
+
+    Accepts ints and finite numeric seconds values. Fractional values are
+    truncated to whole seconds. Rejects bools, NaN/inf, scientific notation,
+    negatives, and excessive/overflowing delays.
+    """
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        seconds = value
+    elif isinstance(value, float):
+        if not math.isfinite(value) or value < 0 or value > _MAX_RETRY_AFTER_SECONDS:
+            return None
+        seconds = int(value)
+    elif isinstance(value, str):
+        text = value.strip()
+        if not text or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", text):
+            return None
+        try:
+            # float() is safe here because regex excludes nan/inf/scientific notation.
+            parsed = float(text)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if not math.isfinite(parsed) or parsed < 0 or parsed > _MAX_RETRY_AFTER_SECONDS:
+            return None
+        seconds = int(parsed)
+    else:
+        return None
+
+    if seconds < 0 or seconds > _MAX_RETRY_AFTER_SECONDS:
+        return None
+    return seconds
+
+
 def _retry_until(value, now):
-    try:
-        return now + timedelta(seconds=max(600, int(value)))
-    except (TypeError, ValueError, OverflowError):
-        pass
-    try:
-        return max(now + timedelta(minutes=10), parsedate_to_datetime(value))
-    except (TypeError, ValueError, OverflowError):
-        return now + timedelta(minutes=10)
+    seconds = _coerce_retry_after_seconds(value)
+    if seconds is not None:
+        try:
+            return now + timedelta(seconds=max(600, seconds))
+        except (OverflowError, ValueError):
+            return now + timedelta(minutes=10)
+    if isinstance(value, str):
+        try:
+            parsed = parsedate_to_datetime(value)
+        except (TypeError, ValueError, OverflowError, IndexError):
+            parsed = None
+        if parsed is not None and parsed.tzinfo is not None:
+            try:
+                return max(now + timedelta(minutes=10), parsed)
+            except (OverflowError, ValueError, TypeError):
+                return now + timedelta(minutes=10)
+    return now + timedelta(minutes=10)
 
 
 def _retry_after_headers(headers):
     if not isinstance(headers, dict):
         return {}
     for key, value in headers.items():
-        if str(key).lower() != "retry-after":
+        if not isinstance(key, str) or key.lower() != "retry-after":
             continue
-        if isinstance(value, bool) or value is None:
-            return {}
-        if isinstance(value, (int, float)):
-            return {"Retry-After": value} if value >= 0 else {}
-        if not isinstance(value, str):
-            return {}
-        value = value.strip()
-        if not value:
-            return {}
-        try:
-            return {"Retry-After": value} if int(value) >= 0 else {}
-        except ValueError:
-            pass
-        try:
-            return {"Retry-After": value} if parsedate_to_datetime(value).tzinfo is not None else {}
-        except (TypeError, ValueError, OverflowError):
-            return {}
+        seconds = _coerce_retry_after_seconds(value)
+        if seconds is not None:
+            return {"Retry-After": str(seconds)}
+        if isinstance(value, str):
+            text = value.strip()
+            if text:
+                try:
+                    parsed = parsedate_to_datetime(text)
+                except (TypeError, ValueError, OverflowError, IndexError):
+                    parsed = None
+                if parsed is not None and parsed.tzinfo is not None:
+                    return {"Retry-After": text}
+        return {}
     return {}
 
 
@@ -134,7 +178,12 @@ def record_request_budget_response(budget, status, headers, now):
     budget.in_progress = False
     budget.denied = budget.denied or status in (401, 403) or 300 <= status < 400
     if status == 429:
-        retry_after = next((value for key, value in headers.items() if key.lower() == "retry-after"), None)
+        retry_after = None
+        if isinstance(headers, dict):
+            for key, value in headers.items():
+                if isinstance(key, str) and key.lower() == "retry-after":
+                    retry_after = value
+                    break
         budget.blocked_until = _retry_until(retry_after, now)
     budget.save(update_fields=["in_progress", "denied", "blocked_until"])
 
@@ -595,16 +644,21 @@ def post(url, *, json, headers=None, timeout=None, operation=None, countries=Non
     except _MalformedNotteResponse as exc:
         attempt["status"] = exc.status
         # A known stop is binding even if the body could not be recovered.
+        # Malformed non-binding responses (e.g. 200 with missing body) remain
+        # unconfirmed so the reservation is not refunded/reused.
         if exc.status in (401, 403, 429) or 300 <= exc.status < 400:
             record_request_budget_response(budget, exc.status, exc.headers, timezone.now())
             if exc.status == 429:
-                _scrub_transport_exception(exc, scrub_args=False)
-                raise SourceQuotaExceeded("JustWatch returned HTTP 429", kind="rate_limit", status_code=429) from exc
-        _scrub_transport_exception(exc, scrub_args=False)
-        raise
+                safe_exc = _scrub_transport_exception(exc, scrub_args=False)
+                raise SourceQuotaExceeded("JustWatch returned HTTP 429", kind="rate_limit", status_code=429) from safe_exc
+            safe_exc = _scrub_transport_exception(exc, scrub_args=False)
+            if budget.denied:
+                raise SourceFetchStopped(f"JustWatch refused the request with HTTP {exc.status}") from safe_exc
+            raise safe_exc
+        safe_exc = _scrub_transport_exception(exc, scrub_args=False)
+        raise safe_exc
     except (SourceFetchStopped, SourceQuotaExceeded, ValueError) as exc:
-        _scrub_transport_exception(exc)
-        raise
+        raise _scrub_transport_exception(exc)
     except Exception:
         unexpected_failed = True
 

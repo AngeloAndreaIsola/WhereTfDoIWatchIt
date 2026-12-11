@@ -53,12 +53,15 @@ collapsed into one exception, because "a failed fetch" must never look like
 """
 from __future__ import annotations
 
+import json
 import logging
 import random
 import time
 from typing import Any, Optional
 
 import requests
+
+from .base import SourceFetchStopped, SourceQuotaExceeded
 
 
 def _requests_post(url, json=None, headers=None, timeout=None):
@@ -389,33 +392,204 @@ query GetTitleOffers(
 # ---------------------------------------------------------------------------
 # Errors
 # ---------------------------------------------------------------------------
-def _scrub_transport_exception(exc, *, scrub_args=True):
-    """Retain exception identity for callers while removing provider content."""
-    try:
-        if scrub_args:
-            exc.args = ("scrubbed transport failure",)
-    except Exception:  # pragma: no cover - unusual immutable exception implementations
-        return JustWatchTransportError("scrubbed transport failure")
-    exc.__cause__ = None
-    exc.__context__ = None
-    exc.__suppress_context__ = True
-    exc.__traceback__ = None
-    exc.__notes__ = []
-    for attribute in (
-        "request", "response", "url", "reason", "filename", "filename2", "strerror", "errno",
-        "doc", "msg", "pos", "lineno", "colno", "value", "name", "path", "code", "server",
-        "body", "detail", "hint", "message", "headers",
-    ):
+def _safe_replacement_exception(exc):
+    """Return a safe exception when provider-controlled content cannot be fully scrubbed."""
+    if isinstance(exc, SourceQuotaExceeded):
+        kind = getattr(exc, "kind", "local_budget")
+        if not isinstance(kind, str):
+            kind = "local_budget"
+        replacement = SourceQuotaExceeded("scrubbed transport failure", kind=kind)
+        replacement.status_code = getattr(exc, "status_code", None)
+        replacement.quota = {}
+    elif isinstance(exc, SourceFetchStopped):
+        replacement = SourceFetchStopped("scrubbed transport failure")
+    elif isinstance(exc, JustWatchError):
+        replacement = JustWatchTransportError("scrubbed transport failure")
+    else:
         try:
-            setattr(exc, attribute, None)
-        except Exception:  # pragma: no cover - exception-specific read-only attributes
-            pass
+            replacement = exc.__class__("scrubbed transport failure")
+        except Exception:
+            if isinstance(exc, json.JSONDecodeError):
+                replacement = json.JSONDecodeError("scrubbed transport failure", "", 0)
+            elif isinstance(exc, ValueError):
+                replacement = ValueError("scrubbed transport failure")
+            else:
+                replacement = Exception("scrubbed transport failure")
+    replacement.__cause__ = None
+    replacement.__context__ = None
+    replacement.__suppress_context__ = True
+    replacement.__traceback__ = None
     try:
-        if hasattr(exc, "quota"):
-            exc.quota = {}
-    except Exception:  # pragma: no cover - exception-specific read-only attributes
+        replacement.__notes__ = []
+    except Exception:
         pass
-    return exc
+    return replacement
+
+
+_SAFE_STATIC_MESSAGES = {
+    "scrubbed transport failure",
+    "Notte transport response body is missing or malformed",
+    "JustWatch request interrupted; reconciliation required",
+    "JustWatch Notte GraphQL Passthrough failed",
+    "JustWatch Notte transport configuration failed",
+    "Malformed Notte result structure",
+    "Validate missing or non-numeric status values",
+    "JustWatch rate window is still active",
+    "JustWatch refused the request with HTTP 429",
+    "JustWatch returned HTTP 429",
+    "JustWatch permission request budget exhausted",
+    "JustWatch permission pacing window is active",
+    "JustWatch is stopped pending permission or attempt review",
+    "JustWatch has no reviewed permission for this operation and market",
+    "The disposable Stage D run owns JustWatch on this database",
+    "JustWatch source is missing or disabled",
+    "JustWatch requires a durable pre-send reservation",
+    "JustWatch requires an explicit market",
+    "JustWatch requires an explicit operation",
+    "JustWatch requires an explicit market scope",
+    "Declared operation does not match the approved document",
+    "Request market is outside the reviewed scope",
+    "JustWatch endpoint is outside the reviewed scope",
+    "GraphQL operation has no reviewed Notte transport",
+    "Notte function identity override is not permitted",
+    "Notte function version override is not permitted",
+}
+
+
+def _scrub_transport_exception(exc, *, scrub_args=True):
+    """Remove provider-controlled content from exceptions.
+
+    If complete sanitization cannot be guaranteed, return a safe replacement.
+    """
+    try:
+        safe_args = ("scrubbed transport failure",)
+        original_args = getattr(exc, "args", ())
+        original_strings = []
+        try:
+            for arg in original_args if isinstance(original_args, (tuple, list)) else (original_args,):
+                if isinstance(arg, str):
+                    original_strings.append(arg)
+                elif isinstance(arg, (bytes, bytearray)):
+                    original_strings.append(repr(arg))
+        except Exception:
+            original_strings = []
+        try:
+            if isinstance(original_args, tuple) and len(original_args) == 1 and isinstance(original_args[0], str) and original_args[0] in _SAFE_STATIC_MESSAGES:
+                target_args = original_args
+            else:
+                target_args = safe_args
+            exc.args = target_args
+        except Exception:
+            return _safe_replacement_exception(exc)
+        exc.__cause__ = None
+        exc.__context__ = None
+        exc.__suppress_context__ = True
+        exc.__traceback__ = None
+        try:
+            exc.__notes__ = []
+        except Exception:
+            pass
+        if getattr(exc, "__notes__", None) is None:
+            try:
+                exc.__notes__ = []
+            except Exception:
+                pass
+        for attribute in (
+            "request", "response", "url", "reason", "filename", "filename2", "strerror", "errno",
+            "doc", "msg", "pos", "lineno", "colno", "value", "name", "path", "code", "server",
+            "body", "detail", "hint", "message", "headers",
+        ):
+            try:
+                if hasattr(exc, attribute):
+                    setattr(exc, attribute, None)
+            except Exception:
+                continue
+        # Clear custom instance dict entries that may hold provider payloads.
+        try:
+            values = list(getattr(exc, "__dict__", {}).items())
+        except Exception:
+            values = []
+        for key, value in values:
+            if key in {"kind", "status_code", "quota", "args", "__notes__"}:
+                continue
+            if isinstance(value, (str, bytes, bytearray, dict, list, tuple, set, BaseException)):
+                try:
+                    setattr(exc, key, None)
+                except Exception:
+                    try:
+                        delattr(exc, key)
+                    except Exception:
+                        return _safe_replacement_exception(exc)
+        if hasattr(exc, "quota"):
+            try:
+                exc.quota = {}
+            except Exception:
+                pass
+
+        try:
+            remaining = list(getattr(exc, "__dict__", {}).items())
+        except Exception:
+            remaining = []
+        for key, value in remaining:
+            if key == "args":
+                if not (isinstance(value, tuple) and len(value) == 1 and isinstance(value[0], str) and (value[0] in _SAFE_STATIC_MESSAGES or value == safe_args)):
+                    return _safe_replacement_exception(exc)
+                continue
+            if key in {"kind", "status_code", "quota", "__notes__"}:
+                continue
+            if isinstance(value, (str, bytes, bytearray)):
+                return _safe_replacement_exception(exc)
+            if isinstance(value, (dict, list, tuple, set, BaseException)):
+                try:
+                    setattr(exc, key, None)
+                except Exception:
+                    try:
+                        delattr(exc, key)
+                    except Exception:
+                        return _safe_replacement_exception(exc)
+
+        try:
+            rendered_str = str(exc)
+        except Exception:
+            return _safe_replacement_exception(exc)
+        if rendered_str not in _SAFE_STATIC_MESSAGES and rendered_str != safe_args[0]:
+            leaked = False
+            for original in original_strings:
+                if original and original not in _SAFE_STATIC_MESSAGES and original in rendered_str:
+                    leaked = True
+                    break
+            if leaked:
+                # Last attempt: normalize common OSError/request fields so repr/str do not render provider content.
+                for attr, val in (("errno", None), ("strerror", None), ("filename", None), ("filename2", None), ("url", None), ("request", None), ("response", None)):
+                    try:
+                        if hasattr(exc, attr):
+                            setattr(exc, attr, val)
+                    except Exception:
+                        pass
+                try:
+                    exc.args = safe_args
+                except Exception:
+                    return _safe_replacement_exception(exc)
+                try:
+                    rendered_str = str(exc)
+                except Exception:
+                    return _safe_replacement_exception(exc)
+                for original in original_strings:
+                    if original and original not in _SAFE_STATIC_MESSAGES and original in rendered_str:
+                        return _safe_replacement_exception(exc)
+            # If no original sensitive strings remain, keep identity even if formatting differs.
+        try:
+            notes = getattr(exc, "__notes__", None)
+        except Exception:
+            notes = None
+        if notes not in (None, []):
+            try:
+                exc.__notes__ = []
+            except Exception:
+                return _safe_replacement_exception(exc)
+        return exc
+    except Exception:
+        return _safe_replacement_exception(exc)
 
 
 class JustWatchError(Exception):
@@ -424,6 +598,18 @@ class JustWatchError(Exception):
 
 class JustWatchTransportError(JustWatchError):
     """Network/HTTP failure after the retry budget was spent."""
+
+
+def _graphql_error_message_text(error: Any) -> str:
+    """Return a safe, lowercased message string for malformed-provider tolerant matching."""
+    message = None
+    if isinstance(error, dict):
+        message = error.get("message")
+    elif isinstance(error, str):
+        message = error
+    if not isinstance(message, str):
+        return ""
+    return message.lower()
 
 
 class JustWatchGraphQLError(JustWatchError):
@@ -445,8 +631,8 @@ class JustWatchGraphQLError(JustWatchError):
         """
         messages = self.errors if isinstance(self.errors, list) else [self.errors]
         for error in messages:
-            text = error.get("message", "") if isinstance(error, dict) else str(error)
-            if any(marker in text.lower() for marker in PAGE_TOO_LARGE_MARKERS):
+            text = _graphql_error_message_text(error)
+            if text and any(marker in text for marker in PAGE_TOO_LARGE_MARKERS):
                 return True
         return False
 
