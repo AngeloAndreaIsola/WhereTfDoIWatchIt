@@ -200,14 +200,19 @@ class TransportResponse:
     def json(self) -> Any:
         if self._raw_response is not None:
             return self._raw_response.json()
+        decode_failed = False
+        parsed = None
         try:
-            return _json.loads(self._body_str)
-        except (TypeError, ValueError) as exc:
-            if 200 <= self.status_code < 300:
-                raise SourceFetchStopped(
-                    f"Transport returned HTTP {self.status_code} with non-JSON body"
-                ) from exc
-            raise
+            parsed = _json.loads(self._body_str)
+        except (TypeError, ValueError):
+            if not 200 <= self.status_code < 300:
+                raise
+            decode_failed = True
+        if decode_failed:
+            raise SourceFetchStopped(
+                f"Transport returned HTTP {self.status_code} with non-JSON body"
+            ) from None
+        return parsed
 
     @property
     def content(self) -> bytes:
@@ -316,6 +321,14 @@ class DirectHTTPTransport(AvailabilityTransport):
         )
 
 
+def _valid_utf8(value: str) -> bool:
+    try:
+        value.encode("utf-8")
+    except UnicodeError:
+        return False
+    return True
+
+
 def _notte_api_key() -> str:
     """Return the externally injected Notte key, failing closed with a clear error.
 
@@ -324,37 +337,73 @@ def _notte_api_key() -> str:
     """
     key = (os.environ.get("NOTTE_API_KEY") or "").strip()
     if key:
+        if not _valid_utf8(key):
+            raise SourceFetchStopped("NOTTE_API_KEY must contain valid UTF-8 text")
         return key
     key_file = (os.environ.get("NOTTE_API_KEY_FILE") or "").strip()
     if key_file:
+        file_key = ""
+        key_file_read_failed = False
+        key_file_utf8_failed = False
+        key_file_permission_denied = False
         try:
             with open(key_file, "r", encoding="utf-8") as fh:
                 if os.name == "posix":
                     mode = stat.S_IMODE(os.fstat(fh.fileno()).st_mode)
-                    if mode & 0o077:
-                        raise SourceFetchStopped(
-                            "NOTTE_API_KEY_FILE permissions are too permissive; "
-                            "require owner-only permissions (recommend chmod 600)"
-                        )
-                key = fh.read().strip()
+                    key_file_permission_denied = bool(mode & 0o077)
+                if not key_file_permission_denied:
+                    file_key = fh.read().strip()
         except OSError:
+            key_file_read_failed = True
+        except UnicodeError:
+            key_file_utf8_failed = True
+
+        if key_file_permission_denied:
+            raise SourceFetchStopped(
+                "NOTTE_API_KEY_FILE permissions are too permissive; "
+                "require owner-only permissions (recommend chmod 600)"
+            )
+        if key_file_read_failed:
             raise SourceFetchStopped(
                 "NOTTE_API_KEY_FILE is unreadable; set NOTTE_API_KEY or a readable NOTTE_API_KEY_FILE"
-            ) from None
-        except UnicodeError:
-            raise SourceFetchStopped(
-                "NOTTE_API_KEY_FILE must contain valid UTF-8 text"
-            ) from None
-        if key:
-            return key
+            )
+        if key_file_utf8_failed:
+            raise SourceFetchStopped("NOTTE_API_KEY_FILE must contain valid UTF-8 text")
+        if file_key:
+            return file_key
     raise SourceFetchStopped(
         "Notte transport requires NOTTE_API_KEY or NOTTE_API_KEY_FILE; "
         "set the credential externally. It is not read from the repository and is not committed."
     )
 
 
+def _construct_notte_client():
+    api_key = _notte_api_key()
+    try:
+        from notte_sdk import NotteClient
+    except ImportError:
+        NotteClient = None
+    if NotteClient is None:
+        raise SourceFetchStopped(
+            "notte client unavailable; Notte transport is mandatory for egress"
+        ) from None
+
+    construction_failed = False
+    try:
+        client = NotteClient(api_key=api_key, max_retries=0, verbose=False)
+    except Exception:
+        construction_failed = True
+    if construction_failed:
+        logger.error("NotteFunctionTransport client construction failed")
+        raise SourceFetchStopped("JustWatch Notte transport configuration failed") from None
+    return client
+
+
 class NotteFunctionTransport(AvailabilityTransport):
     """Notte function-based transport adapter; egress only via pinned function."""
+
+    def __init__(self, client=None):
+        self.client = client
 
     def _send(self, request: Dict[str, Any]) -> TransportResponse:
         _validate_request_contract(request)
@@ -376,18 +425,8 @@ class NotteFunctionTransport(AvailabilityTransport):
                 "JustWatch Notte GraphQL Passthrough function not pinned; "
                 "deploy with a concrete id/version and retry"
             )
-        api_key = _notte_api_key()
-        try:
-            from notte_sdk import NotteClient
-        except ImportError as exc:
-            raise SourceFetchStopped(
-                "notte client unavailable; Notte transport is mandatory for egress"
-            ) from exc
-        try:
-            client = NotteClient(api_key=api_key, max_retries=0, verbose=False)
-        except Exception:
-            logger.error("NotteFunctionTransport client construction failed")
-            raise SourceFetchStopped("JustWatch Notte transport configuration failed") from None
+        client = self.client if self.client is not None else _construct_notte_client()
+        run_failed = False
         try:
             run = client.Function(function_id).run(
                 query=query, variables=variables, version=function_version,
@@ -395,27 +434,33 @@ class NotteFunctionTransport(AvailabilityTransport):
             )
             result = run.result
         except Exception:
+            run_failed = True
+        if run_failed:
             logger.error("NotteFunctionTransport execution failed")
             raise SourceFetchStopped("JustWatch Notte GraphQL Passthrough failed") from None
         if not isinstance(result, dict):
             raise SourceFetchStopped("Malformed Notte result structure")
         status = result.get("status")
         if type(status) is not int or not 100 <= status <= 599:
-            raise SourceFetchStopped(f"Validate missing or non-numeric status values: {status}")
+            raise SourceFetchStopped("Validate missing or non-numeric status values")
         body = result.get("body")
         headers = result.get("headers")
         response_headers = headers if isinstance(headers, dict) else {}
         if not isinstance(body, (dict, str, bytes)) or body in ("", b""):
             raise _MalformedNotteResponse(status, response_headers)
+        response_creation_failed = False
         try:
-            return TransportResponse(
+            response = TransportResponse(
                 status_code=status, body=body, headers=response_headers,
                 transport_identity="notte",
                 metadata={"source_identity": request.get("source_identity"),
                           "function_id": function_id, "function_version": function_version},
             )
-        except ValueError as exc:
-            raise _MalformedNotteResponse(status, response_headers) from exc
+        except ValueError:
+            response_creation_failed = True
+        if response_creation_failed:
+            raise _MalformedNotteResponse(status, response_headers) from None
+        return response
 
 
 class _MalformedNotteResponse(SourceFetchStopped):
@@ -466,6 +511,13 @@ def post(url, *, json, headers=None, timeout=None, operation=None, countries=Non
     is_notte = isinstance(effective, NotteFunctionTransport)
     if is_notte and operation not in _NOTTE_OPERATIONS:
         raise SourceFetchStopped("GraphQL operation has no reviewed Notte transport")
+
+    # Fail-closed key validation and SDK/client construction happen before a
+    # durable reservation. Once construction succeeds, run/send ambiguity is
+    # tracked separately and is never blindly released or retried.
+    if is_notte:
+        effective.client = _construct_notte_client()
+
     budget = _reserve(operation, list(countries), intermediary="notte" if is_notte else None)
     request = {
         "source_identity": "justwatch",

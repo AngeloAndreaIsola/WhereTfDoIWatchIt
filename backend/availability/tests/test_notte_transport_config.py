@@ -15,7 +15,7 @@ from availability.sources.justwatch_client import (
     JustWatchClient,
     JustWatchTransportError,
 )
-from availability.sources.justwatch_transport import NotteFunctionTransport, _notte_api_key
+from availability.sources.justwatch_transport import NotteFunctionTransport, _notte_api_key, post
 
 
 def _clear_notte_env():
@@ -109,6 +109,17 @@ class NotteTransportConfigTests(SimpleTestCase):
         finally:
             os.unlink(path)
 
+    def test_invalid_utf8_env_fails_closed(self):
+        _clear_notte_env()
+        os.environ["NOTTE_API_KEY"] = "\udcff"
+        with self.assertRaises(SourceFetchStopped) as ctx:
+            _notte_api_key()
+        rendered = "".join(traceback.format_exception(ctx.exception))
+        self.assertIn("UTF-8", str(ctx.exception))
+        self.assertNotIn("\udcff", rendered)
+        self.assertIsNone(ctx.exception.__cause__)
+        self.assertIsNone(ctx.exception.__context__)
+
     def test_invalid_utf8_file_fails_closed(self):
         _clear_notte_env()
         with tempfile.NamedTemporaryFile(delete=False) as fh:
@@ -119,6 +130,8 @@ class NotteTransportConfigTests(SimpleTestCase):
             with self.assertRaises(SourceFetchStopped) as ctx:
                 _notte_api_key()
             self.assertIn("UTF-8", str(ctx.exception))
+            self.assertIsNone(ctx.exception.__cause__)
+            self.assertIsNone(ctx.exception.__context__)
         finally:
             os.unlink(path)
 
@@ -220,6 +233,7 @@ class NotteSensitiveDiagnosticTests(SimpleTestCase):
         rendered = "".join(traceback.format_exception(exc))
         self.assertNotIn(self.secret, rendered)
         self.assertIsNone(exc.__cause__)
+        self.assertIsNone(exc.__context__)
         self.assertTrue(exc.__suppress_context__)
 
     def test_client_construction_failure_does_not_expose_or_chain_provider_secrets(self):
@@ -245,6 +259,123 @@ class NotteSensitiveDiagnosticTests(SimpleTestCase):
                         NotteFunctionTransport()._send(self._request())
         self._assert_secret_free_failure(ctx.exception)
         self.assertNotIn(self.secret, "\n".join(logs.output))
+
+
+class NottePreReservationTests(SimpleTestCase):
+    def _post(self):
+        return post(
+            "https://apis.justwatch.com/graphql",
+            json={
+                "query": SEARCH_TITLES_QUERY,
+                "operationName": "GetSearchTitles",
+                "variables": {"country": "NL"},
+            },
+            operation="search",
+            countries=["NL"],
+            selected_transport="notte",
+        )
+
+    def test_missing_credential_does_not_reserve_attempt(self):
+        env = {"NOTTE_API_KEY": "", "NOTTE_API_KEY_FILE": ""}
+        with mock.patch.dict(os.environ, env):
+            with mock.patch("availability.sources.justwatch_transport._reserve") as reserve:
+                with self.assertRaises(SourceFetchStopped):
+                    self._post()
+        reserve.assert_not_called()
+
+    def test_sdk_construction_failure_does_not_reserve_attempt(self):
+        env = {"NOTTE_API_KEY": "test-key", "NOTTE_API_KEY_FILE": ""}
+        notte_sdk = mock.Mock()
+        notte_sdk.NotteClient.side_effect = RuntimeError("construction failed")
+        with mock.patch.dict(os.environ, env):
+            with mock.patch.dict(sys.modules, {"notte_sdk": notte_sdk}):
+                with mock.patch("availability.sources.justwatch_transport._reserve") as reserve:
+                    with self.assertRaises(SourceFetchStopped):
+                        self._post()
+        reserve.assert_not_called()
+        notte_sdk.NotteClient.assert_called_once()
+
+    def test_provider_run_failure_is_not_released_or_retried(self):
+        client = mock.Mock()
+        run = client.Function.return_value.run
+        run.side_effect = RuntimeError("provider result unknown")
+        with mock.patch(
+            "availability.sources.justwatch_transport._construct_notte_client",
+            return_value=client,
+        ) as construct:
+            with mock.patch(
+                "availability.sources.justwatch_transport._reserve",
+                return_value=mock.Mock(),
+            ) as reserve:
+                with mock.patch(
+                    "availability.sources.justwatch_transport.record_request_budget_response",
+                ) as record_response:
+                    with self.assertRaises(SourceFetchStopped):
+                        self._post()
+        construct.assert_called_once()
+        reserve.assert_called_once()
+        run.assert_called_once()
+        record_response.assert_not_called()
+
+
+class NotteMalformedDiagnosticTests(SimpleTestCase):
+    def test_response_serialization_failure_does_not_retain_secret_bearing_context(self):
+        secret = "synthetic-response-secret"
+        client = mock.Mock()
+        client.Function.return_value.run.return_value.result = {
+            "status": 200,
+            "body": {"nested": {secret}},
+            "headers": {},
+        }
+        request = {
+            "destination": "https://apis.justwatch.com/graphql",
+            "json_payload": {
+                "query": SEARCH_TITLES_QUERY,
+                "operationName": "GetSearchTitles",
+                "variables": {"country": "NL"},
+            },
+            "operation": "search",
+        }
+        with mock.patch(
+            "availability.sources.justwatch_transport._construct_notte_client",
+            return_value=client,
+        ):
+            with self.assertRaises(SourceFetchStopped) as ctx:
+                NotteFunctionTransport()._send(request)
+
+        rendered = "".join(traceback.format_exception(ctx.exception))
+        self.assertNotIn(secret, rendered)
+        self.assertIsNone(ctx.exception.__cause__)
+        self.assertIsNone(ctx.exception.__context__)
+
+    def test_non_integer_status_is_not_echoed(self):
+        secret = "synthetic-status-secret"
+        client = mock.Mock()
+        client.Function.return_value.run.return_value.result = {
+            "status": secret,
+            "body": {},
+            "headers": {},
+        }
+        request = {
+            "destination": "https://apis.justwatch.com/graphql",
+            "json_payload": {
+                "query": SEARCH_TITLES_QUERY,
+                "operationName": "GetSearchTitles",
+                "variables": {"country": "NL"},
+            },
+            "operation": "search",
+        }
+        with mock.patch(
+            "availability.sources.justwatch_transport._construct_notte_client",
+            return_value=client,
+        ):
+            with self.assertRaises(SourceFetchStopped) as ctx:
+                NotteFunctionTransport()._send(request)
+
+        rendered = "".join(traceback.format_exception(ctx.exception))
+        self.assertNotIn(secret, rendered)
+        self.assertIsNone(ctx.exception.__cause__)
+        self.assertIsNone(ctx.exception.__context__)
 
 
 class JustWatchNotteNoRetryTests(SimpleTestCase):

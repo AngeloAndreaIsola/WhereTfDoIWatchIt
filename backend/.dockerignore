@@ -1,5 +1,21 @@
 __pycache__/
 *.py[cod]
+# Credentials, local environment overlays, private keys and certificates
 .env
+.env.*
+!.env.example
+.env.local
+.env.*.local
+.notte
+*.key
+*.pem
+*.p12
+*.pfx
+*.p8
+*.der
+*.crt
+*.cert
+secrets/
+credentials/
 .venv/
 venv/
