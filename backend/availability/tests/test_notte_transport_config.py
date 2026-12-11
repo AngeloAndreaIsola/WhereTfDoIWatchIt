@@ -7,15 +7,23 @@ import traceback
 import unittest
 from unittest import mock
 
+import requests
 from django.test import SimpleTestCase
 
 from availability.sources.base import SourceFetchStopped
 from availability.sources.justwatch_client import (
     SEARCH_TITLES_QUERY,
     JustWatchClient,
+    JustWatchGraphQLError,
+    JustWatchResponseError,
     JustWatchTransportError,
 )
-from availability.sources.justwatch_transport import NotteFunctionTransport, _notte_api_key, post
+from availability.sources.justwatch_transport import (
+    NotteFunctionTransport,
+    TransportResponse,
+    _notte_api_key,
+    post,
+)
 
 
 def _clear_notte_env():
@@ -376,6 +384,113 @@ class NotteMalformedDiagnosticTests(SimpleTestCase):
         self.assertNotIn(secret, rendered)
         self.assertIsNone(ctx.exception.__cause__)
         self.assertIsNone(ctx.exception.__context__)
+
+
+class RenderedDiagnosticScrubbingTests(SimpleTestCase):
+    secret = "synthetic-provider-diagnostic-secret"
+
+    def _assert_safe_rendered_failure(self, exc):
+        rendered = "".join(traceback.format_exception(exc))
+        self.assertNotIn(self.secret, rendered)
+        self.assertNotIn(self.secret, str(exc))
+        self.assertIsNone(exc.__cause__)
+        self.assertIsNone(exc.__context__)
+
+    def test_transport_response_invalid_status_is_not_echoed(self):
+        with self.assertRaises(ValueError) as ctx:
+            TransportResponse(self.secret, body={})
+        self._assert_safe_rendered_failure(ctx.exception)
+
+    def test_transport_response_serialization_failure_clears_context(self):
+        with self.assertRaises(ValueError) as ctx:
+            TransportResponse(200, body={"nested": {self.secret}})
+        self._assert_safe_rendered_failure(ctx.exception)
+
+    def test_transport_response_invalid_utf8_does_not_retain_context(self):
+        with self.assertRaises(ValueError) as ctx:
+            TransportResponse(200, body="\udcff")
+        self._assert_safe_rendered_failure(ctx.exception)
+
+    def test_graphql_error_rendering_is_static_but_raw_evidence_remains_internal(self):
+        errors = [{"message": self.secret, "extensions": {"detail": self.secret}}]
+        with self.assertRaises(JustWatchGraphQLError) as ctx:
+            raise JustWatchGraphQLError(errors)
+        rendered = "".join(traceback.format_exception(ctx.exception))
+        self.assertNotIn(self.secret, rendered)
+        self.assertNotIn(self.secret, str(ctx.exception))
+        self.assertEqual(ctx.exception.errors, errors)
+
+    def test_non_json_response_does_not_render_content_type_or_body(self):
+        response = type(
+            "Response",
+            (),
+            {"headers": {"content-type": self.secret}, "text": self.secret},
+        )()
+        with self.assertRaises(JustWatchResponseError) as ctx:
+            JustWatchClient._parse_envelope(response, "offline")
+        self._assert_safe_rendered_failure(ctx.exception)
+
+    def test_undecodable_json_does_not_render_provider_or_decoder_secrets(self):
+        def bad_json():
+            raise ValueError(self.secret)
+
+        response = type(
+            "Response",
+            (),
+            {"headers": {"content-type": "application/json"}, "json": bad_json},
+        )()
+        with self.assertRaises(JustWatchResponseError) as ctx:
+            JustWatchClient._parse_envelope(response, "offline")
+        self._assert_safe_rendered_failure(ctx.exception)
+
+    def test_http_error_does_not_render_provider_body_or_content_type(self):
+        response = type(
+            "Response",
+            (),
+            {"status_code": 400, "headers": {"content-type": self.secret}, "text": self.secret},
+        )()
+        client = JustWatchClient(http_post=lambda *args, **kwargs: response, retries=1)
+        with mock.patch.dict(os.environ, {"AVAILABILITY_EGRESS": "direct"}):
+            with self.assertRaises(JustWatchTransportError) as ctx:
+                client._execute({"query": "offline"}, "offline")
+        rendered = "".join(traceback.format_exception(ctx.exception))
+        self.assertNotIn(self.secret, rendered)
+        self.assertNotIn(self.secret, str(ctx.exception))
+        self.assertIsNone(ctx.exception.__context__)
+
+    def test_exception_notes_do_not_render_raw_provider_data(self):
+        error = requests.exceptions.ConnectionError(self.secret)
+        error.add_note(self.secret)
+
+        def fail(*args, **kwargs):
+            raise error
+
+        client = JustWatchClient(http_post=fail, retries=1, sleeper=lambda _delay: None)
+        with mock.patch.dict(os.environ, {"AVAILABILITY_EGRESS": "direct"}):
+            with self.assertRaises(JustWatchTransportError) as ctx:
+                client._execute({"query": "offline"}, "offline")
+        rendered = "".join(traceback.format_exception(ctx.exception))
+        self.assertNotIn(self.secret, rendered)
+        self.assertNotIn(self.secret, str(ctx.exception))
+        cause = ctx.exception.__cause__
+        self.assertIs(cause, error)
+        self.assertEqual(getattr(cause, "__notes__", []), [])
+
+    def test_retryable_transport_error_does_not_render_or_chain_raw_provider_data(self):
+        def fail(*args, **kwargs):
+            raise requests.exceptions.ConnectionError(self.secret)
+
+        client = JustWatchClient(http_post=fail, retries=1, sleeper=lambda _delay: None)
+        with mock.patch.dict(os.environ, {"AVAILABILITY_EGRESS": "direct"}):
+            with self.assertRaises(JustWatchTransportError) as ctx:
+                client._execute({"query": "offline"}, "offline")
+        rendered = "".join(traceback.format_exception(ctx.exception))
+        self.assertNotIn(self.secret, rendered)
+        self.assertNotIn(self.secret, str(ctx.exception))
+        cause = ctx.exception.__cause__
+        self.assertIsNone(ctx.exception.__context__)
+        self.assertNotIn(self.secret, "" if cause is None else str(cause))
+        self.assertNotIn(self.secret, "" if cause is None else repr(cause))
 
 
 class JustWatchNotteNoRetryTests(SimpleTestCase):

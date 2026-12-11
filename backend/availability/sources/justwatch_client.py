@@ -389,6 +389,25 @@ query GetTitleOffers(
 # ---------------------------------------------------------------------------
 # Errors
 # ---------------------------------------------------------------------------
+def _scrub_transport_exception(exc):
+    """Retain exception identity for callers while removing provider content."""
+    try:
+        exc.args = ("scrubbed transport failure",)
+    except Exception:  # pragma: no cover - unusual immutable exception implementations
+        return JustWatchTransportError("scrubbed transport failure")
+    exc.__cause__ = None
+    exc.__context__ = None
+    exc.__suppress_context__ = True
+    exc.__traceback__ = None
+    exc.__notes__ = []
+    for attribute in ("request", "response", "url", "reason", "filename", "filename2", "strerror", "errno"):
+        try:
+            setattr(exc, attribute, None)
+        except Exception:  # pragma: no cover - exception-specific read-only attributes
+            pass
+    return exc
+
+
 class JustWatchError(Exception):
     """Base for every failure this client raises."""
 
@@ -402,7 +421,7 @@ class JustWatchGraphQLError(JustWatchError):
 
     def __init__(self, errors: Any):
         self.errors = errors
-        super().__init__(f"JustWatch GraphQL error: {errors}")
+        super().__init__("JustWatch GraphQL error")
 
     @property
     def page_too_large(self) -> bool:
@@ -751,6 +770,16 @@ class JustWatchClient:
         )
 
     # -- transport ---------------------------------------------------------
+    def _attempt_http_post(self, payload):
+        try:
+            return self._http_post(
+                self.url, json=payload, headers=self.headers, timeout=self.timeout
+            ), None, None
+        except RETRYABLE_TRANSPORT_ERRORS as exc:
+            return None, "retryable", exc
+        except requests.RequestException as exc:
+            return None, "permanent", exc
+
     def _execute(self, payload, label):
         """POST *payload* and return the ``data`` payload, retrying transport faults.
 
@@ -768,27 +797,29 @@ class JustWatchClient:
         max_attempts = 1 if configured_transport_name() == "notte" else self.retries
         last_error: Optional[BaseException] = None
         for attempt in range(1, max_attempts + 1):
-            try:
-                response = self._http_post(
-                    self.url, json=payload, headers=self.headers, timeout=self.timeout
-                )
-            except RETRYABLE_TRANSPORT_ERRORS as exc:
+            response, transport_error, transport_exception = self._attempt_http_post(payload)
+            if transport_error == "retryable":
                 # Transient by construction: timeouts and connection failures
                 # (including resets and DNS hiccups) are worth another attempt.
-                last_error = exc
+                last_error = _scrub_transport_exception(transport_exception)
                 logger.warning(
-                    "justwatch_retry label=%s reason=transport attempt=%s/%s error=%s",
-                    label, attempt, max_attempts, exc,
+                    "justwatch_retry label=%s reason=transport attempt=%s/%s",
+                    label, attempt, max_attempts,
                 )
                 if attempt < max_attempts:
                     self._sleep_backoff(attempt)
                 continue
-            except requests.RequestException as exc:
+            if transport_error == "permanent":
                 # Invalid URL/schema and other permanent request problems: the
                 # same call would fail identically, so do not burn the budget.
+                cause = (
+                    _scrub_transport_exception(transport_exception)
+                    if transport_exception is not None
+                    else JustWatchTransportError("scrubbed transport failure")
+                )
                 raise JustWatchTransportError(
-                    f"JustWatch transport failed for {label}: {exc}"
-                ) from exc
+                    f"JustWatch transport failed for {label}"
+                ) from cause
 
             try:
                 status = int(getattr(response, "status_code", 0))
@@ -812,7 +843,7 @@ class JustWatchClient:
                 # 4xx other than 429: the request itself is wrong. Retrying it
                 # reproduces the same answer and only burns the budget.
                 raise JustWatchTransportError(
-                    f"JustWatch HTTP {status} for {label}: {_body_hint(response)}"
+                    f"JustWatch HTTP {status} for {label}"
                 )
 
             return self._parse_envelope(response, label)
@@ -836,18 +867,20 @@ class JustWatchClient:
                            or headers.get("Content-Type", ""))
         if "json" not in content_type.lower():
             raise JustWatchResponseError(
-                f"JustWatch returned non-JSON for {label}: "
-                f"content-type={content_type!r} body={_body_hint(response)}"
+                f"JustWatch returned non-JSON for {label}"
             )
+        decode_failed = False
         try:
             envelope = response.json()
-        except Exception as exc:  # noqa: BLE001 - any decode failure is the same class
+        except Exception:  # noqa: BLE001 - any decode failure is the same class
+            decode_failed = True
+        if decode_failed:
             raise JustWatchResponseError(
-                f"JustWatch returned undecodable JSON for {label}: {exc}"
-            ) from exc
+                f"JustWatch returned undecodable JSON for {label}"
+            ) from None
         if not isinstance(envelope, dict):
             raise JustWatchResponseError(
-                f"JustWatch returned a {type(envelope).__name__} envelope for {label}"
+                f"JustWatch returned a non-object envelope for {label}"
             )
         errors = envelope.get("errors")
         if errors:
@@ -896,11 +929,6 @@ def _object_types(object_types):
         if text and text not in names:
             names.append(text)
     return names or None
-
-
-def _body_hint(response):
-    text = getattr(response, "text", "") or ""
-    return text[:200].replace("\n", " ")
 
 
 def _parse_package(node):
