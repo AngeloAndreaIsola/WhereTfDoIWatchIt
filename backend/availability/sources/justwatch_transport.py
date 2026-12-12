@@ -18,6 +18,7 @@ import stat
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
+from decimal import ROUND_CEILING, Decimal, InvalidOperation
 from datetime import timedelta
 from email.utils import parsedate_to_datetime
 from typing import Any, Dict, Optional
@@ -34,7 +35,8 @@ from availability.services.source_permissions import (
 from .base import SourceFetchStopped, SourceQuotaExceeded
 from .justwatch_client import (
     DETAILS_QUERY, EPISODES_QUERY, POPULAR_TITLES_QUERY, PROVIDERS_QUERY,
-    SEARCH_TITLES_QUERY, SEASONS_QUERY, _scrub_transport_exception, offers_for_countries_query,
+    SEARCH_TITLES_QUERY, SEASONS_QUERY, ScrubbedStopFailure,
+    ScrubbedTransportFailure, _scrub_transport_exception, offers_for_countries_query,
 )
 
 _APPROVED_DOCUMENTS = {
@@ -67,11 +69,19 @@ def capture_transport_attempts():
         _recorded_attempts.reset(token)
 
 
-# B2 policy: a valid provider Retry-After is ALWAYS honored in full and
-# never shortened; an unrepresentable/huge valid delay fails closed to a
-# far-future sentinel (365d) instead of granting eligibility early.
+# B8 policy: three disjoint outcomes. (1) valid-representable delays are
+# parsed exactly (Decimal/int, never lossy float), fractional part rounds
+# UP, and are honored in full. (2) valid-but-unrepresentable delays (valid
+# delay that cannot be stored as a datetime) use the durable denied stop:
+# budget.denied=True stops all future reservations until manual review
+# (check_request_budget:149-150), with no expiry and no timed cooldown.
+# (3) invalid values (malformed/negative/NaN/Inf/empty/garbage/bool) get
+# the 600s safe fallback. Invalid != valid: the fallback never applies
+# to a valid delay. _MAX_RETRY_AFTER_SECONDS is kept only as a legacy
+# constant for import compatibility; it is no longer a policy cap.
 _MAX_RETRY_AFTER_SECONDS = 365 * 86400
 _FALLBACK_SECONDS = 600
+_UNREPRESENTABLE = object()
 
 
 def _coerce_retry_after_seconds(value):
@@ -82,40 +92,54 @@ def _coerce_retry_after_seconds(value):
     if isinstance(value, float):
         if not math.isfinite(value) or value < 0:
             return None
-        return int(value)
+        return int(Decimal(str(value)).to_integral_value(rounding=ROUND_CEILING))
     if isinstance(value, str):
         text = value.strip()
         if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", text):
             return None
         try:
-            parsed = float(text)
-        except (TypeError, ValueError, OverflowError):
+            parsed = Decimal(text)
+        except (InvalidOperation, ValueError):
             return None
-        if not math.isfinite(parsed) or parsed < 0:
+        if parsed < 0 or not parsed.is_finite():
             return None
-        return int(parsed)
+        return int(parsed.to_integral_value(rounding=ROUND_CEILING))
     return None
 
 
-def _retry_until(value, now):
+def _valid_retry_after_seconds(value):
     seconds = _coerce_retry_after_seconds(value)
     if seconds is not None:
-        if seconds > _MAX_RETRY_AFTER_SECONDS:
-            return now + timedelta(seconds=_MAX_RETRY_AFTER_SECONDS)
         try:
-            return now + timedelta(seconds=max(_FALLBACK_SECONDS, seconds))
+            now_probe = timezone.now()
+            now_probe + timedelta(seconds=seconds)
         except (OverflowError, ValueError):
-            return now + timedelta(seconds=_MAX_RETRY_AFTER_SECONDS)
+            return _UNREPRESENTABLE
+        return seconds
     if isinstance(value, str):
         try:
             parsed = parsedate_to_datetime(value)
         except (TypeError, ValueError, OverflowError, IndexError):
-            parsed = None
+            return None
         if parsed is not None and parsed.tzinfo is not None:
-            try:
-                return max(now + timedelta(seconds=_FALLBACK_SECONDS), parsed)
-            except (OverflowError, ValueError, TypeError):
-                return now + timedelta(seconds=_MAX_RETRY_AFTER_SECONDS)
+            return parsed
+    return None
+
+
+def _retry_until(value, now):
+    valid = _valid_retry_after_seconds(value)
+    if valid is _UNREPRESENTABLE:
+        raise OverflowError("valid Retry-After delay is not representable; use durable denied stop")
+    if isinstance(valid, int):
+        try:
+            return now + timedelta(seconds=max(_FALLBACK_SECONDS, valid))
+        except (OverflowError, ValueError):
+            return now + timedelta(seconds=_FALLBACK_SECONDS)
+    if valid is not None:
+        try:
+            return max(now + timedelta(seconds=_FALLBACK_SECONDS), valid)
+        except (OverflowError, ValueError, TypeError):
+            return now + timedelta(seconds=_FALLBACK_SECONDS)
     return now + timedelta(seconds=_FALLBACK_SECONDS)
 
 
@@ -129,6 +153,11 @@ def _retry_after_headers(headers):
         seconds = _coerce_retry_after_seconds(value)
         if seconds is not None:
             return {"Retry-After": str(seconds)}
+        if _valid_retry_after_seconds(value) is _UNREPRESENTABLE and isinstance(value, int):
+            try:
+                return {"Retry-After": str(value)}
+            except Exception:
+                pass
         if isinstance(value, str):
             text = value.strip()
             if text:
@@ -177,7 +206,11 @@ def record_request_budget_response(budget, status, headers, now):
         if isinstance(headers, dict):
             retry_after = next((value for key, value in headers.items()
                                 if isinstance(key, str) and key.lower() == "retry-after"), None)
-        budget.blocked_until = _retry_until(retry_after, now)
+        if _valid_retry_after_seconds(retry_after) is _UNREPRESENTABLE:
+            budget.denied = True
+            budget.blocked_until = None
+        else:
+            budget.blocked_until = _retry_until(retry_after, now)
     budget.save(update_fields=["in_progress", "denied", "blocked_until"])
 
 
@@ -364,17 +397,15 @@ class DirectHTTPTransport(AvailabilityTransport):
                     timeout=request.get("timeout"), allow_redirects=False,
                 )
         except requests.RequestException as exc:
-            # Scrub provider-controlled content; the scrubbed type still
-            # satisfies Stage D requests.RequestException classification.
-            request_exception = exc
-            logger.error("DirectHTTPTransport network failure")
+            # Master behavior: let network failures propagate unchanged so
+            # Stage D classifies RequestException as unconfirmed-but-spent.
+            # The ordinary post() boundary scrubs them instead.
+            raise
         except Exception:
             execution_failed = True
             logger.error("DirectHTTPTransport execution failed")
-        if request_exception is not None:
-            raise _scrub_transport_exception(request_exception) from None
         if execution_failed:
-            raise SourceFetchStopped("Direct HTTP transport execution failed") from None
+            raise SourceFetchStopped("Direct HTTP transport execution failed")
         text = getattr(resp, "text", None)
         if isinstance(text, str):
             return TransportResponse(
@@ -616,21 +647,31 @@ def post(url, *, json, headers=None, timeout=None, operation=None, countries=Non
     attempt = {"request": request, "route": "notte" if is_notte else "direct"}
     if recorded is not None:
         recorded.append(attempt)
+    _malformed = None
+    _send_exc = None
     try:
         response = effective._send(request)
     except _MalformedNotteResponse as exc:
-        attempt["status"] = exc.status
-        # A known stop is binding even if the body could not be recovered.
-        if exc.status in (401, 403, 429) or 300 <= exc.status < 400:
-            record_request_budget_response(budget, exc.status, exc.sanitized_headers if hasattr(exc, "sanitized_headers") else exc.headers, timezone.now())
-            if exc.status == 429:
-                raise SourceQuotaExceeded("JustWatch returned HTTP 429", kind="rate_limit", status_code=429) from None
-        err = SourceFetchStopped("Notte transport response body is missing or malformed")
-        raise err from None
-    except (SourceFetchStopped, SourceQuotaExceeded, ValueError):
-        raise
+        _malformed = exc
+    except (SourceFetchStopped, SourceQuotaExceeded, ValueError) as exc:
+        _send_exc = exc
     except Exception as exc:
-        raise _scrub_transport_exception(exc) from None
+        _send_exc = _scrub_transport_exception(exc)
+        if type(_send_exc) is ScrubbedTransportFailure:
+            _send_exc = ScrubbedStopFailure()
+    if _malformed is not None:
+        attempt["status"] = _malformed.status
+        if _malformed.status in (401, 403, 429) or 300 <= _malformed.status < 400:
+            record_request_budget_response(budget, _malformed.status,
+                _malformed.sanitized_headers if hasattr(_malformed, "sanitized_headers") else _malformed.headers,
+                timezone.now())
+            if _malformed.status == 429:
+                raise SourceQuotaExceeded("JustWatch returned HTTP 429", kind="rate_limit", status_code=429)
+        err = SourceFetchStopped("Notte transport response body is missing or malformed")
+        err.__suppress_context__ = True
+        raise err
+    if _send_exc is not None:
+        raise _send_exc
 
     attempt["response"] = response
     status = response.status_code

@@ -14,21 +14,30 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
 import requests
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase
 
+from availability.models import JustWatchRequestBudget
 from availability.sources.base import SourceFetchStopped, SourceQuotaExceeded
 from availability.sources.justwatch_client import (
+    JustWatchClient,
+    JustWatchError,
     JustWatchGraphQLError,
     JustWatchTransportError,
+    ScrubbedQuotaFailure,
+    ScrubbedStopFailure,
     ScrubbedTransportFailure,
     _scrub_transport_exception,
 )
 from availability.sources.justwatch_transport import (
+    _FALLBACK_SECONDS,
     _MAX_RETRY_AFTER_SECONDS,
+    _UNREPRESENTABLE,
     _coerce_retry_after_seconds,
     _notte_api_key,
     _retry_after_headers,
     _retry_until,
+    _valid_retry_after_seconds,
+    record_request_budget_response,
 )
 
 
@@ -69,10 +78,12 @@ class RetryAfterTests(SimpleTestCase):
         until = _retry_until("7200", self.now)
         self.assertGreaterEqual(until - self.now, timedelta(seconds=7200))
 
-    def test_fractional_truncated_not_shortened_below(self):
-        # 3600.9 truncates to 3600 (whole-second parse); still >= fallback.
-        self.assertEqual(_coerce_retry_after_seconds("3600.9"), 3600)
-        self.assertEqual(_coerce_retry_after_seconds(3600.9), 3600)
+    def test_fractional_ceil_not_truncated_down(self):
+        # B8: fractional delays round UP (ceil), never down.
+        self.assertEqual(_coerce_retry_after_seconds("3600.9"), 3601)
+        self.assertEqual(_coerce_retry_after_seconds(3600.9), 3601)
+        self.assertEqual(_coerce_retry_after_seconds("3600.1"), 3601)
+        self.assertEqual(_coerce_retry_after_seconds("3600.0"), 3600)
 
     def test_http_date_equivalent_honored(self):
         future = self.now + timedelta(seconds=9000)
@@ -94,11 +105,28 @@ class RetryAfterTests(SimpleTestCase):
             self.assertIsNone(_coerce_retry_after_seconds(bad))
             self.assertEqual(_retry_until(bad, self.now) - self.now, timedelta(seconds=600))
 
-    def test_huge_int_fail_closed_not_shortened(self):
+    def test_huge_valid_unrepresentable_is_durable_stop_not_600(self):
+        # B8: valid-but-unrepresentable -> durable denied stop, never 600,
+        # never a far-future sentinel. Pure parse/cooldown probe here; the
+        # row-level denied outcome is in RetryAfterDurableStopTests (DB).
         huge = 10 ** 30
-        until = _retry_until(huge, self.now)
-        self.assertEqual(until - self.now, timedelta(seconds=_MAX_RETRY_AFTER_SECONDS))
-        self.assertGreaterEqual(until - self.now, timedelta(seconds=600))
+        self.assertIs(_valid_retry_after_seconds(huge), _UNREPRESENTABLE)
+        with self.assertRaises(OverflowError):
+            _retry_until(huge, self.now)
+
+    def test_730_days_valid_representable_honored_in_full(self):
+        # B8: 730d is representable -> honored in full (not 365d sentinel).
+        seconds = 730 * 86400
+        self.assertEqual(_retry_until(seconds, self.now) - self.now,
+                         timedelta(seconds=max(_FALLBACK_SECONDS, seconds)))
+        self.assertEqual(_retry_until(str(seconds), self.now) - self.now,
+                         timedelta(seconds=seconds))
+
+    def test_huge_digit_string_never_600(self):
+        huge = "1" + "0" * 400
+        self.assertIs(_valid_retry_after_seconds(huge), _UNREPRESENTABLE)
+        with self.assertRaises(OverflowError):
+            _retry_until(huge, self.now)
 
     def test_negative_rejected(self):
         self.assertIsNone(_coerce_retry_after_seconds(-1))
@@ -197,9 +225,9 @@ class ScrubberTests(SimpleTestCase):
     def test_exact_appowned_types_preserved_fresh(self):
         secret = _rand()
         for orig, expected in (
-            (SourceFetchStopped(secret), SourceFetchStopped),
+            (SourceFetchStopped(secret), ScrubbedStopFailure),
             (JustWatchTransportError(secret), JustWatchTransportError),
-            (SourceQuotaExceeded(secret, kind="rate_limit"), SourceQuotaExceeded),
+            (SourceQuotaExceeded(secret, kind="rate_limit"), ScrubbedQuotaFailure),
         ):
             safe = _scrub_transport_exception(orig)
             self.assertIs(type(safe), expected)
@@ -209,12 +237,27 @@ class ScrubberTests(SimpleTestCase):
         q = _scrub_transport_exception(SourceQuotaExceeded(secret, kind="rate_limit"))
         self.assertEqual(q.kind, "rate_limit")
 
-    def test_scrubbed_is_stage_d_classifiable(self):
-        safe = _scrub_transport_exception(requests.ConnectionError(_rand()))
-        self.assertIsInstance(safe, requests.exceptions.RequestException)
-        self.assertIsInstance(safe, SourceFetchStopped)
-        self.assertIsInstance(safe, JustWatchTransportError)
-        self.assertEqual(str(safe), "scrubbed transport failure")
+    def test_scrubbed_categories_are_disjoint(self):
+        # B9: connection/timeout -> transport only; never quota/stop.
+        for orig in (requests.Timeout(_rand()), requests.ConnectionError(_rand()),
+                     requests.RequestException(_rand())):
+            safe = _scrub_transport_exception(orig)
+            self.assertIsInstance(safe, ScrubbedTransportFailure)
+            self.assertIsInstance(safe, JustWatchTransportError)
+            self.assertNotIsInstance(safe, SourceFetchStopped)
+            self.assertNotIsInstance(safe, SourceQuotaExceeded)
+            self.assertNotIsInstance(safe, requests.exceptions.RequestException)
+            self.assertEqual(str(safe), "scrubbed transport failure")
+        stopped = _scrub_transport_exception(SourceFetchStopped(_rand()))
+        self.assertIsInstance(stopped, ScrubbedStopFailure)
+        self.assertIsInstance(stopped, SourceFetchStopped)
+        self.assertNotIsInstance(stopped, SourceQuotaExceeded)
+        self.assertNotIsInstance(stopped, JustWatchError)
+        quota = _scrub_transport_exception(SourceQuotaExceeded(_rand(), kind="rate_limit"))
+        self.assertIsInstance(quota, ScrubbedQuotaFailure)
+        self.assertIsInstance(quota, SourceQuotaExceeded)
+        self.assertNotIsInstance(quota, SourceFetchStopped)
+        self.assertNotIsInstance(quota, JustWatchError)
 
 
 class GraphQLGuardTests(SimpleTestCase):
@@ -290,3 +333,110 @@ class NotteApiKeyTests(SimpleTestCase):
         from availability.sources import notte_cohort_sdk
 
         self.assertFalse(hasattr(notte_cohort_sdk, "_notte_api_key"))
+
+
+class RetryAfterDurableStopTests(TestCase):
+    now = datetime(2026, 12, 12, 12, 0, tzinfo=timezone.utc)
+
+    def test_unrepresentable_sets_denied_no_expiry(self):
+        budget = JustWatchRequestBudget.objects.create(evidence_reference="test-b8-denied")
+        record_request_budget_response(budget, 429, {"Retry-After": str(10 ** 30)}, self.now)
+        budget.refresh_from_db()
+        self.assertTrue(budget.denied)
+        self.assertIsNone(budget.blocked_until)
+
+    def test_invalid_only_uses_600_fallback(self):
+        budget = JustWatchRequestBudget.objects.create(evidence_reference="test-b8-invalid")
+        record_request_budget_response(budget, 429, {"Retry-After": "garbage"}, self.now)
+        budget.refresh_from_db()
+        self.assertFalse(budget.denied)
+        self.assertEqual(budget.blocked_until - self.now, timedelta(seconds=600))
+
+
+class BoundarySafetyTests(SimpleTestCase):
+    def _assert_clean_boundary(self, exc, secret):
+        self.assertIsNone(exc.__cause__)
+        self.assertIsNone(exc.__context__)
+        self.assertTrue(exc.__suppress_context__)
+        self.assertEqual(getattr(exc, "__notes__", []), [])
+        _assert_secret_absent(self, exc, secret)
+        rendered = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+        self.assertNotIn(secret, rendered)
+
+    def test_execute_boundary_clean_for_transport_failure(self):
+        secret = _rand()
+        calls = {"n": 0}
+
+        def boom(url, json=None, headers=None, timeout=None):
+            calls["n"] += 1
+            raise requests.ConnectionError(secret)
+
+        client = JustWatchClient(http_post=boom, retries=1, sleeper=lambda _: None)
+        with self.assertRaises(ScrubbedTransportFailure) as ctx:
+            client._execute({"query": "x"}, "test")
+        self._assert_clean_boundary(ctx.exception, secret)
+        self.assertEqual(calls["n"], 1)
+
+    def test_execute_nonretryable_request_error_clean_no_retry(self):
+        secret = _rand()
+        calls = {"n": 0}
+
+        def boom(url, json=None, headers=None, timeout=None):
+            calls["n"] += 1
+            raise requests.exceptions.InvalidURL(secret)
+
+        client = JustWatchClient(http_post=boom, retries=3, sleeper=lambda _: None)
+        with self.assertRaises(ScrubbedTransportFailure) as ctx:
+            client._execute({"query": "x"}, "test")
+        self._assert_clean_boundary(ctx.exception, secret)
+        self.assertEqual(calls["n"], 1)
+
+    def test_graphql_boundary_never_retains_message(self):
+        secret = _rand()
+        resp = Mock()
+        resp.headers = {"content-type": "application/json"}
+        resp.status_code = 200
+        resp.json = lambda: {"errors": [{"message": secret}]}
+        with self.assertRaises(JustWatchGraphQLError) as ctx:
+            JustWatchClient._parse_envelope(resp, "test")
+        self._assert_clean_boundary(ctx.exception, secret)
+        self.assertEqual(ctx.exception.errors, [])
+        self.assertFalse(ctx.exception.page_too_large)
+
+    def test_graphql_page_too_large_marker_classifies_without_retention(self):
+        resp = Mock()
+        resp.headers = {"content-type": "application/json"}
+        resp.status_code = 200
+        resp.json = lambda: {"errors": [{"message": "Page too large: " + _rand()}]}
+        with self.assertRaises(JustWatchGraphQLError) as ctx:
+            JustWatchClient._parse_envelope(resp, "test")
+        self.assertTrue(ctx.exception.page_too_large)
+
+    def test_retry_audit_ordinary_path_bounded(self):
+        # B11 audit: _execute retries ordinary transport faults up to
+        # self.retries (default 3, master behavior). One logical call =
+        # at most `retries` invocations; zero SDK-level retries separately.
+        # Cohort path is untouched (not via _execute).
+        calls = {"n": 0}
+
+        def boom(url, json=None, headers=None, timeout=None):
+            calls["n"] += 1
+            raise requests.ConnectionError(_rand())
+
+        client = JustWatchClient(http_post=boom, retries=3, sleeper=lambda _: None)
+        with self.assertRaises(ScrubbedTransportFailure):
+            client._execute({"query": "x"}, "test")
+        self.assertEqual(calls["n"], 3)
+
+    def test_collector_consumes_transport_as_fetch_error(self):
+        # E2E-ish: collector except JustWatchError -> SourceFetchError.
+        from availability.sources.base import SourceFetchError
+        from availability.sources.justwatch import JustWatchSource
+
+        def boom(url, json=None, headers=None, timeout=None):
+            raise requests.ConnectionError(_rand())
+
+        client = JustWatchClient(http_post=boom, retries=1, sleeper=lambda _: None)
+        source = JustWatchSource(client=client)
+        with self.assertRaises(SourceFetchError):
+            source.offers_for_countries("node-1", ["NL"])

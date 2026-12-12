@@ -400,11 +400,36 @@ class JustWatchTransportError(JustWatchError):
 
 
 class JustWatchGraphQLError(JustWatchError):
-    """The API answered 2xx with a populated ``errors`` array."""
+    """The API answered 2xx with a populated ``errors`` array.
+
+    B11: provider-controlled message strings are never retained. Only
+    validated static metadata survives: ``_page_too_large`` (bool) computed
+    from markers at construction, and ``errors=[]`` for backward reads.
+    """
 
     def __init__(self, errors: Any):
-        self.errors = errors
+        computed = False
+        if errors == "page_too_large" or errors == "PAGE_TOO_LARGE":
+            computed = True
+        elif isinstance(errors, list):
+            for error in errors:
+                if isinstance(error, dict):
+                    raw = error.get("message", "")
+                    text = raw if isinstance(raw, str) else ""
+                else:
+                    text = str(error) if isinstance(error, str) else ""
+                if any(marker in text.lower() for marker in PAGE_TOO_LARGE_MARKERS):
+                    computed = True
+                    break
+        elif isinstance(errors, str):
+            computed = any(marker in errors.lower() for marker in PAGE_TOO_LARGE_MARKERS)
+        self._page_too_large = bool(computed)
+        self.errors = []
         super().__init__("JustWatch GraphQL error")
+        self.__suppress_context__ = True
+        self.__cause__ = None
+        self.__context__ = None
+        self.__notes__ = []
 
     @property
     def page_too_large(self) -> bool:
@@ -416,15 +441,11 @@ class JustWatchGraphQLError(JustWatchError):
         partition has no titles" would silently truncate a catalogue, so the
         condition is surfaced explicitly and handled by clamping the page.
         """
-        messages = self.errors if isinstance(self.errors, list) else [self.errors]
-        for error in messages:
-            if isinstance(error, dict):
-                raw = error.get("message", "")
-                text = raw if isinstance(raw, str) else ""
-            else:
-                text = str(error) if isinstance(error, str) else ""
-            if any(marker in text.lower() for marker in PAGE_TOO_LARGE_MARKERS):
-                return True
+        stored = getattr(self, "_page_too_large", None)
+        if stored is not None:
+            return bool(stored)
+        if getattr(self, "errors", None) == "page_too_large":
+            return True
         return False
 
 
@@ -432,34 +453,54 @@ class JustWatchResponseError(JustWatchError):
     """A 2xx response whose body is not the JSON envelope we require."""
 
 
-# B3: app-owned scrubber. Only exact app-owned types we fully control keep
-# identity (rebuilt fresh with a static message); everything else becomes
-# ScrubbedTransportFailure. Never reconstruct arbitrary subclasses.
+# B9: app-owned scrubber with disjoint single-lineage categories. Consumer
+# map (pre-scrub semantics): justwatch.py collector catches only
+# JustWatchError -> fetch error; refresh_requests.py:1179 quota path and
+# bulk_refresh.py:673 catch SourceQuotaExceeded; refresh_requests.py:1258
+# checks SourceFetchStopped (+RequestException for manual); Stage D runner
+# (issue97_stage_d_runner.py:461) catches (RequestException, SourceFetchStopped)
+# as unconfirmed-send; cohort runners catch SourceFetchStopped/JustWatchError.
+# A connection fault is therefore ONLY a transport failure, never quota/stop.
+# Scrubber: 3 classes (~35 lines). No catch-all multi-inheritance.
 _SCRUBBED_MSG = "scrubbed transport failure"
 _CATEGORIES = frozenset({"timeout", "connection_error", "requests_error", "os_error", "unknown"})
 
 
-class ScrubbedTransportFailure(JustWatchTransportError, SourceFetchStopped,
-                               SourceQuotaExceeded, requests.exceptions.RequestException):
-    """Static-message replacement for a scrubbed transport failure.
+def _init_clean(exc, msg):
+    Exception.__init__(exc, msg)
+    exc.__suppress_context__ = True
+    exc.__cause__ = None
+    exc.__context__ = None
+    exc.__notes__ = []
 
-    Multiple-inherits the app-owned transport/stopped/quota bases plus
-    ``requests.RequestException`` so existing ``isinstance`` classification in
-    Stage D / experiment / recovery / cohort callers keeps working without
-    ever exposing provider-controlled text, notes, cause, or attributes.
-    """
+
+class ScrubbedTransportFailure(JustWatchTransportError):
+    """Scrubbed ordinary transport failure (retryable lineage only)."""
 
     def __init__(self, *, category: str = "unknown"):
         self.category = category if category in _CATEGORIES else "unknown"
-        self.kind = "rate_limit" if category == "timeout" else "unknown"
-        self.status_code = None
-        self.retry_after = None
-        self.quota = {}
-        self.detail = _SCRUBBED_MSG
-        Exception.__init__(self, _SCRUBBED_MSG)
+        _init_clean(self, _SCRUBBED_MSG)
+
+
+class ScrubbedStopFailure(SourceFetchStopped):
+    """Scrubbed explicit-stop/denied/ambiguous attempt (stop lineage only)."""
+
+    def __init__(self, *, category: str = "unknown"):
+        self.category = category if category in _CATEGORIES else "unknown"
+        _init_clean(self, _SCRUBBED_MSG)
+
+
+class ScrubbedQuotaFailure(SourceQuotaExceeded):
+    """Scrubbed quota refusal (quota lineage only, validated kind)."""
+
+    def __init__(self, *, category: str = "unknown", kind: str = "unknown"):
+        self.category = category if category in _CATEGORIES else "unknown"
+        safe_kind = kind if kind in ("plan_quota", "local_budget", "rate_limit", "unknown") else "unknown"
+        SourceQuotaExceeded.__init__(self, _SCRUBBED_MSG, kind=safe_kind)
         self.__suppress_context__ = True
         self.__cause__ = None
         self.__context__ = None
+        self.__notes__ = []
 
 
 def _scrub_transport_exception(exc: BaseException) -> Exception:
@@ -467,13 +508,20 @@ def _scrub_transport_exception(exc: BaseException) -> Exception:
     if t is SourceQuotaExceeded:
         kind = getattr(exc, "kind", "unknown")
         kind = kind if kind in ("plan_quota", "local_budget", "rate_limit", "unknown") else "unknown"
-        return SourceQuotaExceeded(_SCRUBBED_MSG, kind=kind)
+        return ScrubbedQuotaFailure(kind=kind)
     if t is SourceFetchStopped:
-        return SourceFetchStopped(_SCRUBBED_MSG)
+        return ScrubbedStopFailure()
     if t is JustWatchTransportError:
-        return JustWatchTransportError(_SCRUBBED_MSG)
+        failed = JustWatchTransportError(_SCRUBBED_MSG)
+        _init_clean(failed, _SCRUBBED_MSG)
+        return failed
     if t is ScrubbedTransportFailure:
         return ScrubbedTransportFailure(category=getattr(exc, "category", "unknown"))
+    if t is ScrubbedStopFailure:
+        return ScrubbedStopFailure(category=getattr(exc, "category", "unknown"))
+    if t is ScrubbedQuotaFailure:
+        return ScrubbedQuotaFailure(category=getattr(exc, "category", "unknown"),
+                                     kind=getattr(exc, "kind", "unknown"))
     if isinstance(exc, requests.exceptions.Timeout):
         return ScrubbedTransportFailure(category="timeout")
     if isinstance(exc, requests.exceptions.ConnectionError):
@@ -820,15 +868,23 @@ class JustWatchClient:
         distinguishable from an empty one).
         """
         last_error: Optional[BaseException] = None
+        _pending_raises = {}
         for attempt in range(1, self.retries + 1):
+            response = None
+            request_exc = None
             try:
                 response = self._http_post(
                     self.url, json=payload, headers=self.headers, timeout=self.timeout
                 )
             except RETRYABLE_TRANSPORT_ERRORS as exc:
-                # Transient by construction: timeouts and connection failures
-                # (including resets and DNS hiccups) are worth another attempt.
-                last_error = _scrub_transport_exception(exc)
+                request_exc = exc
+            except (SourceFetchStopped, SourceQuotaExceeded) as exc:
+                _pending_raises[attempt] = _scrub_transport_exception(exc)
+            except requests.RequestException as exc:
+                request_exc = exc
+                _pending_raises[attempt] = _scrub_transport_exception(exc)
+            if request_exc is not None and attempt not in _pending_raises:
+                last_error = _scrub_transport_exception(request_exc)
                 logger.warning(
                     "justwatch_retry label=%s reason=transport attempt=%s/%s",
                     label, attempt, self.retries,
@@ -836,10 +892,9 @@ class JustWatchClient:
                 if attempt < self.retries:
                     self._sleep_backoff(attempt)
                 continue
-            except requests.RequestException as exc:
-                # Invalid URL/schema and other permanent request problems: the
-                # same call would fail identically, so do not burn the budget.
-                raise _scrub_transport_exception(exc) from None
+            if attempt in _pending_raises:
+                pending = _pending_raises.pop(attempt)
+                raise pending
 
             try:
                 status = int(getattr(response, "status_code", 0))
@@ -860,13 +915,14 @@ class JustWatchClient:
                 continue
 
             if status >= 400:
-                # 4xx other than 429: the request itself is wrong. Retrying it
-                # reproduces the same answer and only burns the budget.
-                raise JustWatchTransportError(_SCRUBBED_MSG) from None
+                http_fail = JustWatchTransportError(_SCRUBBED_MSG)
+                _init_clean(http_fail, _SCRUBBED_MSG)
+                raise http_fail
 
             return self._parse_envelope(response, label)
 
-        raise _scrub_transport_exception(last_error) from None
+        final = _scrub_transport_exception(last_error) if last_error is not None else ScrubbedTransportFailure()
+        raise final
 
     def _sleep_backoff(self, attempt):
         # Exponential with jitter: bounded, and not synchronised across
@@ -896,13 +952,15 @@ class JustWatchClient:
             ) from None
         errors = envelope.get("errors")
         if errors:
-            # Keep structure for page_too_large classification, but never
-            # render provider text into the exception message.
-            safe_errors = [
-                {"message": e.get("message") if isinstance(e, dict) and isinstance(e.get("message"), str) else ""}
-                for e in (errors if isinstance(errors, list) else [errors])
-            ] if isinstance(errors, (list, dict)) or errors is not None else errors
-            raise JustWatchGraphQLError(safe_errors or "")
+            is_large = False
+            for _e in (errors if isinstance(errors, list) else [errors]):
+                _raw = _e.get("message", "") if isinstance(_e, dict) else _e
+                _text = _raw if isinstance(_raw, str) else ""
+                if any(_m in _text.lower() for _m in PAGE_TOO_LARGE_MARKERS):
+                    is_large = True
+                    break
+            graphql_err = JustWatchGraphQLError("page_too_large" if is_large else "")
+            raise graphql_err
         if "data" not in envelope:
             raise JustWatchResponseError(
                 "JustWatch response has neither data nor errors"
