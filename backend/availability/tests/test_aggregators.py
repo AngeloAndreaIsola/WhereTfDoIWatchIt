@@ -232,7 +232,9 @@ class JustWatchTransportTests(SimpleTestCase):
             client.catalogue_titles(country="NL", count=10)
         self.assertEqual(len(seen), 3, "the retry budget is bounded at 3")
         self.assertEqual(len(sleeps), 2, "no sleep after the final attempt")
-        self.assertIs(ctx.exception.__cause__, error)
+        self.assertIsInstance(ctx.exception.__cause__, type(error))
+        self.assertIsNot(ctx.exception.__cause__, error)
+        self.assertIn("scrubbed transport failure", str(ctx.exception.__cause__))
 
     def test_retryable_status_exhaustion_keeps_a_cause(self):
         client, seen, _ = self.build_with_sleeps(
@@ -252,7 +254,9 @@ class JustWatchTransportTests(SimpleTestCase):
             client.catalogue_titles(country="NL", count=10)
         self.assertEqual(len(seen), 1, "a permanent request error must not retry")
         self.assertEqual(sleeps, [])
-        self.assertIs(ctx.exception.__cause__, error)
+        self.assertIsInstance(ctx.exception.__cause__, type(error))
+        self.assertIsNot(ctx.exception.__cause__, error)
+        self.assertIn("scrubbed transport failure", str(ctx.exception.__cause__))
 
     def test_connection_error_does_not_become_an_empty_catalogue(self):
         error = requests.exceptions.ConnectionError("down")

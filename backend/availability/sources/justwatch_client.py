@@ -418,19 +418,16 @@ def _safe_replacement_exception(exc):
             replacement = JustWatchTransportError("scrubbed transport failure")
         elif isinstance(exc, json.JSONDecodeError):
             replacement = json.JSONDecodeError("scrubbed transport failure", "", 0)
+        elif _is_standard_render(exc):
+            try:
+                replacement = type(exc)("scrubbed transport failure")
+            except Exception:
+                replacement = Exception("scrubbed transport failure")
         elif isinstance(exc, ValueError):
             replacement = ValueError("scrubbed transport failure")
         else:
             cls = exc.__class__
-            custom_render = False
-            try:
-                custom_render = (
-                    cls.__str__ is not BaseException.__str__
-                    or cls.__repr__ is not BaseException.__repr__
-                )
-            except Exception:
-                custom_render = True
-            if custom_render:
+            if not _is_standard_render(exc):
                 replacement = Exception("scrubbed transport failure")
             else:
                 try:
@@ -610,6 +607,26 @@ _KNOWN_SENSITIVE_ATTRS = (
 )
 
 
+def _is_standard_render(exc) -> bool:
+    """True when rendering is stdlib-standard (BaseException or OSError).
+
+    ``requests`` exceptions inherit ``OSError.__str__``; their rendering is
+    a pure function of ``args``/``errno``/``strerror``/``filename``, all of
+    which the scrubber neutralizes. Custom ``__str__``/``__repr__`` defined
+    on the class itself is never standard.
+    """
+    try:
+        str_fn = type(exc).__str__
+        repr_fn = type(exc).__repr__
+    except Exception:
+        return False
+    if str_fn is BaseException.__str__:
+        return repr_fn is BaseException.__repr__
+    if str_fn is OSError.__str__:
+        return repr_fn is BaseException.__repr__ or repr_fn is OSError.__repr__
+    return False
+
+
 def _exception_safe_to_preserve(exc, *, scrub_args):
     """True only when *exc* can be scrubbed in place with a guarantee.
 
@@ -622,9 +639,7 @@ def _exception_safe_to_preserve(exc, *, scrub_args):
     can never prove it safe.
     """
     try:
-        if type(exc).__str__ is not BaseException.__str__:
-            return False
-        if type(exc).__repr__ is not BaseException.__repr__:
+        if not _is_standard_render(exc):
             return False
         original_args = getattr(exc, "args", ())
         if not isinstance(original_args, tuple):

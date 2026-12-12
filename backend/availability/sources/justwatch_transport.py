@@ -689,6 +689,13 @@ def post(url, *, json, headers=None, timeout=None, operation=None, countries=Non
         scrubbed_exc.__suppress_context__ = True
         scrubbed_exc.__cause__ = None
         scrubbed_exc.__context__ = None
+        if isinstance(scrubbed_exc, SourceFetchStopped) and scrubbed_exc.args == ("scrubbed transport failure",):
+            # Malformed Notte responses keep their static, credential-free message.
+            err = SourceFetchStopped("Notte transport response body is missing or malformed")
+            err.__suppress_context__ = True
+            err.__cause__ = None
+            err.__context__ = None
+            raise err from None
         raise scrubbed_exc from None
 
     if unexpected_failed:
