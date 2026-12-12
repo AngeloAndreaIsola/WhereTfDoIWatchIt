@@ -878,11 +878,21 @@ class JustWatchClient:
                 )
             except RETRYABLE_TRANSPORT_ERRORS as exc:
                 request_exc = exc
-            except (SourceFetchStopped, SourceQuotaExceeded) as exc:
+            except (SourceFetchStopped, SourceQuotaExceeded,
+                    ScrubbedTransportFailure, ScrubbedStopFailure,
+                    ScrubbedQuotaFailure) as exc:
                 _pending_raises[attempt] = _scrub_transport_exception(exc)
             except requests.RequestException as exc:
                 request_exc = exc
                 _pending_raises[attempt] = _scrub_transport_exception(exc)
+            except JustWatchError as exc:
+                _pending_raises[attempt] = _scrub_transport_exception(exc)
+            except Exception as exc:
+                from availability.services.experiment_runner import ExperimentBlocked
+                if isinstance(exc, ExperimentBlocked):
+                    _pending_raises[attempt] = exc
+                else:
+                    _pending_raises[attempt] = _scrub_transport_exception(exc)
             if request_exc is not None and attempt not in _pending_raises:
                 last_error = _scrub_transport_exception(request_exc)
                 logger.warning(

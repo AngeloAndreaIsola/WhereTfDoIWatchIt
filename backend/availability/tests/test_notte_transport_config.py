@@ -440,3 +440,77 @@ class BoundarySafetyTests(SimpleTestCase):
         source = JustWatchSource(client=client)
         with self.assertRaises(SourceFetchError):
             source.offers_for_countries("node-1", ["NL"])
+
+    def test_b11b_plain_valueerror_scrubbed_at_execute_boundary(self):
+        secret = _rand()
+        calls = {"n": 0}
+
+        def boom(url, json=None, headers=None, timeout=None):
+            calls["n"] += 1
+            raise ValueError(secret)
+
+        client = JustWatchClient(http_post=boom, retries=3, sleeper=lambda _: None)
+        with self.assertRaises(ScrubbedTransportFailure) as ctx:
+            client._execute({"query": "x"}, "test")
+        self._assert_clean_boundary(ctx.exception, secret)
+        self.assertEqual(calls["n"], 1)
+
+    def test_b11b_valueerror_subclass_scrubbed_at_execute_boundary(self):
+        secret = _rand()
+
+        class HostileValueError(ValueError):
+            pass
+
+        def boom(url, json=None, headers=None, timeout=None):
+            err = HostileValueError(secret)
+            err.api_key = secret
+            raise err
+
+        client = JustWatchClient(http_post=boom, retries=2, sleeper=lambda _: None)
+        with self.assertRaises(ScrubbedTransportFailure) as ctx:
+            client._execute({"query": "x"}, "test")
+        self._assert_clean_boundary(ctx.exception, secret)
+        self.assertFalse(hasattr(ctx.exception, "api_key"))
+
+    def test_b11b_valueerror_caught_by_collector_boundary(self):
+        secret = _rand()
+        from availability.sources.base import SourceFetchError
+        from availability.sources.justwatch import JustWatchSource
+
+        def boom(url, json=None, headers=None, timeout=None):
+            raise ValueError(secret)
+
+        client = JustWatchClient(http_post=boom, retries=1, sleeper=lambda _: None)
+        source = JustWatchSource(client=client)
+        with self.assertRaises(SourceFetchError) as ctx:
+            source.offers_for_countries("node-1", ["NL"])
+        _assert_secret_absent(self, ctx.exception, secret)
+
+    def test_b11b_valueerror_scrubbed_at_post_boundary(self):
+        secret = _rand()
+        from availability.sources.justwatch_client import SEARCH_TITLES_QUERY
+        from availability.sources.justwatch_transport import DirectHTTPTransport
+
+        def boom(*args, **kwargs):
+            raise ValueError(secret)
+
+        transport = DirectHTTPTransport()
+        request = {
+            "source_identity": "justwatch",
+            "destination": "https://apis.justwatch.com/graphql",
+            "json_payload": {
+                "query": SEARCH_TITLES_QUERY,
+                "operationName": "GetSearchTitles",
+                "variables": {"country": "NL"},
+            },
+            "operation": "search",
+            "countries": ["NL"],
+        }
+        with patch("requests.Session.post", side_effect=boom):
+            try:
+                transport._send(request)
+            except Exception as exc:
+                self.assertNotIsInstance(exc, ValueError)
+                self._assert_clean_boundary(exc, secret)
+            else:
+                self.fail("expected scrubbed failure")

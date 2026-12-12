@@ -405,7 +405,8 @@ class DirectHTTPTransport(AvailabilityTransport):
             execution_failed = True
             logger.error("DirectHTTPTransport execution failed")
         if execution_failed:
-            raise SourceFetchStopped("Direct HTTP transport execution failed")
+            stopped = ScrubbedStopFailure()
+            raise stopped
         text = getattr(resp, "text", None)
         if isinstance(text, str):
             return TransportResponse(
