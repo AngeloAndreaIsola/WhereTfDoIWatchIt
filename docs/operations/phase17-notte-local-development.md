@@ -4,6 +4,21 @@ This mode is for **local development diagnostics only**. It is not a JustWatch
 permission receipt, Stage D execution grant, production deployment approval,
 or proof of real-world availability accuracy.
 
+## Credentials (B5)
+
+- **Ordinary Notte transport** (`NotteFunctionTransport`, non-cohort):
+  `NOTTE_API_KEY` env var takes precedence; if empty/unset,
+  `NOTTE_API_KEY_FILE` (owner-only `0600` on POSIX) is read. Missing,
+  unreadable, empty, non-UTF-8, or over-permissive files fail closed with a
+  static diagnostic (no secret values logged). No automatic retries
+  (`max_retries=0`); the file helper never bypasses pinned function
+  identity/version or reviewed scope.
+- **Cohort SDK path** (`notte_cohort_sdk.check_runtime` /
+  `reviewed_sdk_client`, migrations 0022): **env-only** — `NOTTE_API_KEY`
+  must be injected in the process environment. `NOTTE_API_KEY_FILE` is
+  deliberately not honored there, so pinned SDK/origin/receipt/telemetry/
+  broker restrictions cannot be bypassed by a file credential.
+
 ## Runtime policy
 
 - Production (`DJANGO_DEBUG=0`) always uses the existing strict, reviewed

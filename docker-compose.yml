@@ -35,6 +35,8 @@ services:
       TMDB_API_KEY: ${TMDB_API_KEY:-}
       RAPIDAPI_KEY: ${RAPIDAPI_KEY:-}
       WATCHMODE_API_KEY: ${WATCHMODE_API_KEY:-}
+      NOTTE_API_KEY: ${NOTTE_API_KEY:-}
+      NOTTE_API_KEY_FILE: ${NOTTE_API_KEY_FILE:-}
       DEFAULT_PREFERENCE_PROVIDER: ${DEFAULT_PREFERENCE_PROVIDER:-prime}
       # Consult the metered aggregator only for titles a cheaper source has
       # not already resolved. Set on both the service that enqueues and the

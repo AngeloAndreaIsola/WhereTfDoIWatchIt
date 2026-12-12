@@ -11,8 +11,10 @@ handling of missing scope. Notte is a transport only; JustWatch is the source.
 import abc
 import json as _json
 import logging
+import math
 import os
 import re
+import stat
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -32,7 +34,7 @@ from availability.services.source_permissions import (
 from .base import SourceFetchStopped, SourceQuotaExceeded
 from .justwatch_client import (
     DETAILS_QUERY, EPISODES_QUERY, POPULAR_TITLES_QUERY, PROVIDERS_QUERY,
-    SEARCH_TITLES_QUERY, SEASONS_QUERY, offers_for_countries_query,
+    SEARCH_TITLES_QUERY, SEASONS_QUERY, _scrub_transport_exception, offers_for_countries_query,
 )
 
 _APPROVED_DOCUMENTS = {
@@ -65,15 +67,79 @@ def capture_transport_attempts():
         _recorded_attempts.reset(token)
 
 
+# B2 policy: a valid provider Retry-After is ALWAYS honored in full and
+# never shortened; an unrepresentable/huge valid delay fails closed to a
+# far-future sentinel (365d) instead of granting eligibility early.
+_MAX_RETRY_AFTER_SECONDS = 365 * 86400
+_FALLBACK_SECONDS = 600
+
+
+def _coerce_retry_after_seconds(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if isinstance(value, float):
+        if not math.isfinite(value) or value < 0:
+            return None
+        return int(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", text):
+            return None
+        try:
+            parsed = float(text)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if not math.isfinite(parsed) or parsed < 0:
+            return None
+        return int(parsed)
+    return None
+
+
 def _retry_until(value, now):
-    try:
-        return now + timedelta(seconds=max(600, int(value)))
-    except (TypeError, ValueError, OverflowError):
-        pass
-    try:
-        return max(now + timedelta(minutes=10), parsedate_to_datetime(value))
-    except (TypeError, ValueError, OverflowError):
-        return now + timedelta(minutes=10)
+    seconds = _coerce_retry_after_seconds(value)
+    if seconds is not None:
+        if seconds > _MAX_RETRY_AFTER_SECONDS:
+            return now + timedelta(seconds=_MAX_RETRY_AFTER_SECONDS)
+        try:
+            return now + timedelta(seconds=max(_FALLBACK_SECONDS, seconds))
+        except (OverflowError, ValueError):
+            return now + timedelta(seconds=_MAX_RETRY_AFTER_SECONDS)
+    if isinstance(value, str):
+        try:
+            parsed = parsedate_to_datetime(value)
+        except (TypeError, ValueError, OverflowError, IndexError):
+            parsed = None
+        if parsed is not None and parsed.tzinfo is not None:
+            try:
+                return max(now + timedelta(seconds=_FALLBACK_SECONDS), parsed)
+            except (OverflowError, ValueError, TypeError):
+                return now + timedelta(seconds=_MAX_RETRY_AFTER_SECONDS)
+    return now + timedelta(seconds=_FALLBACK_SECONDS)
+
+
+def _retry_after_headers(headers):
+    """Sanitize Retry-After for _MalformedNotteResponse storage (never shorten valid)."""
+    if not isinstance(headers, dict):
+        return {}
+    for key, value in headers.items():
+        if not isinstance(key, str) or key.lower() != "retry-after":
+            continue
+        seconds = _coerce_retry_after_seconds(value)
+        if seconds is not None:
+            return {"Retry-After": str(seconds)}
+        if isinstance(value, str):
+            text = value.strip()
+            if text:
+                try:
+                    parsed = parsedate_to_datetime(text)
+                except (TypeError, ValueError, OverflowError, IndexError):
+                    parsed = None
+                if parsed is not None and parsed.tzinfo is not None:
+                    return {"Retry-After": text}
+        return {}
+    return {}
 
 
 def check_request_budget(budget, permission, now):
@@ -107,7 +173,10 @@ def record_request_budget_response(budget, status, headers, now):
     budget.in_progress = False
     budget.denied = budget.denied or status in (401, 403) or 300 <= status < 400
     if status == 429:
-        retry_after = next((value for key, value in headers.items() if key.lower() == "retry-after"), None)
+        retry_after = None
+        if isinstance(headers, dict):
+            retry_after = next((value for key, value in headers.items()
+                                if isinstance(key, str) and key.lower() == "retry-after"), None)
         budget.blocked_until = _retry_until(retry_after, now)
     budget.save(update_fields=["in_progress", "denied", "blocked_until"])
 
@@ -284,6 +353,8 @@ class DirectHTTPTransport(AvailabilityTransport):
         json_payload = request.get("json_payload") or request.get("json")
         destination = request["destination"]
         import requests
+        request_exception = None
+        execution_failed = False
         try:
             with requests.Session() as session:
                 session.trust_env = False
@@ -292,15 +363,18 @@ class DirectHTTPTransport(AvailabilityTransport):
                     destination, json=json_payload, headers=request.get("headers"),
                     timeout=request.get("timeout"), allow_redirects=False,
                 )
-        except requests.RequestException:
-            # Let network-level failures propagate unchanged: Stage D classifies
-            # requests.RequestException as an unconfirmed-but-spent send. The
-            # committed/held reservation remains for reconciliation across restarts.
+        except requests.RequestException as exc:
+            # Scrub provider-controlled content; the scrubbed type still
+            # satisfies Stage D requests.RequestException classification.
+            request_exception = exc
             logger.error("DirectHTTPTransport network failure")
-            raise
-        except Exception as exc:
+        except Exception:
+            execution_failed = True
             logger.error("DirectHTTPTransport execution failed")
-            raise SourceFetchStopped("Direct HTTP transport execution failed") from exc
+        if request_exception is not None:
+            raise _scrub_transport_exception(request_exception) from None
+        if execution_failed:
+            raise SourceFetchStopped("Direct HTTP transport execution failed") from None
         text = getattr(resp, "text", None)
         if isinstance(text, str):
             return TransportResponse(
@@ -315,6 +389,82 @@ class DirectHTTPTransport(AvailabilityTransport):
             transport_identity="direct", raw_response=resp,
             metadata={"source_identity": request.get("source_identity"), "destination": destination},
         )
+
+
+def _valid_utf8(value: str) -> bool:
+    try:
+        value.encode("utf-8")
+        return True
+    except (UnicodeEncodeError, AttributeError):
+        return False
+
+
+def _notte_api_key() -> str:
+    """Ordinary Notte transport only: env var first, else guarded secret file.
+
+    Cohort path must NOT use this helper — it stays env-only via
+    ``notte_cohort_sdk.check_runtime``/``reviewed_sdk_client`` so pinned
+    SDK/origin/receipt/broker restrictions cannot be bypassed.
+    """
+    key = (os.environ.get("NOTTE_API_KEY") or "").strip()
+    if key:
+        if not _valid_utf8(key):
+            raise SourceFetchStopped("NOTTE_API_KEY must contain valid UTF-8 text") from None
+        return key
+    key_file = (os.environ.get("NOTTE_API_KEY_FILE") or "").strip()
+    if key_file:
+        file_key = ""
+        read_failed = False
+        utf8_failed = False
+        perm_denied = False
+        try:
+            with open(key_file, "r", encoding="utf-8") as fh:
+                if os.name == "posix":
+                    perm_denied = bool(stat.S_IMODE(os.fstat(fh.fileno()).st_mode) & 0o077)
+                if not perm_denied:
+                    file_key = fh.read().strip()
+        except OSError:
+            read_failed = True
+        except UnicodeError:
+            utf8_failed = True
+        if perm_denied:
+            raise SourceFetchStopped(
+                "NOTTE_API_KEY_FILE permissions are too permissive; "
+                "restrict to owner-only (0600) or set NOTTE_API_KEY"
+            ) from None
+        if utf8_failed:
+            raise SourceFetchStopped("NOTTE_API_KEY_FILE must contain valid UTF-8 text") from None
+        if read_failed:
+            raise SourceFetchStopped(
+                "NOTTE_API_KEY_FILE is unreadable; set NOTTE_API_KEY or a readable NOTTE_API_KEY_FILE"
+            ) from None
+        if file_key:
+            if not _valid_utf8(file_key):
+                raise SourceFetchStopped("NOTTE_API_KEY_FILE must contain valid UTF-8 text") from None
+            return file_key
+    raise SourceFetchStopped(
+        "Notte transport requires NOTTE_API_KEY or NOTTE_API_KEY_FILE; "
+        "set the credential externally. It is not read from the repository and is not committed."
+    ) from None
+
+
+def _construct_notte_client():
+    api_key = _notte_api_key()
+    try:
+        from notte_sdk import NotteClient
+    except ImportError:
+        raise SourceFetchStopped(
+            "notte client unavailable; Notte transport is mandatory for egress"
+        ) from None
+    construction_failed = False
+    try:
+        client = NotteClient(api_key=api_key, max_retries=0, verbose=False)
+    except Exception:
+        construction_failed = True
+    if construction_failed:
+        logger.error("NotteFunctionTransport client construction failed")
+        raise SourceFetchStopped("JustWatch Notte transport configuration failed") from None
+    return client
 
 
 class NotteFunctionTransport(AvailabilityTransport):
@@ -340,45 +490,51 @@ class NotteFunctionTransport(AvailabilityTransport):
                 "JustWatch Notte GraphQL Passthrough function not pinned; "
                 "deploy with a concrete id/version and retry"
             )
+        cohort = request.get("cohort")
+        client = None
+        if cohort is None:
+            client = _construct_notte_client()
+        unexpected_failed = False
         try:
-            from notte_sdk import NotteClient
-        except ImportError as exc:
-            raise SourceFetchStopped(
-                "notte client unavailable; Notte transport is mandatory for egress"
-            ) from exc
-        try:
-            cohort = request.get("cohort")
             if cohort is None:
-                client = NotteClient(api_key=os.environ.get("NOTTE_API_KEY"), max_retries=0)
                 result = self._run(client, function_id, function_version, query, variables)
             else:
                 from .notte_cohort_sdk import reviewed_sdk_client
-                with reviewed_sdk_client(cohort, json_payload) as client:
-                    result = self._run(client, function_id, function_version, query, variables)
+                with reviewed_sdk_client(cohort, json_payload) as cohort_client:
+                    result = self._run(cohort_client, function_id, function_version, query, variables)
         except SourceFetchStopped:
             raise
-        except Exception as exc:
+        except (SourceQuotaExceeded, ValueError):
+            raise
+        except Exception:
             logger.error("NotteFunctionTransport execution failed")
-            raise SourceFetchStopped("JustWatch Notte GraphQL Passthrough failed") from exc
+            unexpected_failed = True
+        if unexpected_failed:
+            raise SourceFetchStopped("JustWatch Notte GraphQL Passthrough failed") from None
         if not isinstance(result, dict):
-            raise SourceFetchStopped("Malformed Notte result structure")
+            raise SourceFetchStopped("Malformed Notte result structure") from None
         status = result.get("status")
         if type(status) is not int or not 100 <= status <= 599:
-            raise SourceFetchStopped(f"Validate missing or non-numeric status values: {status}")
+            raise SourceFetchStopped("Validate missing or non-numeric status values") from None
         body = result.get("body")
         headers = result.get("headers")
         response_headers = headers if isinstance(headers, dict) else {}
+        malformed_headers = _retry_after_headers(response_headers)
         if not isinstance(body, (dict, str, bytes)) or body in ("", b""):
-            raise _MalformedNotteResponse(status, response_headers)
+            raise _MalformedNotteResponse(status, malformed_headers) from None
+        response_creation_failed = False
         try:
-            return TransportResponse(
+            response = TransportResponse(
                 status_code=status, body=body, headers=response_headers,
                 transport_identity="notte",
                 metadata={"source_identity": request.get("source_identity"),
                           "function_id": function_id, "function_version": function_version},
             )
-        except ValueError as exc:
-            raise _MalformedNotteResponse(status, response_headers) from exc
+        except ValueError:
+            response_creation_failed = True
+        if response_creation_failed:
+            raise _MalformedNotteResponse(status, malformed_headers) from None
+        return response
 
     @staticmethod
     def _run(client, function_id, function_version, query, variables):
@@ -393,10 +549,11 @@ class _MalformedNotteResponse(SourceFetchStopped):
         super().__init__("Notte transport response body is missing or malformed")
         self.status = status
         self.headers = headers
+        self.sanitized_headers = headers
 
 
 def configured_transport_name():
-    return os.environ.get("AVAILABILITY_EGRESS", "direct").strip().lower() or "direct"
+    return (os.environ.get("AVAILABILITY_EGRESS") or "direct").strip().lower() or "direct"
 
 
 def get_transport(selected_transport: Optional[str] = None) -> AvailabilityTransport:
@@ -407,7 +564,7 @@ def get_transport(selected_transport: Optional[str] = None) -> AvailabilityTrans
     elif transport_choice == "notte":
         return NotteFunctionTransport()
     else:
-        raise ValueError(f"Unknown transport selection: {transport_choice}")
+        raise ValueError("Unknown transport selection") from None
 
 
 def post(url, *, json, headers=None, timeout=None, operation=None, countries=None, selected_transport=None,
@@ -467,14 +624,15 @@ def post(url, *, json, headers=None, timeout=None, operation=None, countries=Non
         attempt["status"] = exc.status
         # A known stop is binding even if the body could not be recovered.
         if exc.status in (401, 403, 429) or 300 <= exc.status < 400:
-            record_request_budget_response(budget, exc.status, exc.headers, timezone.now())
+            record_request_budget_response(budget, exc.status, exc.sanitized_headers if hasattr(exc, "sanitized_headers") else exc.headers, timezone.now())
             if exc.status == 429:
-                raise SourceQuotaExceeded("JustWatch returned HTTP 429", kind="rate_limit", status_code=429) from exc
-        raise
+                raise SourceQuotaExceeded("JustWatch returned HTTP 429", kind="rate_limit", status_code=429) from None
+        err = SourceFetchStopped("Notte transport response body is missing or malformed")
+        raise err from None
     except (SourceFetchStopped, SourceQuotaExceeded, ValueError):
         raise
     except Exception as exc:
-        raise SourceFetchStopped("JustWatch request interrupted; reconciliation required") from exc
+        raise _scrub_transport_exception(exc) from None
 
     attempt["response"] = response
     status = response.status_code
