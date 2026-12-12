@@ -504,8 +504,6 @@ class NotteFunctionTransport(AvailabilityTransport):
                     result = self._run(cohort_client, function_id, function_version, query, variables)
         except SourceFetchStopped:
             raise
-        except (SourceQuotaExceeded, ValueError):
-            raise
         except Exception:
             logger.error("NotteFunctionTransport execution failed")
             unexpected_failed = True
