@@ -457,6 +457,9 @@ class ScrubbedTransportFailure(JustWatchTransportError, SourceFetchStopped,
         self.quota = {}
         self.detail = _SCRUBBED_MSG
         Exception.__init__(self, _SCRUBBED_MSG)
+        self.__suppress_context__ = True
+        self.__cause__ = None
+        self.__context__ = None
 
 
 def _scrub_transport_exception(exc: BaseException) -> Exception:
