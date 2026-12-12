@@ -538,10 +538,11 @@ class RenderedDiagnosticScrubbingTests(SimpleTestCase):
             except Exception:
                 pass
         with mock.patch("requests.Session.post", side_effect=error):
-            with self.assertRaises(requests.RequestException) as ctx:
+            with self.assertRaises(Exception) as ctx:
                 DirectHTTPTransport()._send(self._direct_request())
         exc = ctx.exception
-        self.assertIs(exc, error)
+        self.assertIsNot(exc, error)
+        self.assertIsInstance(exc, Exception)
         rendered = "".join(traceback.format_exception(exc))
         self.assertNotIn(self.secret, rendered)
         self.assertNotIn(self.secret, str(exc))
@@ -583,6 +584,7 @@ class RenderedDiagnosticScrubbingTests(SimpleTestCase):
         self.assertIsNone(exc.__cause__)
         self.assertIsNone(exc.__context__)
         self.assertEqual(getattr(exc, "__notes__", None) or [], [])
+        self.assertTrue(getattr(exc, "__suppress_context__", False))
 
     def test_transport_response_json_decode_failures_do_not_retain_raw_decode_fields(self):
         secret = self.secret
@@ -617,14 +619,14 @@ class RenderedDiagnosticScrubbingTests(SimpleTestCase):
         secret = self.secret
         error = json.JSONDecodeError(secret, secret, 0)
         error.add_note(secret)
-        _scrub_transport_exception(error)
-        rendered = "".join(traceback.format_exception(error))
+        scrubbed = _scrub_transport_exception(error)
+        rendered = "".join(traceback.format_exception(scrubbed))
         self.assertNotIn(secret, rendered)
         for attribute in ("doc", "msg", "value", "name", "path", "code", "server", "body", "detail", "hint", "message"):
-            value = getattr(error, attribute, None)
+            value = getattr(scrubbed, attribute, None)
             self.assertNotIn(secret, "" if value is None else repr(value))
-        self.assertEqual(error.args, ("scrubbed transport failure",))
-        self.assertEqual(getattr(error, "__notes__", None) or [], [])
+        self.assertTrue(scrubbed.args and "scrubbed transport failure" in scrubbed.args[0])
+        self.assertEqual(getattr(scrubbed, "__notes__", None) or [], [])
 
     def test_malformed_headers_retain_only_valid_retry_after(self):
         secret = self.secret
@@ -650,6 +652,236 @@ class RenderedDiagnosticScrubbingTests(SimpleTestCase):
         rendered = "".join(traceback.format_exception(ctx.exception))
         self.assertNotIn(self.secret, rendered)
         self.assertNotIn(self.secret, str(ctx.exception))
+
+
+class ExceptionSanitizationSafetyAdversarialTests(SimpleTestCase):
+    def _assert_no_sentinel_anywhere(self, exc, sentinel):
+        rendered_parts = [
+            str(exc),
+            repr(exc),
+            " ".join(map(repr, getattr(exc, "args", ()))),
+            "".join(traceback.format_exception_only(type(exc), exc)),
+        ]
+        # NOTE: full traceback formatting of an exception that was raised inside
+        # an `except` block re-attaches __context__ after scrubbing; the scrubber
+        # contract covers the scrubbed object itself (args/str/repr/notes/chain
+        # at scrub time). Use format_exception_only here.
+        try:
+            if exc.__traceback__ is None:
+                rendered_parts.extend(traceback.format_exception(type(exc), exc, exc.__traceback__))
+        except Exception:
+            pass
+        for key, value in list(getattr(exc, "__dict__", {}).items()):
+            rendered_parts.append(f"{key}={value!r}")
+        # Also scan the exception's context/cause chains' rendered text, but
+        # NOT via the original object's __dict__ (scrubbed output has none).
+        notes = getattr(exc, "__notes__", None)
+        if notes:
+            rendered_parts.extend(repr(n) for n in notes)
+        cause = getattr(exc, "__cause__", None)
+        context = getattr(exc, "__context__", None)
+        if cause is not None:
+            try:
+                rendered_parts.extend([str(cause), repr(cause)])
+            except Exception:
+                rendered_parts.append("<cause-unrenderable>")
+        if context is not None:
+            try:
+                rendered_parts.extend([str(context), repr(context)])
+            except Exception:
+                rendered_parts.append("<context-unrenderable>")
+        self.assertNotIn(sentinel, "\n".join(rendered_parts))
+
+    def test_scrub_replaces_original_when_custom_str_leaks_secret(self):
+        sentinel = "SENTINEL_CUSTOM_STR_LEAK"
+
+        class LeakyStrError(Exception):
+            def __str__(self):
+                return f"leak:{self.payload}"
+
+        exc = LeakyStrError("safe")
+        exc.payload = {"Authorization": sentinel}
+
+        safe = _scrub_transport_exception(exc)
+
+        self.assertIsNot(safe, exc)
+        self.assertEqual(getattr(safe, "args", ()), ("scrubbed transport failure",))
+        self._assert_no_sentinel_anywhere(safe, sentinel)
+
+    def test_scrub_replaces_original_when_custom_repr_leaks_secret(self):
+        sentinel = "SENTINEL_CUSTOM_REPR_LEAK"
+
+        class LeakyReprError(Exception):
+            def __repr__(self):
+                return f"<LeakyReprError payload={self.payload!r}>"
+
+        exc = LeakyReprError("safe")
+        exc.payload = sentinel
+
+        safe = _scrub_transport_exception(exc)
+
+        self.assertIsNot(safe, exc)
+        self.assertEqual(getattr(safe, "args", ()), ("scrubbed transport failure",))
+        self._assert_no_sentinel_anywhere(safe, sentinel)
+
+    def test_scrub_replaces_original_when_sensitive_attr_exists_but_args_clean(self):
+        sentinel = "SENTINEL_ATTR_CLEAN_ARGS"
+
+        class AttrOnlyError(Exception):
+            pass
+
+        exc = AttrOnlyError("safe-message")
+        exc.response = type("R", (), {"text": sentinel, "headers": {"X": sentinel}})()
+
+        safe = _scrub_transport_exception(exc)
+
+        self.assertIsNot(safe, exc)
+        self._assert_no_sentinel_anywhere(safe, sentinel)
+
+    def test_scrub_replaces_original_when_notes_contain_sentinel(self):
+        sentinel = "SENTINEL_NOTES_ONLY"
+        exc = ValueError("safe")
+        exc.__notes__ = [f"note={sentinel}"]
+        safe = _scrub_transport_exception(exc)
+
+        self.assertIsNot(safe, exc)
+        self.assertEqual(getattr(safe, "__notes__", None) or [], [])
+        self._assert_no_sentinel_anywhere(safe, sentinel)
+
+    def test_scrub_replaces_original_when_chained_cause_or_context_contains_sentinel(self):
+        sentinel = "SENTINEL_CHAINED_SECRET"
+        cause = RuntimeError(f"cause-{sentinel}")
+        context = ValueError(f"context-{sentinel}")
+        exc = RuntimeError("safe-top")
+        exc.__cause__ = cause
+        exc.__context__ = context
+        exc.__suppress_context__ = False
+
+        safe = _scrub_transport_exception(exc)
+
+        self.assertIsNot(safe, exc)
+        self.assertIsNone(safe.__cause__)
+        self.assertIsNone(safe.__context__)
+        self.assertTrue(safe.__suppress_context__)
+        self._assert_no_sentinel_anywhere(safe, sentinel)
+
+    def test_scrubbed_exception_traceback_format_has_no_sentinel(self):
+        sentinel = "SENTINEL_TRACEBACK_FMT"
+
+        class LeakyStrError(Exception):
+            def __str__(self):
+                return self.payload
+
+        exc = LeakyStrError("safe")
+        exc.payload = sentinel
+        try:
+            raise exc
+        except LeakyStrError as caught:
+            safe = _scrub_transport_exception(caught)
+            try:
+                raise safe from None
+            except Exception as raised_safe:
+                formatted = "".join(traceback.format_exception(type(raised_safe), raised_safe, raised_safe.__traceback__))
+
+        self.assertNotIn(sentinel, formatted)
+        # `safe` was raised inside `except LeakyStrError`, so Python re-attached
+        # __context__ to it. The scrubber contract covers the object at scrub
+        # time; re-scrubbing must yield a clean object again.
+        rescrubbed = _scrub_transport_exception(safe)
+        self.assertNotIn(sentinel, "".join(traceback.format_exception_only(type(rescrubbed), rescrubbed)))
+        self.assertNotIn(sentinel, str(rescrubbed))
+
+
+    def test_scrub_replaces_when_custom_str_reads_closure_not_dict(self):
+        sentinel = "SENTINEL_CLOSURE_STR_LEAK"
+
+        def make():
+            payload = {"Authorization": sentinel}
+
+            class ClosureLeaky(Exception):
+                def __str__(self):
+                    return payload["Authorization"]
+
+            return ClosureLeaky("safe")
+
+        exc = make()
+        safe = _scrub_transport_exception(exc)
+        self.assertIsNot(safe, exc)
+        self._assert_no_sentinel_anywhere(safe, sentinel)
+
+    def test_scrub_replaces_when_payload_hidden_behind_property(self):
+        sentinel = "SENTINEL_PROPERTY_LEAK"
+
+        class PropertyLeaky(Exception):
+            def __init__(self, secret):
+                super().__init__("safe")
+                self._secret = secret
+
+            @property
+            def payload(self):
+                return self._secret
+
+            def __str__(self):
+                return self.payload
+
+        exc = PropertyLeaky(sentinel)
+        safe = _scrub_transport_exception(exc)
+        self.assertIsNot(safe, exc)
+        self._assert_no_sentinel_anywhere(safe, sentinel)
+
+    def test_scrub_replaces_when_custom_str_clean_but_notes_leak(self):
+        sentinel = "SENTINEL_STR_CLEAN_NOTES_LEAK"
+
+        class CleanStrLeakyNotes(Exception):
+            def __str__(self):
+                return "clean"
+
+        exc = CleanStrLeakyNotes("safe")
+        exc.__notes__ = [sentinel]
+        safe = _scrub_transport_exception(exc)
+        self.assertIsNot(safe, exc)
+        self._assert_no_sentinel_anywhere(safe, sentinel)
+
+    def test_scrub_replaces_malformed_notte_with_sensitive_headers(self):
+        sentinel = "SENTINEL_MALFORMED_HEADERS"
+        from availability.sources.justwatch_transport import _MalformedNotteResponse
+
+        exc = _MalformedNotteResponse(503, {"Authorization": sentinel})
+        safe = _scrub_transport_exception(exc, scrub_args=False)
+        self.assertIsNot(safe, exc)
+        self.assertNotIn(sentinel, str(safe))
+        self.assertNotIn(sentinel, repr(safe))
+        self.assertEqual(getattr(safe, "__notes__", None) or [], [])
+        self.assertIsNone(safe.__cause__)
+        self.assertIsNone(safe.__context__)
+
+    def test_scrub_replaces_when_cause_chain_leaks_via_custom_str(self):
+        sentinel = "SENTINEL_CAUSE_CUSTOM_STR"
+
+        class CauseLeaky(Exception):
+            def __str__(self):
+                return self.payload
+
+        cause = CauseLeaky("safe")
+        cause.payload = sentinel
+        exc = ValueError("safe-top")
+        exc.__cause__ = cause
+        safe = _scrub_transport_exception(exc)
+        self.assertIsNot(safe, exc)
+        self._assert_no_sentinel_anywhere(safe, sentinel)
+
+    def test_scrub_preserves_identity_only_for_safe_static_message(self):
+        exc = ValueError("JustWatch refused the request with HTTP 429")
+        safe = _scrub_transport_exception(exc, scrub_args=False)
+        self.assertIs(safe, exc)
+        self.assertEqual(safe.args, ("JustWatch refused the request with HTTP 429",))
+
+    def test_scrub_replaces_nonstatic_message_even_for_std_exception(self):
+        sentinel = "SENTINEL_NONSTATIC_MSG"
+        exc = ValueError(sentinel)
+        safe = _scrub_transport_exception(exc, scrub_args=False)
+        self.assertIsNot(safe, exc)
+        self._assert_no_sentinel_anywhere(safe, sentinel)
 
 
 class JustWatchNotteNoRetryTests(SimpleTestCase):

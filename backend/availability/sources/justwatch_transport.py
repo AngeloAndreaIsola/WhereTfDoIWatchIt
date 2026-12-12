@@ -405,8 +405,7 @@ class DirectHTTPTransport(AvailabilityTransport):
             logger.error("DirectHTTPTransport execution failed")
 
         if request_exception is not None:
-            _scrub_transport_exception(request_exception)
-            raise request_exception from None
+            raise _scrub_transport_exception(request_exception) from None
         if execution_failed:
             raise SourceFetchStopped("Direct HTTP transport execution failed") from None
 
@@ -639,6 +638,10 @@ def post(url, *, json, headers=None, timeout=None, operation=None, countries=Non
     if recorded is not None:
         recorded.append(attempt)
     unexpected_failed = False
+    scrubbed_exc = None
+    scrubbed_same = False
+    raise_quota_429 = False
+    raise_denied_status = None
     try:
         response = effective._send(request)
     except _MalformedNotteResponse as exc:
@@ -650,17 +653,43 @@ def post(url, *, json, headers=None, timeout=None, operation=None, countries=Non
             record_request_budget_response(budget, exc.status, exc.headers, timezone.now())
             if exc.status == 429:
                 safe_exc = _scrub_transport_exception(exc, scrub_args=False)
-                raise SourceQuotaExceeded("JustWatch returned HTTP 429", kind="rate_limit", status_code=429) from safe_exc
+                scrubbed_exc = safe_exc
+                scrubbed_same = safe_exc is exc
+                raise_quota_429 = True
+            else:
+                safe_exc = _scrub_transport_exception(exc, scrub_args=False)
+                scrubbed_exc = safe_exc
+                scrubbed_same = safe_exc is exc
+                if budget.denied:
+                    raise_denied_status = exc.status
+        else:
             safe_exc = _scrub_transport_exception(exc, scrub_args=False)
-            if budget.denied:
-                raise SourceFetchStopped(f"JustWatch refused the request with HTTP {exc.status}") from safe_exc
-            raise safe_exc
-        safe_exc = _scrub_transport_exception(exc, scrub_args=False)
-        raise safe_exc
+            scrubbed_exc = safe_exc
+            scrubbed_same = safe_exc is exc
     except (SourceFetchStopped, SourceQuotaExceeded, ValueError) as exc:
-        raise _scrub_transport_exception(exc)
+        safe_exc = _scrub_transport_exception(exc)
+        scrubbed_exc = safe_exc
+        scrubbed_same = safe_exc is exc
     except Exception:
         unexpected_failed = True
+
+    if scrubbed_exc is not None:
+        if raise_quota_429:
+            err = SourceQuotaExceeded("JustWatch returned HTTP 429", kind="rate_limit", status_code=429)
+            err.__suppress_context__ = True
+            err.__cause__ = None
+            err.__context__ = None
+            raise err from None
+        if raise_denied_status is not None:
+            err = SourceFetchStopped(f"JustWatch refused the request with HTTP {raise_denied_status}")
+            err.__suppress_context__ = True
+            err.__cause__ = None
+            err.__context__ = None
+            raise err from None
+        scrubbed_exc.__suppress_context__ = True
+        scrubbed_exc.__cause__ = None
+        scrubbed_exc.__context__ = None
+        raise scrubbed_exc from None
 
     if unexpected_failed:
         raise SourceFetchStopped("JustWatch request interrupted; reconciliation required") from None

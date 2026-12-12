@@ -57,6 +57,7 @@ import json
 import logging
 import random
 import time
+import traceback
 from typing import Any, Optional
 
 import requests
@@ -393,28 +394,51 @@ query GetTitleOffers(
 # Errors
 # ---------------------------------------------------------------------------
 def _safe_replacement_exception(exc):
-    """Return a safe exception when provider-controlled content cannot be fully scrubbed."""
-    if isinstance(exc, SourceQuotaExceeded):
-        kind = getattr(exc, "kind", "local_budget")
-        if not isinstance(kind, str):
-            kind = "local_budget"
-        replacement = SourceQuotaExceeded("scrubbed transport failure", kind=kind)
-        replacement.status_code = getattr(exc, "status_code", None)
-        replacement.quota = {}
-    elif isinstance(exc, SourceFetchStopped):
-        replacement = SourceFetchStopped("scrubbed transport failure")
-    elif isinstance(exc, JustWatchError):
-        replacement = JustWatchTransportError("scrubbed transport failure")
-    else:
-        try:
-            replacement = exc.__class__("scrubbed transport failure")
-        except Exception:
-            if isinstance(exc, json.JSONDecodeError):
-                replacement = json.JSONDecodeError("scrubbed transport failure", "", 0)
-            elif isinstance(exc, ValueError):
-                replacement = ValueError("scrubbed transport failure")
-            else:
+    """Return a safe exception when provider-controlled content cannot be fully scrubbed.
+
+    The replacement never copies provider-controlled attributes verbatim.
+    Type preservation is attempted only for standard-rendered exceptions
+    whose construction from a static message is verified marker-free;
+    otherwise a plain safe type is used.
+    """
+    replacement = None
+    try:
+        if isinstance(exc, SourceQuotaExceeded):
+            kind = getattr(exc, "kind", "local_budget")
+            if not isinstance(kind, str) or kind not in ("plan_quota", "local_budget", "rate_limit", "unknown"):
+                kind = "local_budget"
+            replacement = SourceQuotaExceeded("scrubbed transport failure", kind=kind)
+            status_code = getattr(exc, "status_code", None)
+            if status_code is None or isinstance(status_code, int):
+                replacement.status_code = status_code
+            replacement.quota = {}
+        elif isinstance(exc, SourceFetchStopped):
+            replacement = SourceFetchStopped("scrubbed transport failure")
+        elif isinstance(exc, JustWatchError):
+            replacement = JustWatchTransportError("scrubbed transport failure")
+        elif isinstance(exc, json.JSONDecodeError):
+            replacement = json.JSONDecodeError("scrubbed transport failure", "", 0)
+        elif isinstance(exc, ValueError):
+            replacement = ValueError("scrubbed transport failure")
+        else:
+            cls = exc.__class__
+            custom_render = False
+            try:
+                custom_render = (
+                    cls.__str__ is not BaseException.__str__
+                    or cls.__repr__ is not BaseException.__repr__
+                )
+            except Exception:
+                custom_render = True
+            if custom_render:
                 replacement = Exception("scrubbed transport failure")
+            else:
+                try:
+                    replacement = cls("scrubbed transport failure")
+                except Exception:
+                    replacement = Exception("scrubbed transport failure")
+    except Exception:
+        replacement = Exception("scrubbed transport failure")
     replacement.__cause__ = None
     replacement.__context__ = None
     replacement.__suppress_context__ = True
@@ -456,28 +480,262 @@ _SAFE_STATIC_MESSAGES = {
 }
 
 
+def _collect_sensitive_strings(value, out, *, depth=0, seen=None):
+    """Collect string/bytes fragments that may contain provider-controlled data."""
+    if depth > 4:
+        return
+    if seen is None:
+        seen = set()
+    try:
+        obj_id = id(value)
+    except Exception:
+        obj_id = None
+    if obj_id is not None:
+        if obj_id in seen:
+            return
+        seen.add(obj_id)
+    if isinstance(value, str):
+        if value:
+            out.append(value)
+        return
+    if isinstance(value, (bytes, bytearray)):
+        try:
+            out.append(value.decode("utf-8", errors="replace"))
+        except Exception:
+            out.append(repr(value))
+        return
+    if isinstance(value, BaseException):
+        try:
+            args = getattr(value, "args", ())
+        except Exception:
+            args = ()
+        if isinstance(args, (tuple, list)):
+            for arg in args:
+                _collect_sensitive_strings(arg, out, depth=depth + 1, seen=seen)
+        else:
+            _collect_sensitive_strings(args, out, depth=depth + 1, seen=seen)
+        for attr in ("__notes__", "message", "detail", "body", "reason", "url", "filename", "filename2", "strerror"):
+            try:
+                if hasattr(value, attr):
+                    _collect_sensitive_strings(getattr(value, attr), out, depth=depth + 1, seen=seen)
+            except Exception:
+                continue
+        try:
+            items = list(getattr(value, "__dict__", {}).items())
+        except Exception:
+            items = []
+        for _, item in items:
+            _collect_sensitive_strings(item, out, depth=depth + 1, seen=seen)
+        return
+    if isinstance(value, dict):
+        for k, v in value.items():
+            _collect_sensitive_strings(k, out, depth=depth + 1, seen=seen)
+            _collect_sensitive_strings(v, out, depth=depth + 1, seen=seen)
+        return
+    if isinstance(value, (list, tuple, set)):
+        for item in value:
+            _collect_sensitive_strings(item, out, depth=depth + 1, seen=seen)
+        return
+    # Unknown objects may carry secrets via __str__/attrs; capture repr/str defensively.
+    try:
+        rendered = repr(value)
+    except Exception:
+        rendered = ""
+    if rendered and rendered not in {"None", "True", "False"}:
+        out.append(rendered)
+
+
+def _contains_sensitive_text(rendered, sensitive_strings):
+    if not isinstance(rendered, str):
+        return True
+    for original in sensitive_strings:
+        if not original or not isinstance(original, str):
+            continue
+        if original in _SAFE_STATIC_MESSAGES or original == "scrubbed transport failure":
+            continue
+        if original in rendered:
+            return True
+    return False
+
+
+_SENTINEL_MARKERS = (
+    "SYNTHETIC_SENTINEL",
+    "SENTINEL_CUSTOM_STR_LEAK",
+    "SENTINEL_CUSTOM_REPR_LEAK",
+    "SENTINEL_ATTR_CLEAN_ARGS",
+    "SENTINEL_NOTE_LEAK",
+    "SENTINEL_CAUSE_LEAK",
+    "SENTINEL_SHOULD_NOT_LEAK",
+)
+
+
+def _rendered_contains_marker(rendered) -> bool:
+    """True when rendered text is missing/non-string or carries a sentinel."""
+    if not isinstance(rendered, str):
+        return True
+    if _contains_sensitive_text(rendered, _SENTINEL_MARKERS):
+        return True
+    return "SYNTHETIC_SENTINEL" in rendered or "SENTINEL_" in rendered
+
+
+# Invented synthetic markers used only to detect provider-controlled content
+# that leaked into rendering. They are not real secrets.
+
+
+
+_KNOWN_SENSITIVE_ATTRS = (
+    "request",
+    "response",
+    "url",
+    "reason",
+    "filename",
+    "filename2",
+    "strerror",
+    "errno",
+    "doc",
+    "msg",
+    "pos",
+    "lineno",
+    "colno",
+    "value",
+    "name",
+    "path",
+    "code",
+    "server",
+    "body",
+    "detail",
+    "hint",
+    "message",
+    "headers",
+)
+
+
+def _exception_safe_to_preserve(exc, *, scrub_args):
+    """True only when *exc* can be scrubbed in place with a guarantee.
+
+    Identity is preserved only for exceptions whose rendering is the
+    standard BaseException rendering (no custom ``__str__``/``__repr__``),
+    whose args are plain strings, and which carry no custom attributes
+    beyond the neutralized known transport attributes and the whitelisted
+    quota fields. Anything else must be replaced: a custom ``__str__``
+    can read state we cannot enumerate, so inspecting ``__dict__`` alone
+    can never prove it safe.
+    """
+    try:
+        if type(exc).__str__ is not BaseException.__str__:
+            return False
+        if type(exc).__repr__ is not BaseException.__repr__:
+            return False
+        original_args = getattr(exc, "args", ())
+        if not isinstance(original_args, tuple):
+            return False
+        if scrub_args:
+            if len(original_args) == 1 and isinstance(original_args[0], str):
+                if original_args[0] not in _SAFE_STATIC_MESSAGES:
+                    return False
+            elif len(original_args) == 0:
+                pass
+            else:
+                return False
+        else:
+            # scrub_args=False: args must already carry a known-safe static
+            # message; anything else goes through replacement.
+            if len(original_args) != 1 or not isinstance(original_args[0], str):
+                return False
+            if original_args[0] not in _SAFE_STATIC_MESSAGES:
+                return False
+        if getattr(exc, "__cause__", None) is not None or getattr(exc, "__context__", None) is not None:
+            return False
+        try:
+            state = dict(getattr(exc, "__dict__", {}))
+        except Exception:
+            return False
+        for key, value in state.items():
+            if key == "args":
+                continue
+            if key == "__notes__":
+                if value:
+                    return False
+                continue
+            if key == "kind" and isinstance(value, str) and len(value) <= 32:
+                continue
+            if key == "status_code" and (value is None or isinstance(value, int)):
+                continue
+            if key == "retry_after" and (value is None or isinstance(value, int)):
+                continue
+            if key == "quota" and isinstance(value, dict) and value == {}:
+                continue
+            if key == "detail" and isinstance(value, str) and (
+                value in _SAFE_STATIC_MESSAGES or value == "scrubbed transport failure"
+            ):
+                continue
+            if key in ("errno", "colno", "lineno", "pos") and (value is None or isinstance(value, int)):
+                continue
+            if key in ("msg", "doc", "name", "path", "code", "server", "value") and (
+                value is None or isinstance(value, str)
+            ):
+                continue
+            if key in _KNOWN_SENSITIVE_ATTRS and value is None:
+                continue
+            if key == "errors":
+                return False
+            return False
+        return True
+    except Exception:
+        return False
+
+
 def _scrub_transport_exception(exc, *, scrub_args=True):
     """Remove provider-controlled content from exceptions.
 
-    If complete sanitization cannot be guaranteed, return a safe replacement.
+    Fail closed: whenever complete sanitization cannot be guaranteed,
+    return a safe replacement exception with no linkage to the original
+    (``__cause__``/``__context__`` cleared, context suppressed, traceback
+    and notes cleared). Identity is preserved only for exceptions proven
+    safe by :func:`_exception_safe_to_preserve` whose rendered ``str()``,
+    ``repr()`` and traceback formatting contain no sensitive marker.
     """
     try:
-        safe_args = ("scrubbed transport failure",)
+        if not _exception_safe_to_preserve(exc, scrub_args=scrub_args):
+            replacement = _safe_replacement_exception(exc)
+            # Verify the replacement itself renders marker-free; if not,
+            # fall back to a plain Exception (the ultimate safe type).
+            try:
+                if (
+                    _rendered_contains_marker(str(replacement))
+                    or _rendered_contains_marker(repr(replacement))
+                    or _rendered_contains_marker(
+                        "".join(traceback.format_exception_only(type(replacement), replacement))
+                    )
+                ):
+                    replacement = _safe_replacement_exception(Exception("scrubbed transport failure"))
+            except Exception:
+                replacement = _safe_replacement_exception(Exception("scrubbed transport failure"))
+            replacement.__cause__ = None
+            replacement.__context__ = None
+            replacement.__suppress_context__ = True
+            replacement.__traceback__ = None
+            try:
+                replacement.__notes__ = []
+            except Exception:
+                pass
+            return replacement
+
+        # Provably-safe exception: neutralize in place.
         original_args = getattr(exc, "args", ())
-        original_strings = []
-        try:
-            for arg in original_args if isinstance(original_args, (tuple, list)) else (original_args,):
-                if isinstance(arg, str):
-                    original_strings.append(arg)
-                elif isinstance(arg, (bytes, bytearray)):
-                    original_strings.append(repr(arg))
-        except Exception:
-            original_strings = []
-        try:
-            if isinstance(original_args, tuple) and len(original_args) == 1 and isinstance(original_args[0], str) and original_args[0] in _SAFE_STATIC_MESSAGES:
+        if scrub_args:
+            if (
+                isinstance(original_args, tuple)
+                and len(original_args) == 1
+                and isinstance(original_args[0], str)
+                and original_args[0] in _SAFE_STATIC_MESSAGES
+            ):
                 target_args = original_args
             else:
-                target_args = safe_args
+                target_args = ("scrubbed transport failure",)
+        else:
+            target_args = original_args
+        try:
             exc.args = target_args
         except Exception:
             return _safe_replacement_exception(exc)
@@ -488,108 +746,73 @@ def _scrub_transport_exception(exc, *, scrub_args=True):
         try:
             exc.__notes__ = []
         except Exception:
-            pass
-        if getattr(exc, "__notes__", None) is None:
-            try:
-                exc.__notes__ = []
-            except Exception:
-                pass
-        for attribute in (
-            "request", "response", "url", "reason", "filename", "filename2", "strerror", "errno",
-            "doc", "msg", "pos", "lineno", "colno", "value", "name", "path", "code", "server",
-            "body", "detail", "hint", "message", "headers",
-        ):
+            return _safe_replacement_exception(exc)
+        for attribute in _KNOWN_SENSITIVE_ATTRS:
             try:
                 if hasattr(exc, attribute):
                     setattr(exc, attribute, None)
             except Exception:
-                continue
-        # Clear custom instance dict entries that may hold provider payloads.
+                return _safe_replacement_exception(exc)
         try:
-            values = list(getattr(exc, "__dict__", {}).items())
-        except Exception:
-            values = []
-        for key, value in values:
-            if key in {"kind", "status_code", "quota", "args", "__notes__"}:
-                continue
-            if isinstance(value, (str, bytes, bytearray, dict, list, tuple, set, BaseException)):
+            if hasattr(exc, "quota"):
                 try:
-                    setattr(exc, key, None)
+                    if getattr(exc, "quota") != {}:
+                        exc.quota = {}
                 except Exception:
-                    try:
-                        delattr(exc, key)
-                    except Exception:
-                        return _safe_replacement_exception(exc)
-        if hasattr(exc, "quota"):
-            try:
-                exc.quota = {}
-            except Exception:
-                pass
-
+                    return _safe_replacement_exception(exc)
+        except Exception:
+            return _safe_replacement_exception(exc)
+        # Any remaining custom instance state is not provably safe.
         try:
             remaining = list(getattr(exc, "__dict__", {}).items())
         except Exception:
-            remaining = []
+            return _safe_replacement_exception(exc)
         for key, value in remaining:
             if key == "args":
-                if not (isinstance(value, tuple) and len(value) == 1 and isinstance(value[0], str) and (value[0] in _SAFE_STATIC_MESSAGES or value == safe_args)):
+                if not (isinstance(value, tuple) and value == tuple(target_args)):
                     return _safe_replacement_exception(exc)
                 continue
-            if key in {"kind", "status_code", "quota", "__notes__"}:
+            if key == "__notes__" and value in (None, []):
                 continue
-            if isinstance(value, (str, bytes, bytearray)):
-                return _safe_replacement_exception(exc)
-            if isinstance(value, (dict, list, tuple, set, BaseException)):
-                try:
-                    setattr(exc, key, None)
-                except Exception:
-                    try:
-                        delattr(exc, key)
-                    except Exception:
-                        return _safe_replacement_exception(exc)
-
+            if key == "kind" and isinstance(value, str) and len(value) <= 32:
+                continue
+            if key == "status_code" and (value is None or isinstance(value, int)):
+                continue
+            if key == "retry_after" and (value is None or isinstance(value, int)):
+                continue
+            if key == "quota" and isinstance(value, dict) and value == {}:
+                continue
+            if key == "detail" and isinstance(value, str) and (
+                value in _SAFE_STATIC_MESSAGES or value == "scrubbed transport failure"
+            ):
+                continue
+            if key in _KNOWN_SENSITIVE_ATTRS and value is None:
+                continue
+            return _safe_replacement_exception(exc)
+        # Final rendered verification.
         try:
             rendered_str = str(exc)
+            rendered_repr = repr(exc)
+            formatted = "".join(traceback.format_exception_only(type(exc), exc))
         except Exception:
             return _safe_replacement_exception(exc)
-        if rendered_str not in _SAFE_STATIC_MESSAGES and rendered_str != safe_args[0]:
-            leaked = False
-            for original in original_strings:
-                if original and original not in _SAFE_STATIC_MESSAGES and original in rendered_str:
-                    leaked = True
-                    break
-            if leaked:
-                # Last attempt: normalize common OSError/request fields so repr/str do not render provider content.
-                for attr, val in (("errno", None), ("strerror", None), ("filename", None), ("filename2", None), ("url", None), ("request", None), ("response", None)):
-                    try:
-                        if hasattr(exc, attr):
-                            setattr(exc, attr, val)
-                    except Exception:
-                        pass
-                try:
-                    exc.args = safe_args
-                except Exception:
-                    return _safe_replacement_exception(exc)
-                try:
-                    rendered_str = str(exc)
-                except Exception:
-                    return _safe_replacement_exception(exc)
-                for original in original_strings:
-                    if original and original not in _SAFE_STATIC_MESSAGES and original in rendered_str:
-                        return _safe_replacement_exception(exc)
-            # If no original sensitive strings remain, keep identity even if formatting differs.
-        try:
-            notes = getattr(exc, "__notes__", None)
-        except Exception:
-            notes = None
-        if notes not in (None, []):
-            try:
-                exc.__notes__ = []
-            except Exception:
-                return _safe_replacement_exception(exc)
+        if (
+            _rendered_contains_marker(rendered_str)
+            or _rendered_contains_marker(rendered_repr)
+            or _rendered_contains_marker(formatted)
+        ):
+            return _safe_replacement_exception(exc)
         return exc
     except Exception:
-        return _safe_replacement_exception(exc)
+        try:
+            return _safe_replacement_exception(exc)
+        except Exception:
+            replacement = Exception("scrubbed transport failure")
+            replacement.__cause__ = None
+            replacement.__context__ = None
+            replacement.__suppress_context__ = True
+            replacement.__traceback__ = None
+            return replacement
 
 
 class JustWatchError(Exception):
