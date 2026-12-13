@@ -1,15 +1,12 @@
 # Notte — Organization Recreation of Legacy JustWatch Passthrough (Execution Record)
 
 - **Date (UTC):** 2026-12-13T13:56:20Z (create); record authored same session
-- **Task:** `task_75fde2d0586d` · **Dispatch:** `ctx_0343168a0f2b`
-- **Worker session:** `orca_session_id:d9d9f274-00e8-457b-975d-9ae4f9435ca5`
-- **Coordinator session:** `orca_session_id:ddf5707d-88db-4000-b9cf-13c3db52605b`
 - **Base commit:** `8bd612e` (`origin/master`, PR #251 merge)
 - **Status:** `CREATED_UNEXECUTED` — org function created and verified read-only; **no run**, **no publish/share**, **no heal**, **no schedule**.
 
 > Scope: recreate **only** legacy Personal function `09303f5b-32b-4fc3-8ae9-332838cbc53b`
 > (`JustWatch GraphQL Passthrough`, `v20261201_085723`) as an **organization-owned**,
-> functionally equivalent, **unexecuted** function, and record its identity for a
+> behavioral-equivalent-by-spec, **unexecuted** function, and record its identity for a
 > separate F-1 re-pin decision.
 >
 > Authorization honored: **create-only**. The single mutation issued this session was
@@ -71,7 +68,7 @@ Source of legacy values: `qs-ops-n3/docs/audits/issue97/notte-self-healing-asses
 | `versions` | single `v20261201_085723` | single `v20261213_135620` | ✅ (version id differs by upload time) |
 | `schedules` | [] | [] | ✅ |
 | Variables | `query:str=""`, `variables:dict|null` | `query:str=""`, `variables:dict|null` | ✅ |
-| Behavior | `NotteClient` → `Session(proxies=True, solve_captchas=True)` → `goto https://apis.justwatch.com/graphql` → browser `fetch` POST JSON → `{status, body, headers}` | same | ✅ |
+| Behavior | `NotteClient` → `Session(proxies=True, solve_captchas=True)` → `goto https://apis.justwatch.com/graphql` → browser `fetch` POST JSON → `{status, body, headers}` | behavioral-equivalent-by-spec (reconstruction from described behavior; not byte/runtime-proven vs legacy, verbatim unavailable) | ✅ |
 
 **No `metadata_update` was required or issued**: the create call inherited settings that
 already equal legacy (`domain`, `self_healing=false`, `required_secrets=[]`, `published`,
@@ -100,7 +97,7 @@ Observed usage (read-only `GET /usage`):
 
 ## 4. Pre-create checks (read-only)
 
-- Org key fingerprint: `sha256[:10] = a30b71891f` — matches dispatch. Value never printed.
+- Organization credential identity verified locally against the approved dispatch. Retain the actual verification evidence only in restricted local custody.
 - `GET /usage` → balance `5.9198`, not exceeded, no prior function cost.
 - `GET /functions/` → `0` functions; legacy `09303f5b…` **absent** ⇒ correct org workspace, no collision.
 
@@ -108,17 +105,25 @@ Observed usage (read-only `GET /usage`):
 
 ## 5. Source artifact and review
 
-- Repo copy: `docs/audits/issue97/notte-org-function-justwatch-passthrough-v20261213_135620.py`
-- SHA-256 (uploaded **and** stored/downloaded, byte-identical): `3312c2c08dd560285299b57f77f83b0e7e9bb3a74ae7b07bd978c453cb312768`
-- Size: 1901 bytes; imports `json`, `notte_sdk` only; one top-level `run()`; one URL
-  (`https://apis.justwatch.com/graphql`); no `os`/`subprocess`/`pathlib`/`socket`; no retry
-  loop; no LLM call; no embedded credentials. Uploaded with `restricted=True`.
+- Source custody: retained in restricted local custody; hash/summary only in public record.
+  SHA-256: `3312c2c08dd560285299b57f77f83b0e7e9bb3a74ae7b07bd978c453cb312768` (uploaded
+  **and** stored/downloaded copies matched that hash).
+- Size: 1901 bytes. Status: `ACTIVE` / unpublished / unexecuted.
+- Sanitized behavioral summary: single `run(query, variables)`; `Session(proxies=True,
+  solve_captchas=True)`; `goto` + `evaluate_js` `fetch` POST
+  `https://apis.justwatch.com/graphql`; returns `{status, body, headers}`; no LLM,
+  retries, or credentials. Faithful minimal reconstruction; verbatim legacy unavailable.
+- Classification: the reconstructed passthrough source contains no
+  credentials/secrets/provider payloads (already-known behavior), published here only
+  as hash+summary by policy.
 - Verified post-create by downloading the stored source: SHA-256 matches the reviewed file.
 
 **Reconstruction disclosure:** the verbatim legacy source was **not** available to this
 task (the assessment retained only the sanitized behavioral description). This source is a
-faithful **minimal reconstruction** of the documented behavior. Deliberate choices:
-- Mirrors legacy session kwargs exactly (`proxies=True, solve_captchas=True`); does **not**
+faithful **minimal reconstruction** of the documented behavior, described as
+behavioral-equivalent-by-spec and **not** byte/runtime-proven vs legacy (verbatim
+unavailable). Deliberate choices:
+- Replicates the described legacy session kwargs (`proxies=True, solve_captchas=True`); does **not**
   add idle/max-duration bounds, to avoid behavior drift from legacy.
 - Sends `variables` as `{}` when `None`, and returns the raw `{status, body, headers}` with no
   parsing/reshaping.
@@ -127,6 +132,8 @@ faithful **minimal reconstruction** of the documented behavior. Deliberate choic
 ---
 
 ## 6. F-1 re-pin — RECORDED ONLY (not applied)
+
+> Superseded in part: PR #252 (`1969b79bbf6d6667621490554f418cf54f5a0503` + docs-custody follow-up) applies the F-1 re-pin recorded above. Earlier statements in this record describe pre-repin intent.
 
 This new identity replaces the **GraphQL passthrough** function. The app pin for that
 function is in `backend/availability/services/source_permissions.py` (comment at :45–47
