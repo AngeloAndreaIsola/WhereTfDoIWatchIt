@@ -650,6 +650,7 @@ def post(url, *, json, headers=None, timeout=None, operation=None, countries=Non
         recorded.append(attempt)
     _malformed = None
     _send_exc = None
+    _record_failed = False
     try:
         response = effective._send(request)
     except _MalformedNotteResponse as exc:
@@ -663,9 +664,14 @@ def post(url, *, json, headers=None, timeout=None, operation=None, countries=Non
     if _malformed is not None:
         attempt["status"] = _malformed.status
         if _malformed.status in (401, 403, 429) or 300 <= _malformed.status < 400:
-            record_request_budget_response(budget, _malformed.status,
-                _malformed.sanitized_headers if hasattr(_malformed, "sanitized_headers") else _malformed.headers,
-                timezone.now())
+            try:
+                record_request_budget_response(budget, _malformed.status,
+                    _malformed.sanitized_headers if hasattr(_malformed, "sanitized_headers") else _malformed.headers,
+                    timezone.now())
+            except Exception:
+                _record_failed = True
+            if _record_failed:
+                _raise_clean(ScrubbedStopFailure())
             if _malformed.status == 429:
                 _raise_clean(SourceQuotaExceeded("JustWatch returned HTTP 429", kind="rate_limit", status_code=429))
         _raise_clean(SourceFetchStopped("Notte transport response body is missing or malformed"))
@@ -674,7 +680,12 @@ def post(url, *, json, headers=None, timeout=None, operation=None, countries=Non
 
     attempt["response"] = response
     status = response.status_code
-    record_request_budget_response(budget, status, getattr(response, "headers", {}), timezone.now())
+    try:
+        record_request_budget_response(budget, status, getattr(response, "headers", {}), timezone.now())
+    except Exception:
+        _record_failed = True
+    if _record_failed:
+        _raise_clean(ScrubbedStopFailure())
     if budget.denied:
         _raise_clean(SourceFetchStopped(f"JustWatch refused the request with HTTP {status}"))
     if status == 429:

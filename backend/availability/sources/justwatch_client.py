@@ -882,7 +882,12 @@ class JustWatchClient:
         _pending_raises = {}
         from .justwatch_transport import configured_transport_name
 
-        notte_transport = configured_transport_name() == "notte"
+        notte_transport = (
+            configured_transport_name() == "notte"
+            or getattr(self._http_post, "transport_identity", None) == "notte"
+            or getattr(self._http_post, "__self__", None) is not None
+            and getattr(self._http_post.__self__, "transport_identity", None) == "notte"
+        )
         for attempt in range(1, self.retries + 1):
             response = None
             request_exc = None
@@ -894,6 +899,8 @@ class JustWatchClient:
                     notte_transport = True
             except RETRYABLE_TRANSPORT_ERRORS as exc:
                 request_exc = exc
+                if getattr(exc, "transport_identity", None) == "notte":
+                    notte_transport = True
             except (SourceFetchStopped, SourceQuotaExceeded,
                     ScrubbedTransportFailure, ScrubbedStopFailure,
                     ScrubbedQuotaFailure) as exc:
@@ -904,6 +911,8 @@ class JustWatchClient:
             except JustWatchError as exc:
                 _pending_raises[attempt] = _scrub_transport_exception(exc)
             except Exception as exc:
+                if getattr(exc, "transport_identity", None) == "notte":
+                    notte_transport = True
                 from availability.services.experiment_runner import ExperimentBlocked
                 if isinstance(exc, ExperimentBlocked):
                     _pending_raises[attempt] = exc
@@ -996,7 +1005,7 @@ class JustWatchClient:
                     is_large = True
                     break
             graphql_err = JustWatchGraphQLError("page_too_large" if is_large else "")
-            raise graphql_err
+            _raise_clean(graphql_err)
         if "data" not in envelope:
             raise JustWatchResponseError(
                 "JustWatch response has neither data nor errors"

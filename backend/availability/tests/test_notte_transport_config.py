@@ -747,3 +747,229 @@ class B13PostBoundaryTests(TestCase):
         self.assertIsNotNone(caught)
         self.assertIsNone(caught.__context__)
         _assert_secret_absent(self, caught, secret)
+        _assert_secret_absent(self, caught, secret)
+
+
+class B12SeamSeedTests(SimpleTestCase):
+    def _client(self, post, retries=3):
+        return JustWatchClient(http_post=post, retries=retries, sleeper=lambda _: None)
+
+    def test_b12b_identity_only_injected_notte_conn_error_single_attempt(self):
+        secret = _rand()
+        calls = {"n": 0}
+
+        def post(url, json=None, headers=None, timeout=None):
+            calls["n"] += 1
+            raise requests.ConnectionError(secret)
+
+        post.transport_identity = "notte"
+        client = self._client(post)
+        with patch.dict("os.environ", {}, clear=False):
+            if "AVAILABILITY_EGRESS" in os.environ:
+                del os.environ["AVAILABILITY_EGRESS"]
+            with self.assertRaises(Exception) as ctx:
+                client._execute({}, "search")
+        self.assertEqual(calls["n"], 1)
+        _assert_secret_absent(self, ctx.exception, secret)
+        self.assertIsNone(ctx.exception.__context__)
+        self.assertIsNone(ctx.exception.__cause__)
+
+    def test_b12b_identity_only_injected_notte_503_single_attempt(self):
+        calls = {"n": 0}
+
+        def post(url, json=None, headers=None, timeout=None):
+            calls["n"] += 1
+            return _fake_response(503, "notte")
+
+        post.transport_identity = "notte"
+        client = self._client(post)
+        with patch.dict("os.environ", {}, clear=False):
+            if "AVAILABILITY_EGRESS" in os.environ:
+                del os.environ["AVAILABILITY_EGRESS"]
+            with self.assertRaises(JustWatchTransportError):
+                client._execute({}, "search")
+        self.assertEqual(calls["n"], 1)
+
+    def test_b12b_bound_method_notte_seam_single_attempt_on_conn_error(self):
+        secret = _rand()
+        calls = {"n": 0}
+
+        class NotteSeam:
+            transport_identity = "notte"
+
+            def __call__(self, url, json=None, headers=None, timeout=None):
+                calls["n"] += 1
+                raise requests.ConnectionError(secret)
+
+        client = self._client(NotteSeam())
+        with patch.dict("os.environ", {}, clear=False):
+            if "AVAILABILITY_EGRESS" in os.environ:
+                del os.environ["AVAILABILITY_EGRESS"]
+            with self.assertRaises(Exception) as ctx:
+                client._execute({}, "search")
+        self.assertEqual(calls["n"], 1)
+        _assert_secret_absent(self, ctx.exception, secret)
+
+    def test_b12b_raised_error_identity_single_attempt_on_timeout(self):
+        secret = _rand()
+        calls = {"n": 0}
+
+        def post(url, json=None, headers=None, timeout=None):
+            calls["n"] += 1
+            err = requests.Timeout(secret)
+            err.transport_identity = "notte"
+            raise err
+
+        client = self._client(post)
+        with patch.dict("os.environ", {"AVAILABILITY_EGRESS": "direct"}):
+            with self.assertRaises(Exception) as ctx:
+                client._execute({}, "search")
+        self.assertEqual(calls["n"], 1)
+        _assert_secret_absent(self, ctx.exception, secret)
+
+    def test_b12b_env_direct_plus_injected_notte_single_attempt(self):
+        secret = _rand()
+        calls = {"n": 0}
+
+        def post(url, json=None, headers=None, timeout=None):
+            calls["n"] += 1
+            raise requests.ConnectionError(secret)
+
+        post.transport_identity = "notte"
+        client = self._client(post)
+        with patch.dict("os.environ", {"AVAILABILITY_EGRESS": "direct"}):
+            with self.assertRaises(Exception) as ctx:
+                client._execute({}, "search")
+        self.assertEqual(calls["n"], 1)
+        _assert_secret_absent(self, ctx.exception, secret)
+
+    def test_b12b_env_notte_plus_injected_direct_still_single_attempt(self):
+        calls = {"n": 0}
+
+        def post(url, json=None, headers=None, timeout=None):
+            calls["n"] += 1
+            return _fake_response(503, "direct")
+
+        post.transport_identity = "direct"
+        client = self._client(post)
+        with patch.dict("os.environ", {"AVAILABILITY_EGRESS": "notte"}):
+            with self.assertRaises(JustWatchTransportError):
+                client._execute({}, "search")
+        self.assertEqual(calls["n"], 1)
+
+    def test_b12b_direct_controls_unchanged_retries(self):
+        calls = {"n": 0}
+
+        def post(url, json=None, headers=None, timeout=None):
+            calls["n"] += 1
+            if calls["n"] < 3:
+                return _fake_response(503, "direct")
+            return _fake_response(200, "direct", {"data": {"ok": True}})
+
+        post.transport_identity = "direct"
+        client = self._client(post)
+        with patch.dict("os.environ", {"AVAILABILITY_EGRESS": "direct"}):
+            self.assertEqual(client._execute({}, "search"), {"ok": True})
+        self.assertEqual(calls["n"], 3)
+
+    def test_b12b_misspelled_egress_stays_direct(self):
+        calls = {"n": 0}
+
+        def post(url, json=None, headers=None, timeout=None):
+            calls["n"] += 1
+            if calls["n"] < 2:
+                return _fake_response(503, "direct")
+            return _fake_response(200, "direct", {"data": {"ok": True}})
+
+        client = self._client(post)
+        with patch.dict("os.environ", {"AVAILABILITY_EGRESS": "nottte"}):
+            self.assertEqual(client._execute({}, "search"), {"ok": True})
+        self.assertEqual(calls["n"], 2)
+
+
+class B13RecorderRaiseTests(TestCase):
+    def setUp(self):
+        from tracker.tests.availability_factories import reviewed_test_sources
+        reviewed_test_sources(slugs=["justwatch"])
+        from availability.sources.justwatch_client import SEARCH_TITLES_QUERY
+        self.payload = {
+            "query": SEARCH_TITLES_QUERY,
+            "operationName": "GetSearchTitles",
+            "variables": {"country": "NL"},
+        }
+        self.url = "https://apis.justwatch.com/graphql"
+        budget, _ = JustWatchRequestBudget.objects.get_or_create(
+            evidence_reference="synthetic-test-justwatch")
+        self.budget = budget
+
+    def _assert_clean(self, exc, secret):
+        self.assertIs(type(exc), ScrubbedStopFailure)
+        self.assertIsNone(exc.__cause__)
+        self.assertIsNone(exc.__context__)
+        self.assertTrue(exc.__suppress_context__)
+        self.assertEqual(getattr(exc, "__notes__", []), [])
+        _assert_secret_absent(self, exc, secret)
+        rendered = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+        self.assertNotIn(secret, rendered)
+
+    def _ok_transport(self, status):
+        from availability.sources.justwatch_transport import AvailabilityTransport, TransportResponse
+
+        class OkTransport(AvailabilityTransport):
+            def _send(self, request):
+                body = '{"data": {}}' if status == 200 else '{"error": "fixture"}'
+                return TransportResponse(status_code=status, body=body,
+                                         headers={"content-type": "application/json"},
+                                         transport_identity="direct")
+
+        return OkTransport()
+
+    def test_b13_recorder_raise_on_200_scrubbed_stop_no_success(self):
+        secret = _rand()
+        from availability.sources import justwatch_transport as jt
+
+        with patch.object(jt, "get_transport", return_value=self._ok_transport(200)), \
+             patch.object(jt, "_reserve", return_value=self.budget) as reserve, \
+             patch.object(jt, "record_request_budget_response",
+                          side_effect=RuntimeError(secret)) as recorder:
+            with self.assertRaises(SourceFetchStopped) as ctx:
+                jt.post(self.url, json=self.payload, headers={}, timeout=5,
+                        operation="search", countries=["NL"])
+        self._assert_clean(ctx.exception, secret)
+        reserve.assert_called_once()
+        self.assertEqual(recorder.call_count, 1)
+
+    def test_b13_recorder_raise_on_429_scrubbed_stop_not_quota(self):
+        secret = _rand()
+        from availability.sources import justwatch_transport as jt
+
+        with patch.object(jt, "get_transport", return_value=self._ok_transport(429)), \
+             patch.object(jt, "_reserve", return_value=self.budget) as reserve, \
+             patch.object(jt, "record_request_budget_response",
+                          side_effect=RuntimeError(secret)) as recorder:
+            with self.assertRaises(SourceFetchStopped) as ctx:
+                jt.post(self.url, json=self.payload, headers={}, timeout=5,
+                        operation="search", countries=["NL"])
+        self._assert_clean(ctx.exception, secret)
+        self.assertNotIsInstance(ctx.exception, SourceQuotaExceeded)
+        reserve.assert_called_once()
+        self.assertEqual(recorder.call_count, 1)
+
+
+class B14GraphQLContextTests(SimpleTestCase):
+    def test_b14_graphql_raise_context_none_inside_active_except(self):
+        secret = _rand()
+        bad = _fake_response(200, "direct", {"errors": [{"message": f"boom {secret}"}]})
+        caught = None
+        try:
+            try:
+                raise RuntimeError(f"outer {secret}")
+            except RuntimeError:
+                JustWatchClient._parse_envelope(bad, "search")
+        except JustWatchGraphQLError as exc:
+            caught = exc
+        self.assertIsNotNone(caught)
+        self.assertIsNone(caught.__cause__)
+        self.assertIsNone(caught.__context__)
+        self.assertTrue(caught.__suppress_context__)
+        _assert_secret_absent(self, caught, secret)
