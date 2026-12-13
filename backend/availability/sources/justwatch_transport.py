@@ -36,7 +36,7 @@ from .base import SourceFetchStopped, SourceQuotaExceeded
 from .justwatch_client import (
     DETAILS_QUERY, EPISODES_QUERY, POPULAR_TITLES_QUERY, PROVIDERS_QUERY,
     SEARCH_TITLES_QUERY, SEASONS_QUERY, ScrubbedStopFailure,
-    ScrubbedTransportFailure, _scrub_transport_exception, offers_for_countries_query,
+    ScrubbedTransportFailure, _raise_clean, _scrub_transport_exception, offers_for_countries_query,
 )
 
 _APPROVED_DOCUMENTS = {
@@ -667,18 +667,16 @@ def post(url, *, json, headers=None, timeout=None, operation=None, countries=Non
                 _malformed.sanitized_headers if hasattr(_malformed, "sanitized_headers") else _malformed.headers,
                 timezone.now())
             if _malformed.status == 429:
-                raise SourceQuotaExceeded("JustWatch returned HTTP 429", kind="rate_limit", status_code=429)
-        err = SourceFetchStopped("Notte transport response body is missing or malformed")
-        err.__suppress_context__ = True
-        raise err
+                _raise_clean(SourceQuotaExceeded("JustWatch returned HTTP 429", kind="rate_limit", status_code=429))
+        _raise_clean(SourceFetchStopped("Notte transport response body is missing or malformed"))
     if _send_exc is not None:
-        raise _send_exc
+        _raise_clean(_scrub_transport_exception(_send_exc))
 
     attempt["response"] = response
     status = response.status_code
     record_request_budget_response(budget, status, getattr(response, "headers", {}), timezone.now())
     if budget.denied:
-        raise SourceFetchStopped(f"JustWatch refused the request with HTTP {status}")
+        _raise_clean(SourceFetchStopped(f"JustWatch refused the request with HTTP {status}"))
     if status == 429:
-        raise SourceQuotaExceeded("JustWatch returned HTTP 429", kind="rate_limit", status_code=429)
+        _raise_clean(SourceQuotaExceeded("JustWatch returned HTTP 429", kind="rate_limit", status_code=429))
     return response

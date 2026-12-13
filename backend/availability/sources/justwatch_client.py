@@ -69,6 +69,17 @@ def _requests_post(url, json=None, headers=None, timeout=None):
     operation, countries = justwatch_request_scope(json)
     return post(url, operation=operation, countries=countries, json=json, headers=headers, timeout=timeout)
 
+
+def _raise_clean(exc):
+    try:
+        raise exc
+    except Exception:
+        exc.__context__ = None
+        exc.__cause__ = None
+        exc.__suppress_context__ = True
+        exc.__notes__ = []
+        raise
+
 logger = logging.getLogger(__name__)
 
 GRAPHQL_URL = "https://apis.justwatch.com/graphql"
@@ -869,6 +880,9 @@ class JustWatchClient:
         """
         last_error: Optional[BaseException] = None
         _pending_raises = {}
+        from .justwatch_transport import configured_transport_name
+
+        notte_transport = configured_transport_name() == "notte"
         for attempt in range(1, self.retries + 1):
             response = None
             request_exc = None
@@ -876,6 +890,8 @@ class JustWatchClient:
                 response = self._http_post(
                     self.url, json=payload, headers=self.headers, timeout=self.timeout
                 )
+                if getattr(response, "transport_identity", None) == "notte":
+                    notte_transport = True
             except RETRYABLE_TRANSPORT_ERRORS as exc:
                 request_exc = exc
             except (SourceFetchStopped, SourceQuotaExceeded,
@@ -895,6 +911,8 @@ class JustWatchClient:
                     _pending_raises[attempt] = _scrub_transport_exception(exc)
             if request_exc is not None and attempt not in _pending_raises:
                 last_error = _scrub_transport_exception(request_exc)
+                if notte_transport:
+                    break
                 logger.warning(
                     "justwatch_retry label=%s reason=transport attempt=%s/%s",
                     label, attempt, self.retries,
@@ -912,6 +930,10 @@ class JustWatchClient:
                 status = 0
 
             if status in RETRYABLE_STATUS:
+                if notte_transport:
+                    http_fail = JustWatchTransportError(_SCRUBBED_MSG)
+                    _init_clean(http_fail, _SCRUBBED_MSG)
+                    raise http_fail
                 last_error = JustWatchTransportError(
                     f"JustWatch HTTP {status} for {label} "
                     f"(attempt {attempt}/{self.retries})"
@@ -950,12 +972,16 @@ class JustWatchClient:
             raise JustWatchResponseError(
                 "JustWatch returned non-JSON response"
             ) from None
+        envelope = None
+        _decode_failed = False
         try:
             envelope = response.json()
         except Exception:
-            raise JustWatchResponseError(
+            _decode_failed = True
+        if _decode_failed:
+            _raise_clean(JustWatchResponseError(
                 "JustWatch returned undecodable JSON"
-            ) from None
+            ))
         if not isinstance(envelope, dict):
             raise JustWatchResponseError(
                 "JustWatch returned a non-object envelope"

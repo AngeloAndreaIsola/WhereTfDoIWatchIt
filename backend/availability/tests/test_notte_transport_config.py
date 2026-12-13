@@ -22,6 +22,7 @@ from availability.sources.justwatch_client import (
     JustWatchClient,
     JustWatchError,
     JustWatchGraphQLError,
+    JustWatchResponseError,
     JustWatchTransportError,
     ScrubbedQuotaFailure,
     ScrubbedStopFailure,
@@ -486,7 +487,7 @@ class BoundarySafetyTests(SimpleTestCase):
             source.offers_for_countries("node-1", ["NL"])
         _assert_secret_absent(self, ctx.exception, secret)
 
-    def test_b11b_valueerror_scrubbed_at_post_boundary(self):
+    def test_b11b_valueerror_scrubbed_at_send_boundary(self):
         secret = _rand()
         from availability.sources.justwatch_client import SEARCH_TITLES_QUERY
         from availability.sources.justwatch_transport import DirectHTTPTransport
@@ -514,3 +515,235 @@ class BoundarySafetyTests(SimpleTestCase):
                 self._assert_clean_boundary(exc, secret)
             else:
                 self.fail("expected scrubbed failure")
+
+
+def _fake_response(status_code, identity="direct", envelope=None, headers=None):
+    resp = Mock()
+    resp.status_code = status_code
+    resp.transport_identity = identity
+    resp.headers = headers or {"content-type": "application/json"}
+    resp.json = Mock(return_value=envelope if envelope is not None else {"data": {}})
+    return resp
+
+
+class B12Tests(SimpleTestCase):
+    def _client(self, post, retries=3):
+        return JustWatchClient(http_post=post, retries=retries, sleeper=lambda _: None)
+
+    def test_b12_ordinary_notte_single_attempt_on_503(self):
+        secret = _rand()
+        calls = {"n": 0}
+
+        def post(url, json=None, headers=None, timeout=None):
+            calls["n"] += 1
+            return _fake_response(503, "notte", headers={"content-type": "application/json", "x-secret": secret})
+
+        client = self._client(post)
+        with self.assertRaises(JustWatchTransportError) as ctx:
+            client._execute({}, "search")
+        self.assertEqual(calls["n"], 1)
+        self.assertIs(type(ctx.exception), JustWatchTransportError)
+        self.assertEqual(str(ctx.exception), "scrubbed transport failure")
+        _assert_secret_absent(self, ctx.exception, secret)
+        self.assertIsNone(ctx.exception.__context__)
+        self.assertIsNone(ctx.exception.__cause__)
+
+    def test_b12_ordinary_notte_single_attempt_on_connection_error(self):
+        import os
+        secret = _rand()
+        calls = {"n": 0}
+
+        def post(url, json=None, headers=None, timeout=None):
+            calls["n"] += 1
+            raise requests.ConnectionError(secret)
+
+        client = self._client(post)
+        with patch.dict("os.environ", {"AVAILABILITY_EGRESS": "notte"}):
+            with self.assertRaises(Exception) as ctx:
+                client._execute({}, "search")
+        self.assertEqual(calls["n"], 1)
+        _assert_secret_absent(self, ctx.exception, secret)
+        self.assertIsNone(ctx.exception.__context__)
+        self.assertIsNone(ctx.exception.__cause__)
+
+    def test_b12_direct_retries_transient_within_budget_then_succeeds(self):
+        calls = {"n": 0}
+
+        def post(url, json=None, headers=None, timeout=None):
+            calls["n"] += 1
+            if calls["n"] < 3:
+                return _fake_response(503, "direct")
+            return _fake_response(200, "direct", {"data": {"ok": True}})
+
+        client = self._client(post)
+        self.assertEqual(client._execute({}, "search"), {"ok": True})
+        self.assertEqual(calls["n"], 3)
+
+
+class B14Tests(SimpleTestCase):
+    def _assert_b14_boundary(self, exc, secret):
+        self.assertIsInstance(exc, JustWatchResponseError)
+        self.assertIsNone(exc.__cause__)
+        self.assertIsNone(exc.__context__)
+        self.assertTrue(exc.__suppress_context__)
+        self.assertEqual(getattr(exc, "__notes__", []), [])
+        _assert_secret_absent(self, exc, secret)
+
+    def test_b14_decoder_context_none_with_secret_in_bad_json(self):
+        secret = _rand()
+
+        class BadJson:
+            headers = {"content-type": "application/json"}
+            status_code = 200
+
+            def json(self):
+                raise ValueError(f"bad json near {secret}")
+
+        with self.assertRaises(JustWatchResponseError) as ctx:
+            JustWatchClient._parse_envelope(BadJson(), "search")
+        self._assert_b14_boundary(ctx.exception, secret)
+        self.assertEqual(str(ctx.exception), "JustWatch returned undecodable JSON")
+
+    def test_b14_decoder_context_none_inside_active_except(self):
+        secret = _rand()
+
+        class BadJson:
+            headers = {"content-type": "application/json"}
+            status_code = 200
+
+            def json(self):
+                raise ValueError(f"bad json near {secret}")
+
+        caught = None
+        try:
+            try:
+                raise RuntimeError(f"caller {secret}")
+            except RuntimeError:
+                JustWatchClient._parse_envelope(BadJson(), "search")
+        except JustWatchResponseError as exc:
+            caught = exc
+        self.assertIsNotNone(caught)
+        self._assert_b14_boundary(caught, secret)
+
+    def test_b14_valid_envelope_still_decodes(self):
+        good = _fake_response(200, "direct", {"data": {"ok": True}})
+        self.assertEqual(JustWatchClient._parse_envelope(good, "search"), {"ok": True})
+
+
+class B13PostBoundaryTests(TestCase):
+    def setUp(self):
+        from tracker.tests.availability_factories import reviewed_test_sources
+        reviewed_test_sources(slugs=["justwatch"])
+        from availability.sources.justwatch_client import SEARCH_TITLES_QUERY
+        self.payload = {
+            "query": SEARCH_TITLES_QUERY,
+            "operationName": "GetSearchTitles",
+            "variables": {"country": "NL"},
+        }
+        self.url = "https://apis.justwatch.com/graphql"
+
+    def _budget(self):
+        budget, _ = JustWatchRequestBudget.objects.get_or_create(
+            evidence_reference="synthetic-test-justwatch")
+        return budget
+
+    def _call_post(self, effective, budget):
+        from availability.sources import justwatch_transport as jt
+
+        with patch.object(jt, "get_transport", return_value=effective), \
+             patch.object(jt, "_reserve", return_value=budget) as reserve, \
+             patch.object(jt, "record_request_budget_response") as recorder:
+            try:
+                jt.post(self.url, json=self.payload, headers={}, timeout=5,
+                        operation="search", countries=["NL"])
+            except Exception as exc:
+                return exc, reserve, recorder
+            self.fail("expected post() to raise")
+
+    def _assert_b13_boundary(self, exc, secret):
+        self.assertIsNone(exc.__cause__)
+        self.assertIsNone(exc.__context__)
+        self.assertTrue(exc.__suppress_context__)
+        self.assertEqual(getattr(exc, "__notes__", []), [])
+        _assert_secret_absent(self, exc, secret)
+        rendered = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+        self.assertNotIn(secret, rendered)
+
+    def test_b13_post_scrubs_secret_bearing_stop(self):
+        secret = _rand()
+        budget = self._budget()
+        from availability.sources.justwatch_transport import AvailabilityTransport
+
+        class BadTransport(AvailabilityTransport):
+            def _send(self, request):
+                raise SourceFetchStopped(secret)
+
+        exc, reserve, recorder = self._call_post(BadTransport(), budget)
+        self.assertIsInstance(exc, SourceFetchStopped)
+        self.assertIs(type(exc), ScrubbedStopFailure)
+        self._assert_b13_boundary(exc, secret)
+        reserve.assert_called_once()
+        recorder.assert_not_called()
+
+    def test_b13_post_scrubs_secret_bearing_quota(self):
+        secret = _rand()
+        budget = self._budget()
+        from availability.sources.justwatch_transport import AvailabilityTransport
+
+        class BadTransport(AvailabilityTransport):
+            def _send(self, request):
+                raise SourceQuotaExceeded(secret, kind="rate_limit")
+
+        exc, reserve, recorder = self._call_post(BadTransport(), budget)
+        self.assertIs(type(exc), ScrubbedQuotaFailure)
+        self.assertEqual(exc.kind, "rate_limit")
+        self._assert_b13_boundary(exc, secret)
+        reserve.assert_called_once()
+        recorder.assert_not_called()
+
+    def test_b13_post_scrubs_plain_and_subclass_valueerror(self):
+        from availability.sources.justwatch_transport import AvailabilityTransport
+
+        class HostileValueError(ValueError):
+            pass
+
+        for factory in (lambda s: ValueError(s), lambda s: HostileValueError(s)):
+            secret = _rand()
+            budget = self._budget()
+
+            class BadTransport(AvailabilityTransport):
+                def _send(self, request):
+                    raise factory(secret)
+
+            exc, reserve, recorder = self._call_post(BadTransport(), budget)
+            self.assertNotIsInstance(exc, ValueError)
+            self.assertIs(type(exc), ScrubbedTransportFailure)
+            self._assert_b13_boundary(exc, secret)
+            reserve.assert_called_once()
+            recorder.assert_not_called()
+
+    def test_b13_post_context_none_inside_active_except(self):
+        secret = _rand()
+        budget = self._budget()
+        from availability.sources.justwatch_transport import AvailabilityTransport
+
+        class BadTransport(AvailabilityTransport):
+            def _send(self, request):
+                raise SourceFetchStopped(secret)
+
+        from availability.sources import justwatch_transport as jt
+
+        caught = None
+        try:
+            try:
+                raise RuntimeError(f"caller {secret}")
+            except RuntimeError:
+                with patch.object(jt, "get_transport", return_value=BadTransport()), \
+                     patch.object(jt, "_reserve", return_value=budget):
+                    jt.post(self.url, json=self.payload, headers={}, timeout=5,
+                            operation="search", countries=["NL"])
+        except SourceFetchStopped as exc:
+            caught = exc
+        self.assertIsNotNone(caught)
+        self.assertIsNone(caught.__context__)
+        _assert_secret_absent(self, caught, secret)
