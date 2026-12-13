@@ -45,8 +45,8 @@ CURRENT_MANIFEST_DIGEST = "d7308681ae99376352eeedf9d271e63fa2a6e02e63a6e801d7e9b
 
 # The pinned Notte GraphQL passthrough function used by #246 (NOT the older
 # "country offers" probe function, which would bypass the document pin).
-NOTTE_FUNCTION_ID = "09303f5b-32b0-4fc3-8ae9-332838cbc53b"
-NOTTE_FUNCTION_VERSION = "v20261201_085723"
+NOTTE_FUNCTION_ID = "0c57b182-2f85-4bc5-b9a7-e4a2f7ee0963"
+NOTTE_FUNCTION_VERSION = "v20261213_135620"
 NOTTE_COHORT_PERMISSION_KEY = f"{PERMISSION_KEY}:notte:issue97-cohort"
 NOTTE_COHORT_REFERENCE_PREFIX = "issue97-notte-cohort:"
 NOTTE_FUNCTIONS_ORIGIN = "https://api.notte.cc"

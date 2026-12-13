@@ -973,3 +973,21 @@ class B14GraphQLContextTests(SimpleTestCase):
         self.assertIsNone(caught.__context__)
         self.assertTrue(caught.__suppress_context__)
         _assert_secret_absent(self, caught, secret)
+
+
+class OrgPassthroughRepinTests(SimpleTestCase):
+    """F-1 regression: org recreation identity pinned; country-offers contract unchanged."""
+
+    def test_source_permissions_pinned_to_org_passthrough(self):
+        from availability.services import source_permissions
+        from availability.services import notte_global_contract
+        from availability.sources import justwatch_transport
+
+        self.assertEqual(source_permissions.NOTTE_FUNCTION_ID, "0c57b182-2f85-4bc5-b9a7-e4a2f7ee0963")
+        self.assertEqual(source_permissions.NOTTE_FUNCTION_VERSION, "v20261213_135620")
+        self.assertEqual(source_permissions.NOTTE_FUNCTIONS_PATH, "/functions/0c57b182-2f85-4bc5-b9a7-e4a2f7ee0963")
+        self.assertEqual(justwatch_transport.NOTTE_GQL_PASSTHROUGH_FUNCTION_ID, "0c57b182-2f85-4bc5-b9a7-e4a2f7ee0963")
+        self.assertEqual(justwatch_transport.NOTTE_GQL_PASSTHROUGH_FUNCTION_VERSION, "v20261213_135620")
+        self.assertNotEqual(source_permissions.NOTTE_FUNCTION_ID, notte_global_contract.FUNCTION_ID)
+        self.assertEqual(notte_global_contract.FUNCTION_ID, "fe1b97b6-4d60-4371-ab9c-5a52f4f2d973")
+        self.assertEqual(notte_global_contract.FUNCTION_VERSION, "v20261124_150434")

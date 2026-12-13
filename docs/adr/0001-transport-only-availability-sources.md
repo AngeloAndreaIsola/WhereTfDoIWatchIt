@@ -27,7 +27,7 @@ There is **an existing working Notte passthrough transport** in `#246` (`backend
 ## 3. Existing Notte passthrough transport
 
 `backend/availability/sources/justwatch_transport.py`:
-- Pinned function: `NOTTE_GQL_PASSTHROUGH_FUNCTION_ID = "09303f5b-32b0-4fc3-8ae9-332838cbc53b"`, version `v20261201_085723`.
+- Pinned function: `NOTTE_GQL_PASSTHROUGH_FUNCTION_ID = "0c57b182-2f85-4bc5-b9a7-e4a2f7ee0963"`, version `v20261213_135620` (organization re-creation; supersedes legacy `09303f5b-32b0-4fc3-8ae9-332838cbc53b` / `v20261201_085723` — see `docs/audits/issue97/notte-org-recreation-20261213.md`).
 - `EGRESS_MODE` switches between `direct` (HTTP) and Notte passthrough.
 - `_invoke_notte_gql_passthrough(search_titles_query, variables, ...)` returns `{status, body}` with body = raw GraphQL JSON untouched.
 - Fails closed if deployed function differs.

@@ -64,8 +64,8 @@ class TransportAbstractionTests(TestCase):
             "destination": "https://apis.justwatch.com/graphql",
             "json_payload": {"query": SEARCH_TITLES_QUERY, "operationName": "GetSearchTitles", "variables": {"country": "NL"}},
             "operation": "search",
-            "function_id": "09303f5b-32b0-4fc3-8ae9-332838cbc53b",
-            "function_version": "v20261201_085723",
+            "function_id": "0c57b182-2f85-4bc5-b9a7-e4a2f7ee0963",
+            "function_version": "v20261213_135620",
         }
         with patch.dict("os.environ", {"NOTTE_API_KEY": "test-credential"}), \
                 patch("notte_sdk.NotteClient") as mock_client_cls:
@@ -140,14 +140,14 @@ class NotteSDKRetryTests(SimpleTestCase):
             "operation": "search",
         }
 
-        function_id = "09303f5b-32b0-4fc3-8ae9-332838cbc53b"
+        function_id = "0c57b182-2f85-4bc5-b9a7-e4a2f7ee0963"
 
         def refused(_, request, **kwargs):
             if request.method == "GET":
                 return httpx.Response(200, request=request, json={
                     "function_id": function_id, "created_at": "2026-12-01T00:00:00Z",
-                    "updated_at": "2026-12-01T00:00:00Z", "latest_version": "v20261201_085723",
-                    "versions": ["v20261201_085723"], "status": "active",
+                    "updated_at": "2026-12-01T00:00:00Z", "latest_version": "v20261213_135620",
+                    "versions": ["v20261213_135620"], "status": "active",
                     "url": "https://example.test/unused",
                 })
             return httpx.Response(503, headers={"Retry-After": "0"}, request=request, json={"detail": "fixture"})

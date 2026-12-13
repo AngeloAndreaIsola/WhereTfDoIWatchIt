@@ -1,0 +1,118 @@
+{
+  "record_type": "notte_org_function_recreation",
+  "record_date_utc": "2026-12-13T13:56:20.761100Z",
+  "base_commit": "8bd612ebed8bd0639e5855e953be302ea3d5f1c8",
+  "workspace_scope": "organization",
+  "workspace_scope_evidence": {
+    "pre_create_function_count": 0,
+    "legacy_09303_absent": true
+  },
+  "legacy_function": {
+    "function_id": "09303f5b-32b0-4fc3-8ae9-332838cbc53b",
+    "name": "JustWatch GraphQL Passthrough",
+    "latest_version": "v20261201_085723",
+    "ownership": "personal"
+  },
+  "new_org_function": {
+    "function_id": "0c57b182-2f85-4bc5-b9a7-e4a2f7ee0963",
+    "workflow_id": "0c57b182-2f85-4bc5-b9a7-e4a2f7ee0963",
+    "slug": "justwatch-graphql-passthrough-ag3m",
+    "name": "JustWatch GraphQL Passthrough",
+    "description": "Passthrough",
+    "latest_version": "v20261213_135620",
+    "versions": ["v20261213_135620"],
+    "created_at": "2026-12-13T13:56:20.761100Z",
+    "updated_at": "2026-12-13T13:56:20.761100Z",
+    "status": "active",
+    "source": "python-sdk",
+    "sdk_generation": "v19",
+    "upload_sdk_version": "1.10.20",
+    "default_runtime": "standard",
+    "domain": "justwatch.com",
+    "self_healing": false,
+    "required_secrets": [],
+    "published": false,
+    "shared": false,
+    "deletion_protected": false,
+    "expected_errors": [],
+    "schedules": [],
+    "variables": [
+      {"name": "query", "type": "str", "default": "\"\""},
+      {"name": "variables", "type": "dict | None", "default": "null"}
+    ]
+  },
+  "source_artifact": {
+    "sha256_uploaded": "3312c2c08dd560285299b57f77f83b0e7e9bb3a74ae7b07bd978c453cb312768",
+    "size_bytes": 1901,
+    "status": "ACTIVE/unpublished/unexecuted",
+    "stored_source_matches_uploaded": true,
+    "custody": "source retained in restricted local custody; hash/summary only in public record",
+    "behavioral_summary": "single run(query,variables); Session(proxies=True, solve_captchas=True); goto + evaluate_js fetch POST https://apis.justwatch.com/graphql; returns {status,body,headers}; no LLM/retries/credentials; faithful minimal reconstruction, verbatim legacy unavailable",
+    "classification": "reconstructed passthrough source contains no credentials/secrets/provider payloads (already-known behavior), published here only as hash+summary by policy",
+    "equivalence": "behavioral-equivalent-by-spec, NOT byte/runtime-proven vs legacy (verbatim unavailable)",
+    "note": "Verbatim legacy source was not available; this is a faithful minimal reconstruction from the sanitized behavioral description in notte-self-healing-assessment-20261210.md section 27."
+  },
+  "create_cost": {
+    "plan_type": "free",
+    "function_usage_cost_before": 0.0,
+    "function_usage_cost_after": 0.0,
+    "total_cost_after": 0.0,
+    "balance_before": 5.9198,
+    "balance_after": 5.9198,
+    "usage_limit_exceeded": false,
+    "billing_model_evidence": {
+      "metered_sources": ["browser hours", "residential proxy GB", "Function runtime hours", "model calls"],
+      "creation_is_metered_source": false,
+      "sources": [
+        "https://docs.notte.cc/docs/platform/pricing.md",
+        "https://docs.notte.cc/docs/platform/billing.md",
+        "https://docs.notte.cc/docs/resources/control-your-spend.md"
+      ]
+    }
+  },
+  "f1_repin_record_only": {
+    "applied": false,
+    "supersession": "Superseded in part: PR #252 (1969b79bbf6d6667621490554f418cf54f5a0503 + docs-custody follow-up) applies the F-1 re-pin recorded above. Earlier statements in this record describe pre-repin intent.",
+    "passthrough_pin_target": {
+      "file": "backend/availability/services/source_permissions.py",
+      "lines": [48, 49],
+      "current": {
+        "NOTTE_FUNCTION_ID": "09303f5b-32b-4fc3-8ae9-332838cbc53b",
+        "NOTTE_FUNCTION_VERSION": "v20261201_085723"
+      },
+      "proposed": {
+        "NOTTE_FUNCTION_ID": "0c57b182-2f85-4bc5-b9a7-e4a2f7ee0963",
+        "NOTTE_FUNCTION_VERSION": "v20261213_135620"
+      },
+      "derived_sites_inherit": [
+        "backend/availability/services/source_permissions.py:53 NOTTE_FUNCTIONS_PATH",
+        "backend/availability/services/source_permissions.py:55-58 NOTTE_FUNCTIONS_CALLS",
+        "backend/availability/services/source_permissions.py:140",
+        "backend/availability/services/source_permissions.py:158",
+        "backend/availability/services/source_permissions.py:258 transport_endpoint",
+        "backend/availability/sources/justwatch_transport.py:56-57 aliases"
+      ]
+    },
+    "explicitly_out_of_scope": {
+      "file": "backend/availability/services/notte_global_contract.py",
+      "lines": [26, 27],
+      "current": {
+        "FUNCTION_ID": "fe1b97b6-4d60-4371-ab9c-5a52f4f2d973",
+        "FUNCTION_VERSION": "v20261124_150434"
+      },
+      "reason": "Different function (older 'country offers' probe). source_permissions.py:45-47 explicitly says the pinned GraphQL passthrough is NOT this function. Do not repoint to the passthrough."
+    }
+  },
+  "mutations_performed": [
+    "POST /functions/ (create; source upload) -- authorized create-only"
+  ],
+  "mutations_not_performed": [
+    "function run / create_run",
+    "publish / share",
+    "self-healing enable or trigger",
+    "schedule create",
+    "metadata_update",
+    "delete / rollback / fork",
+    "JustWatch or provider data calls"
+  ]
+}
