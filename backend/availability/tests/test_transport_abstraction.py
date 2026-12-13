@@ -67,7 +67,8 @@ class TransportAbstractionTests(TestCase):
             "function_id": "09303f5b-32b0-4fc3-8ae9-332838cbc53b",
             "function_version": "v20261201_085723",
         }
-        with patch("notte_sdk.NotteClient") as mock_client_cls:
+        with patch.dict("os.environ", {"NOTTE_API_KEY": "test-credential"}), \
+                patch("notte_sdk.NotteClient") as mock_client_cls:
             mock_run = Mock()
             mock_run.result = {"status": 200, "body": {"data": {"__typename": "Query"}}, "headers": {}}
             mock_client_cls.return_value.Function.return_value.run.return_value = mock_run

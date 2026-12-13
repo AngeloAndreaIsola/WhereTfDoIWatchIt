@@ -60,12 +60,25 @@ from typing import Any, Optional
 
 import requests
 
+from .base import SourceFetchStopped, SourceQuotaExceeded
+
 
 def _requests_post(url, json=None, headers=None, timeout=None):
     from .justwatch_transport import justwatch_request_scope, post
 
     operation, countries = justwatch_request_scope(json)
     return post(url, operation=operation, countries=countries, json=json, headers=headers, timeout=timeout)
+
+
+def _raise_clean(exc):
+    try:
+        raise exc
+    except Exception:
+        exc.__context__ = None
+        exc.__cause__ = None
+        exc.__suppress_context__ = True
+        exc.__notes__ = []
+        raise
 
 logger = logging.getLogger(__name__)
 
@@ -398,11 +411,36 @@ class JustWatchTransportError(JustWatchError):
 
 
 class JustWatchGraphQLError(JustWatchError):
-    """The API answered 2xx with a populated ``errors`` array."""
+    """The API answered 2xx with a populated ``errors`` array.
+
+    B11: provider-controlled message strings are never retained. Only
+    validated static metadata survives: ``_page_too_large`` (bool) computed
+    from markers at construction, and ``errors=[]`` for backward reads.
+    """
 
     def __init__(self, errors: Any):
-        self.errors = errors
-        super().__init__(f"JustWatch GraphQL error: {errors}")
+        computed = False
+        if errors == "page_too_large" or errors == "PAGE_TOO_LARGE":
+            computed = True
+        elif isinstance(errors, list):
+            for error in errors:
+                if isinstance(error, dict):
+                    raw = error.get("message", "")
+                    text = raw if isinstance(raw, str) else ""
+                else:
+                    text = str(error) if isinstance(error, str) else ""
+                if any(marker in text.lower() for marker in PAGE_TOO_LARGE_MARKERS):
+                    computed = True
+                    break
+        elif isinstance(errors, str):
+            computed = any(marker in errors.lower() for marker in PAGE_TOO_LARGE_MARKERS)
+        self._page_too_large = bool(computed)
+        self.errors = []
+        super().__init__("JustWatch GraphQL error")
+        self.__suppress_context__ = True
+        self.__cause__ = None
+        self.__context__ = None
+        self.__notes__ = []
 
     @property
     def page_too_large(self) -> bool:
@@ -414,16 +452,96 @@ class JustWatchGraphQLError(JustWatchError):
         partition has no titles" would silently truncate a catalogue, so the
         condition is surfaced explicitly and handled by clamping the page.
         """
-        messages = self.errors if isinstance(self.errors, list) else [self.errors]
-        for error in messages:
-            text = error.get("message", "") if isinstance(error, dict) else str(error)
-            if any(marker in text.lower() for marker in PAGE_TOO_LARGE_MARKERS):
-                return True
+        stored = getattr(self, "_page_too_large", None)
+        if stored is not None:
+            return bool(stored)
+        if getattr(self, "errors", None) == "page_too_large":
+            return True
         return False
 
 
 class JustWatchResponseError(JustWatchError):
     """A 2xx response whose body is not the JSON envelope we require."""
+
+
+# B9: app-owned scrubber with disjoint single-lineage categories. Consumer
+# map (pre-scrub semantics): justwatch.py collector catches only
+# JustWatchError -> fetch error; refresh_requests.py:1179 quota path and
+# bulk_refresh.py:673 catch SourceQuotaExceeded; refresh_requests.py:1258
+# checks SourceFetchStopped (+RequestException for manual); Stage D runner
+# (issue97_stage_d_runner.py:461) catches (RequestException, SourceFetchStopped)
+# as unconfirmed-send; cohort runners catch SourceFetchStopped/JustWatchError.
+# A connection fault is therefore ONLY a transport failure, never quota/stop.
+# Scrubber: 3 classes (~35 lines). No catch-all multi-inheritance.
+_SCRUBBED_MSG = "scrubbed transport failure"
+_CATEGORIES = frozenset({"timeout", "connection_error", "requests_error", "os_error", "unknown"})
+
+
+def _init_clean(exc, msg):
+    Exception.__init__(exc, msg)
+    exc.__suppress_context__ = True
+    exc.__cause__ = None
+    exc.__context__ = None
+    exc.__notes__ = []
+
+
+class ScrubbedTransportFailure(JustWatchTransportError):
+    """Scrubbed ordinary transport failure (retryable lineage only)."""
+
+    def __init__(self, *, category: str = "unknown"):
+        self.category = category if category in _CATEGORIES else "unknown"
+        _init_clean(self, _SCRUBBED_MSG)
+
+
+class ScrubbedStopFailure(SourceFetchStopped):
+    """Scrubbed explicit-stop/denied/ambiguous attempt (stop lineage only)."""
+
+    def __init__(self, *, category: str = "unknown"):
+        self.category = category if category in _CATEGORIES else "unknown"
+        _init_clean(self, _SCRUBBED_MSG)
+
+
+class ScrubbedQuotaFailure(SourceQuotaExceeded):
+    """Scrubbed quota refusal (quota lineage only, validated kind)."""
+
+    def __init__(self, *, category: str = "unknown", kind: str = "unknown"):
+        self.category = category if category in _CATEGORIES else "unknown"
+        safe_kind = kind if kind in ("plan_quota", "local_budget", "rate_limit", "unknown") else "unknown"
+        SourceQuotaExceeded.__init__(self, _SCRUBBED_MSG, kind=safe_kind)
+        self.__suppress_context__ = True
+        self.__cause__ = None
+        self.__context__ = None
+        self.__notes__ = []
+
+
+def _scrub_transport_exception(exc: BaseException) -> Exception:
+    t = type(exc)
+    if t is SourceQuotaExceeded:
+        kind = getattr(exc, "kind", "unknown")
+        kind = kind if kind in ("plan_quota", "local_budget", "rate_limit", "unknown") else "unknown"
+        return ScrubbedQuotaFailure(kind=kind)
+    if t is SourceFetchStopped:
+        return ScrubbedStopFailure()
+    if t is JustWatchTransportError:
+        failed = JustWatchTransportError(_SCRUBBED_MSG)
+        _init_clean(failed, _SCRUBBED_MSG)
+        return failed
+    if t is ScrubbedTransportFailure:
+        return ScrubbedTransportFailure(category=getattr(exc, "category", "unknown"))
+    if t is ScrubbedStopFailure:
+        return ScrubbedStopFailure(category=getattr(exc, "category", "unknown"))
+    if t is ScrubbedQuotaFailure:
+        return ScrubbedQuotaFailure(category=getattr(exc, "category", "unknown"),
+                                     kind=getattr(exc, "kind", "unknown"))
+    if isinstance(exc, requests.exceptions.Timeout):
+        return ScrubbedTransportFailure(category="timeout")
+    if isinstance(exc, requests.exceptions.ConnectionError):
+        return ScrubbedTransportFailure(category="connection_error")
+    if isinstance(exc, requests.exceptions.RequestException):
+        return ScrubbedTransportFailure(category="requests_error")
+    if isinstance(exc, OSError):
+        return ScrubbedTransportFailure(category="os_error")
+    return ScrubbedTransportFailure(category="unknown")
 
 
 # ---------------------------------------------------------------------------
@@ -761,28 +879,59 @@ class JustWatchClient:
         distinguishable from an empty one).
         """
         last_error: Optional[BaseException] = None
+        _pending_raises = {}
+        from .justwatch_transport import configured_transport_name
+
+        notte_transport = (
+            configured_transport_name() == "notte"
+            or getattr(self._http_post, "transport_identity", None) == "notte"
+            or getattr(self._http_post, "__self__", None) is not None
+            and getattr(self._http_post.__self__, "transport_identity", None) == "notte"
+        )
         for attempt in range(1, self.retries + 1):
+            response = None
+            request_exc = None
             try:
                 response = self._http_post(
                     self.url, json=payload, headers=self.headers, timeout=self.timeout
                 )
+                if getattr(response, "transport_identity", None) == "notte":
+                    notte_transport = True
             except RETRYABLE_TRANSPORT_ERRORS as exc:
-                # Transient by construction: timeouts and connection failures
-                # (including resets and DNS hiccups) are worth another attempt.
-                last_error = exc
+                request_exc = exc
+                if getattr(exc, "transport_identity", None) == "notte":
+                    notte_transport = True
+            except (SourceFetchStopped, SourceQuotaExceeded,
+                    ScrubbedTransportFailure, ScrubbedStopFailure,
+                    ScrubbedQuotaFailure) as exc:
+                _pending_raises[attempt] = _scrub_transport_exception(exc)
+            except requests.RequestException as exc:
+                request_exc = exc
+                _pending_raises[attempt] = _scrub_transport_exception(exc)
+            except JustWatchError as exc:
+                _pending_raises[attempt] = _scrub_transport_exception(exc)
+            except Exception as exc:
+                if getattr(exc, "transport_identity", None) == "notte":
+                    notte_transport = True
+                from availability.services.experiment_runner import ExperimentBlocked
+                if isinstance(exc, ExperimentBlocked):
+                    _pending_raises[attempt] = exc
+                else:
+                    _pending_raises[attempt] = _scrub_transport_exception(exc)
+            if request_exc is not None and attempt not in _pending_raises:
+                last_error = _scrub_transport_exception(request_exc)
+                if notte_transport:
+                    break
                 logger.warning(
-                    "justwatch_retry label=%s reason=transport attempt=%s/%s error=%s",
-                    label, attempt, self.retries, exc,
+                    "justwatch_retry label=%s reason=transport attempt=%s/%s",
+                    label, attempt, self.retries,
                 )
                 if attempt < self.retries:
                     self._sleep_backoff(attempt)
                 continue
-            except requests.RequestException as exc:
-                # Invalid URL/schema and other permanent request problems: the
-                # same call would fail identically, so do not burn the budget.
-                raise JustWatchTransportError(
-                    f"JustWatch transport failed for {label}: {exc}"
-                ) from exc
+            if attempt in _pending_raises:
+                pending = _pending_raises.pop(attempt)
+                raise pending
 
             try:
                 status = int(getattr(response, "status_code", 0))
@@ -790,6 +939,10 @@ class JustWatchClient:
                 status = 0
 
             if status in RETRYABLE_STATUS:
+                if notte_transport:
+                    http_fail = JustWatchTransportError(_SCRUBBED_MSG)
+                    _init_clean(http_fail, _SCRUBBED_MSG)
+                    raise http_fail
                 last_error = JustWatchTransportError(
                     f"JustWatch HTTP {status} for {label} "
                     f"(attempt {attempt}/{self.retries})"
@@ -803,18 +956,14 @@ class JustWatchClient:
                 continue
 
             if status >= 400:
-                # 4xx other than 429: the request itself is wrong. Retrying it
-                # reproduces the same answer and only burns the budget.
-                raise JustWatchTransportError(
-                    f"JustWatch HTTP {status} for {label}: {_body_hint(response)}"
-                )
+                http_fail = JustWatchTransportError(_SCRUBBED_MSG)
+                _init_clean(http_fail, _SCRUBBED_MSG)
+                raise http_fail
 
             return self._parse_envelope(response, label)
 
-        raise JustWatchTransportError(
-            f"JustWatch transport failed for {label} after {self.retries} attempts: "
-            f"{last_error}"
-        ) from last_error
+        final = _scrub_transport_exception(last_error) if last_error is not None else ScrubbedTransportFailure()
+        raise final
 
     def _sleep_backoff(self, attempt):
         # Exponential with jitter: bounded, and not synchronised across
@@ -830,26 +979,37 @@ class JustWatchClient:
                            or headers.get("Content-Type", ""))
         if "json" not in content_type.lower():
             raise JustWatchResponseError(
-                f"JustWatch returned non-JSON for {label}: "
-                f"content-type={content_type!r} body={_body_hint(response)}"
-            )
+                "JustWatch returned non-JSON response"
+            ) from None
+        envelope = None
+        _decode_failed = False
         try:
             envelope = response.json()
-        except Exception as exc:  # noqa: BLE001 - any decode failure is the same class
-            raise JustWatchResponseError(
-                f"JustWatch returned undecodable JSON for {label}: {exc}"
-            ) from exc
+        except Exception:
+            _decode_failed = True
+        if _decode_failed:
+            _raise_clean(JustWatchResponseError(
+                "JustWatch returned undecodable JSON"
+            ))
         if not isinstance(envelope, dict):
             raise JustWatchResponseError(
-                f"JustWatch returned a {type(envelope).__name__} envelope for {label}"
-            )
+                "JustWatch returned a non-object envelope"
+            ) from None
         errors = envelope.get("errors")
         if errors:
-            raise JustWatchGraphQLError(errors)
+            is_large = False
+            for _e in (errors if isinstance(errors, list) else [errors]):
+                _raw = _e.get("message", "") if isinstance(_e, dict) else _e
+                _text = _raw if isinstance(_raw, str) else ""
+                if any(_m in _text.lower() for _m in PAGE_TOO_LARGE_MARKERS):
+                    is_large = True
+                    break
+            graphql_err = JustWatchGraphQLError("page_too_large" if is_large else "")
+            _raise_clean(graphql_err)
         if "data" not in envelope:
             raise JustWatchResponseError(
-                f"JustWatch response for {label} has neither data nor errors"
-            )
+                "JustWatch response has neither data nor errors"
+            ) from None
         return envelope.get("data") or {}
 
 

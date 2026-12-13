@@ -76,6 +76,9 @@ def _receipt(**overrides):
 class T3bBehavioralTests(TransactionTestCase):
     def setUp(self):
         reviewed_test_sources(slugs=["justwatch"])
+        _env = patch.dict("os.environ", {"NOTTE_API_KEY": "synthetic-test-key"})
+        _env.start()
+        self.addCleanup(_env.stop)
 
     def _broker_source(self, receipt):
         source = Source.objects.get(slug="justwatch")

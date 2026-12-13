@@ -226,13 +226,15 @@ class JustWatchTransportTests(SimpleTestCase):
         self.assertEqual(len(seen), 2, "a timeout must be retried")
 
     def test_exhausted_connection_errors_raise_with_cause(self):
+        # B3: provider-controlled cause must never leak; scrubbed type only.
         error = requests.exceptions.ConnectionError("still down")
         client, seen, sleeps = self.build_with_sleeps(error, error, error)
         with self.assertRaises(JustWatchTransportError) as ctx:
             client.catalogue_titles(country="NL", count=10)
         self.assertEqual(len(seen), 3, "the retry budget is bounded at 3")
         self.assertEqual(len(sleeps), 2, "no sleep after the final attempt")
-        self.assertIs(ctx.exception.__cause__, error)
+        self.assertIsNone(ctx.exception.__cause__)
+        self.assertNotIn("still down", str(ctx.exception))
 
     def test_retryable_status_exhaustion_keeps_a_cause(self):
         client, seen, _ = self.build_with_sleeps(
@@ -243,7 +245,7 @@ class JustWatchTransportTests(SimpleTestCase):
         with self.assertRaises(JustWatchTransportError) as ctx:
             client.catalogue_titles(country="NL", count=10)
         self.assertEqual(len(seen), 3)
-        self.assertIsNotNone(ctx.exception.__cause__)
+        self.assertIsNone(ctx.exception.__cause__)
 
     def test_permanent_request_error_is_not_retried(self):
         error = requests.exceptions.InvalidURL("bad url")
@@ -252,7 +254,8 @@ class JustWatchTransportTests(SimpleTestCase):
             client.catalogue_titles(country="NL", count=10)
         self.assertEqual(len(seen), 1, "a permanent request error must not retry")
         self.assertEqual(sleeps, [])
-        self.assertIs(ctx.exception.__cause__, error)
+        self.assertIsNone(ctx.exception.__cause__)
+        self.assertIsNot(ctx.exception, error)
 
     def test_connection_error_does_not_become_an_empty_catalogue(self):
         error = requests.exceptions.ConnectionError("down")
