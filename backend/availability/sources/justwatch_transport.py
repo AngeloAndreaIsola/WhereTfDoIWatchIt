@@ -587,9 +587,15 @@ def configured_transport_name():
 
 
 def get_transport(selected_transport: Optional[str] = None) -> AvailabilityTransport:
-    """Select transport explicitly; no automatic fallback between transports."""
+    """Select transport explicitly; no automatic fallback between transports.
+
+    ``selfhosted`` is an operational alias for the trusted direct route. It
+    selects the existing :class:`DirectHTTPTransport` (no second subclass) so
+    operations/audit can distinguish the route from ``notte`` while admission
+    still treats it exactly like ``direct`` (``intermediary is None``).
+    """
     transport_choice = (selected_transport or configured_transport_name()).strip().lower()
-    if transport_choice == "direct":
+    if transport_choice in ("direct", "selfhosted"):
         return DirectHTTPTransport()
     elif transport_choice == "notte":
         return NotteFunctionTransport()

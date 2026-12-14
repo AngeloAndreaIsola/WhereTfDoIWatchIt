@@ -13,6 +13,7 @@ and Notte evidence never creates or renews authorization.
 
 import os
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from math import isfinite
 from typing import Mapping
@@ -64,6 +65,53 @@ _DEV_COUNTRIES = frozenset({"NL"})
 _DEV_OPERATIONS = frozenset({"search", "seasons"})
 _DEV_MAX_REQUESTS = 40
 _DEV_MIN_INTERVAL_SECONDS = 5.0
+
+# Zero-external-cost slice policy (#97 Phase B). Only the trusted self-hosted
+# direct JustWatch route is free; metered third-party APIs and unknown slugs are
+# denied at admission before any reservation or egress. A "free" class never
+# relaxes quota, pacing, or reviewed permission — those gates run regardless.
+COST_FREE = "free"
+COST_METERED = "metered"
+COST_UNKNOWN = "unknown"
+_ZERO_COST_SOURCES = frozenset({"justwatch"})
+_METERED_SOURCES = frozenset({"watchmode", "streaming_availability"})
+
+
+@dataclass(frozen=True)
+class CostPolicy:
+    source_slug: str
+    cost_class: str
+    allowed: bool
+    reason: str
+
+
+def resolve_cost_policy(source_slug):
+    """Classify a source's outbound cost, failing closed for anything not free."""
+    slug = source_slug.strip().lower() if isinstance(source_slug, str) else ""
+    if slug in _ZERO_COST_SOURCES:
+        return CostPolicy(
+            slug, COST_FREE, True,
+            "trusted self-hosted route; no metered provider",
+        )
+    if slug in _METERED_SOURCES:
+        return CostPolicy(
+            slug, COST_METERED, False,
+            "metered third-party API is outside the zero-cost slice",
+        )
+    return CostPolicy(
+        slug, COST_UNKNOWN, False,
+        "unknown cost class is denied by default",
+    )
+
+
+def require_zero_cost(source_slug):
+    """Admission gate: return the policy or raise before any reservation/egress."""
+    policy = resolve_cost_policy(source_slug)
+    if not policy.allowed:
+        from availability.sources.base import SourceFetchStopped
+
+        raise SourceFetchStopped(f"Source cost policy denied: {policy.reason}")
+    return policy
 
 
 def _current_manifest_digest():
