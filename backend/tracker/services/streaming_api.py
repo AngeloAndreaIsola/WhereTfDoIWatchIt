@@ -52,8 +52,9 @@ class UpstreamTitleNotFound(Exception):
 
 RAPIDAPI_HOST = "streaming-availability.p.rapidapi.com"
 DEFAULT_TIMEOUT = 15
-# Rent/buy excluded by design. Accept source-reported ads/addon classes.
-ALLOWED_OFFER_TYPES = {"subscription", "free", "addon", "ads", "free_with_ads"}
+# Rent/buy excluded by design. Accept source-reported ads as free-with-ads;
+# addon remains excluded from this subscription/free-focused client.
+ALLOWED_OFFER_TYPES = {"subscription", "free", "ads", "free_with_ads", "avod"}
 
 
 def normalize_offer_type(raw_offer_type: str) -> str:

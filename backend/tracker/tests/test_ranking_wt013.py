@@ -302,12 +302,16 @@ class RankingWT013Tests(SimpleTestCase):
         self.assertEqual(ranked[1].service, "Netflix")
 
         # 2. Test access.py resolve_title ordering / agreement:
+        # G2: scraped offers are not auto-entitled; best accessible offer is
+        # the official one even when ranking preference favors unofficial.
         from tracker.services.access import build_explicit_access
         access = build_explicit_access(["netflix", "scrapedone"])
         res = resolve_title(None, [o_official, o_unofficial], pref, access=access, current_country="US", provider_map={})
-        # best_offer should agree with rank_offers:
         self.assertIsNotNone(res.best_offer)
-        self.assertEqual(res.best_offer.service, "ScrapedOne")
+        self.assertEqual(res.best_offer.service, "Netflix")
+        scraped = [o for o in res.offers if o.service == "ScrapedOne"][0]
+        self.assertFalse(scraped.is_entitled)
+        self.assertEqual(scraped.entitlement.reason, "SOURCE_REPORTED")
 
     def test_local_coverage_precedes_vpn_in_title_projection(self):
         """The raw ranking may favor a VPN row while local coverage wins for a title."""
