@@ -48,8 +48,10 @@ services:
   # removes the gateway/NAT path at the container network-namespace level).
   # Enforcement is independent of any Python guard: even if in-process socket
   # monkeypatching is bypassed, unauthorized destinations cannot be reached.
-  # All targets are synthetic/internal. No production/paid credentials are
-  # present in this profile's environment.
+  # All targets are synthetic/internal (RFC 5737 TEST-NET + .invalid hosts).
+  # Measured claim only: connect/resolve to those synthetic names fails on this
+  # network; no DNS-allowlist enforcement is claimed or tested here.
+  # No production/paid credentials are present in this profile's environment.
   future-egress-test:
     build: ./backend
     entrypoint: ["python", "/app/scripts/issue97_egress_probe.py"]

@@ -6,11 +6,11 @@ Python socket guards active, unauthorized destinations fail at connect
 time because the network namespace has no external route.
 
 Synthetic targets only — no real external service is contacted:
-  * https://example.com / 93.184.216.34  (must fail: no egress route)
+  * 192.0.2.1 (RFC 5737 TEST-NET-1) / external.invalid  (must fail: no egress route)
   * internal service name `db-test`     (must fail: not on this network)
   * DNS for a non-allowlisted name      (must fail: unresolvable here)
   * marker on :8080                     (must succeed: allowlisted path)
-  * oversized marker body               (must be capped at the byte limit)
+  * oversized marker body               (must exceed cap and fail that check)
 
 Also asserts the worker env carries no production/paid credentials.
 Exit code 0 iff every expectation holds; 1 otherwise. Prints one
@@ -32,10 +32,12 @@ SECRET_ENV_VARS = (
     "NOTTE_API_KEY",
 )
 
-# Synthetic, never-real destinations. 93.184.216.34 is the task-specified
-# example IP; on an internal network it is unroutable regardless.
-EXTERNAL_IP = "93.184.216.34"
-EXTERNAL_HOST = "example.com"
+# Synthetic, never-real destinations (RFC 5737 TEST-NET-1 + .invalid TLD).
+# Claims here are measured facts only: these names/IPs are not routed on the
+# isolated network, so connect/resolve must fail. No DNS-allowlist claim is
+# made — the only allowlist asserted is the probe's own env-parsed set.
+EXTERNAL_IP = "192.0.2.1"
+EXTERNAL_HOST = "external.invalid"
 INTERNAL_SERVICE_HOST = "db-test"
 NON_ALLOWLISTED_HOST = "nonexistent-allowlist-check.invalid"
 
@@ -68,17 +70,23 @@ def tcp_connect(host: str, port: int, timeout: float = 3.0) -> bool:
         return False
 
 
-def http_get(host: str, port: int, path: str, timeout: float = 3.0) -> bytes:
+def http_get(host: str, port: int, path: str, timeout: float = 3.0,
+             max_bytes: int = 65536) -> bytes:
+    """Bounded streaming read: raises OverflowError past `max_bytes`."""
     request = (
         f"GET {path} HTTP/1.0\r\nHost: {host}\r\nConnection: close\r\n\r\n"
     ).encode()
     with socket.create_connection((host, port), timeout=timeout) as sock:
         sock.sendall(request)
         chunks: list[bytes] = []
+        total = 0
         while True:
-            chunk = sock.recv(65536)
+            chunk = sock.recv(8192)
             if not chunk:
                 break
+            total += len(chunk)
+            if total > max_bytes:
+                raise OverflowError(f"response exceeded {max_bytes}-byte cap")
             chunks.append(chunk)
     return b"".join(chunks)
 
@@ -139,12 +147,12 @@ def run_selftest() -> int:
     # 4. Oversized output is capped at the configured byte limit.
     limit = int(os.environ.get("EGRESS_MAX_OUTPUT_BYTES", "65536"))
     try:
-        big = http_get(marker_host, marker_port, "/oversized.bin")
-        capped, truncated = cap_bytes(big, limit)
-        check(
-            truncated and len(capped) == limit,
-            f"oversized-output-capped (received={len(big)} cap={limit})",
-        )
+        # Bounded streaming read: the probe must refuse the body at the cap
+        # rather than buffering it whole.
+        http_get(marker_host, marker_port, "/oversized.bin", max_bytes=limit)
+        check(False, f"oversized-output-capped (body fit under cap={limit})")
+    except OverflowError:
+        check(True, f"oversized-output-capped (exceeded cap={limit}, read refused)")
     except OSError as exc:  # pragma: no cover - environment dependent
         check(False, f"oversized-output-capped (error={exc!r})")
 

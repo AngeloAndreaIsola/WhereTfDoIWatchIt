@@ -56,7 +56,7 @@ class ProbePolicyTests(SimpleTestCase):
     def test_is_allowlisted_is_case_insensitive(self):
         allowlist = {"egress-marker"}
         self.assertTrue(probe.is_allowlisted("EGRESS-MARKER", allowlist))
-        self.assertFalse(probe.is_allowlisted("example.com", allowlist))
+        self.assertFalse(probe.is_allowlisted("external.invalid", allowlist))
         self.assertFalse(probe.is_allowlisted("db-test", allowlist))
 
     def test_credential_env_clean_flags_nonempty_secrets(self):
@@ -77,9 +77,10 @@ class ProbePolicyTests(SimpleTestCase):
         self.assertFalse(truncated)
 
     def test_probe_targets_are_synthetic_only(self):
-        # The hard-coded destinations must stay synthetic/internal.
-        self.assertEqual(probe.EXTERNAL_IP, "93.184.216.34")
-        self.assertEqual(probe.EXTERNAL_HOST, "example.com")
+        # The hard-coded destinations must stay synthetic/internal:
+        # RFC 5737 TEST-NET-1 + .invalid hosts only.
+        self.assertEqual(probe.EXTERNAL_IP, "192.0.2.1")
+        self.assertEqual(probe.EXTERNAL_HOST, "external.invalid")
         self.assertTrue(probe.NON_ALLOWLISTED_HOST.endswith(".invalid"))
         for name in ("JUSTWATCH_API_KEY", "NOTTE_API_KEY"):
             self.assertIn(name, probe.SECRET_ENV_VARS)
