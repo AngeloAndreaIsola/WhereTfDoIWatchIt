@@ -15,11 +15,16 @@ from tracker.models import Movie, Preference
 
 class EntitlementMigrationTests(TransactionTestCase):
     before = ("tracker", "0063_title_check_report_provenance")
-    after = ("tracker", "0064_market_entitlements")
+    after = ("tracker", "0064_market_entitlements")  # migration under test
+
+    @property
+    def head(self):
+        """Current leaf nodes — restore target so later migrations stay applied."""
+        return MigrationExecutor(connection).loader.graph.leaf_nodes()
 
     def test_seeded_upgrade_idempotence_and_legacy_read_rollback(self):
         MigrationExecutor(connection).migrate([self.before])
-        self.addCleanup(lambda: MigrationExecutor(connection).migrate([self.after]))
+        self.addCleanup(lambda: MigrationExecutor(connection).migrate(self.head))
 
         host = Provider.objects.create(slug="legacy-aster", name="Aster")
         child = Provider.objects.create(slug="legacy-orbit", name="Hosted Orbit")

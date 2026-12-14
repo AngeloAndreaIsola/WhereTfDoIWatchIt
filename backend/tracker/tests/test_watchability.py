@@ -188,7 +188,9 @@ class WatchabilityEvaluationTests(TestCase):
         self.assertEqual(res.status_symbol, "🟣")
         self.assertEqual(res.status_label, "Available — rental or purchase")
 
-    def test_explicit_worldwide_scraped_source_bypasses_vpn_but_respects_language_match(self):
+    def test_explicit_worldwide_scraped_source_stays_unverified(self):
+        # G2: scraped presence is not verified entitlement; territory/language
+        # facts remain visible but offer must not auto-grant as watchable.
         offers = [Offer(
             country="BR",
             service="scraped_site",
@@ -207,11 +209,13 @@ class WatchabilityEvaluationTests(TestCase):
             current_country="US",
             user_subscriptions={"scraped_site"},
         )
-        self.assertEqual(res.status, WatchabilityStatus.WATCHABLE_HERE)
-        self.assertEqual(len(res.watchable_offers), 1)
-        self.assertTrue(res.watchable_offers[0].is_language_match)
+        self.assertNotEqual(res.status, WatchabilityStatus.WATCHABLE_HERE)
+        self.assertEqual(len(res.watchable_offers), 0)
+        self.assertEqual(len(res.excluded_offers), 1)
+        self.assertFalse(res.excluded_offers[0].is_entitled)
+        self.assertTrue(res.excluded_offers[0].is_language_match)
 
-    def test_scraped_source_fails_language_match(self):
+    def test_scraped_source_fails_language_match_and_remains_unverified(self):
         offers = [Offer(
             country="BR",
             service="scraped_site",
@@ -230,11 +234,11 @@ class WatchabilityEvaluationTests(TestCase):
             current_country="US",
             user_subscriptions={"scraped_site"},
         )
+        # G2: scraped source is never entitled; language mismatch is still reported.
         self.assertEqual(res.status, WatchabilityStatus.AVAILABLE_ELSEWHERE)
-        self.assertEqual(res.status_symbol, "🟠")
-        self.assertEqual(res.status_label, "Available — not matching language filter")
         self.assertEqual(len(res.excluded_offers), 1)
         self.assertFalse(res.excluded_offers[0].is_language_match)
+        self.assertFalse(res.excluded_offers[0].is_entitled)
         self.assertIn("Does not satisfy language rules", res.excluded_offers[0].rejection_reasons)
 
     def test_local_offer_wins_over_vpn_when_best(self):

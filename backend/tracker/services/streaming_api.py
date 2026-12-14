@@ -52,7 +52,33 @@ class UpstreamTitleNotFound(Exception):
 
 RAPIDAPI_HOST = "streaming-availability.p.rapidapi.com"
 DEFAULT_TIMEOUT = 15
-ALLOWED_OFFER_TYPES = {"subscription", "free"}
+# Baseline {subscription, free} plus source-reported classes that must pass
+# through to normalize_offer_type instead of being dropped pre-normalize:
+# ads/avod/free_with_ads -> free_with_ads, addon -> addon. Rent/buy stay
+# excluded by design; unclassifiable tokens (e.g. cinema) also pass through
+# and normalize to unknown — see _parse_offers.
+ALLOWED_OFFER_TYPES = {"subscription", "free", "ads", "free_with_ads", "avod", "addon"}
+
+
+def normalize_offer_type(raw_offer_type: str) -> str:
+    """Normalize upstream/source monetization token to canonical offer_type.
+
+    Mapping is explicit: never collapse unknowns to subscription/free.
+    """
+    t = (raw_offer_type or "").lower().strip()
+    if t in {"subscription", "flatrate"}:
+        return "subscription"
+    if t in {"free"}:
+        return "free"
+    if t in {"ads", "free_with_ads", "free-with-ads", "avod"}:
+        return "free_with_ads"
+    if t in {"addon", "add_on", "add-on"}:
+        return "addon"
+    if t in {"rent"}:
+        return "rent"
+    if t in {"buy", "purchase"}:
+        return "buy"
+    return "unknown"
 QUALITY_ORDER = {"4k": 4, "uhd": 4, "qhd": 3, "hdr": 3, "hd": 2, "sd": 1}
 
 # v4 season objects carry no season number — only a ``title`` ("Season 1",
@@ -304,9 +330,14 @@ class StreamingAvailabilityClient:
             for entry in country_options:
                 if not isinstance(entry, dict):
                     continue
-                offer_type = (entry.get("type") or "").lower()
-                if offer_type not in ALLOWED_OFFER_TYPES:
+                raw_offer_type = (entry.get("type") or "").lower()
+                # Rent/buy excluded by design; every other class passes
+                # through: known tokens normalize explicitly, unclassifiable
+                # tokens (e.g. cinema) normalize to unknown — never dropped
+                # here and never defaulted to a known class.
+                if raw_offer_type in {"rent", "buy"}:
                     continue
+                offer_type = normalize_offer_type(raw_offer_type)
 
                 service = entry.get("service")
                 if isinstance(service, dict):

@@ -112,8 +112,11 @@ class Availability(models.Model):
     OFFER_TYPES = [
         ("subscription", "Subscription"),
         ("free", "Free"),
+        ("free_with_ads", "Free with ads"),
         ("rent", "Rent"),
         ("buy", "Buy"),
+        ("addon", "Addon"),
+        ("unknown", "Unknown"),
     ]
     movie = models.ForeignKey(Movie, on_delete=models.CASCADE, related_name="availabilities")
     region = models.ForeignKey(Region, on_delete=models.CASCADE, related_name="availabilities")
