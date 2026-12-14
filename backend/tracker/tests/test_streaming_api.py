@@ -108,20 +108,22 @@ class PrimeOfferTypeTests(SimpleTestCase):
         }
 
     def test_only_subscription_and_free_prime_offers_survive(self):
+        # Per #103 reviewer direction: addon passes through as addon (stored
+        # distinctly, entitlement-gated later) instead of being dropped here.
         offers = StreamingAvailabilityClient._parse_offers(self._prime_payload())
 
         self.assertEqual(
             sorted((o.country, o.offer_type) for o in offers),
-            [("NL", "free"), ("US", "subscription")],
+            [("CA", "addon"), ("NL", "free"), ("US", "subscription")],
         )
         self.assertTrue(all(o.service_id == "prime" for o in offers))
 
     def test_prime_addon_and_buy_never_become_availability_rows(self):
-        """The parser is the stage that must reject them — nothing later can."""
+        """Buy is rejected at the parser; addon is stored as addon, not included."""
         offers = StreamingAvailabilityClient._parse_offers(self._prime_payload())
         surviving_countries = {o.country for o in offers}
 
-        self.assertNotIn("CA", surviving_countries)  # Prime Video Channel
+        self.assertIn("CA", surviving_countries)  # Prime Video Channel, as addon
         self.assertNotIn("AT", surviving_countries)  # purchase offer
 
 

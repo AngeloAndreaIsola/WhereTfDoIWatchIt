@@ -1,7 +1,13 @@
 from django.test import SimpleTestCase, TestCase
 
 from tracker.models import Availability
-from tracker.services.streaming_api import normalize_offer_type
+from tracker.services.cache import AvailabilityCache
+from tracker.services.streaming_api import (
+    StreamingAvailabilityClient,
+    StreamingOffer,
+    StreamingResult,
+    normalize_offer_type,
+)
 
 
 class OfferTypeNormalizationTests(SimpleTestCase):
@@ -32,6 +38,31 @@ class OfferTypeNormalizationTests(SimpleTestCase):
     def test_unknown_never_collapses_to_known_class(self):
         for raw in ["cinema", "live_event", "bundle_only", "???"]:
             self.assertEqual(normalize_offer_type(raw), "unknown")
+
+
+class IngestPassThroughTests(TestCase):
+    """addon/unknown must survive _parse_offers into stored Availability rows."""
+
+    def _payload(self, raw_type):
+        return {"streamingOptions": {"NL": [{
+            "type": raw_type,
+            "service": {"id": "somechannel", "name": "Some Channel"},
+            "link": "https://example.invalid/x",
+        }]}}
+
+    def test_addon_and_unknown_reach_stored_offer_type_via_ingest(self):
+        from tracker.models import Movie
+
+        movie = Movie.objects.create(tmdb_id=910002, title="Ingest Types", year=2024)
+        for raw, expected in [("addon", "addon"), ("cinema", "unknown")]:
+            with self.subTest(raw=raw):
+                offers = StreamingAvailabilityClient._parse_offers(self._payload(raw))
+                self.assertEqual([o.offer_type for o in offers], [expected])
+                AvailabilityCache()._write_result(
+                    movie, StreamingResult(tmdb_id=movie.tmdb_id, offers=offers)
+                )
+                row = Availability.objects.get(movie=movie, offer_type=expected)
+                self.assertEqual(row.offer_type, expected)
 
 
 class AvailabilityOfferTypeModelTests(TestCase):

@@ -52,9 +52,12 @@ class UpstreamTitleNotFound(Exception):
 
 RAPIDAPI_HOST = "streaming-availability.p.rapidapi.com"
 DEFAULT_TIMEOUT = 15
-# Rent/buy excluded by design. Accept source-reported ads as free-with-ads;
-# addon remains excluded from this subscription/free-focused client.
-ALLOWED_OFFER_TYPES = {"subscription", "free", "ads", "free_with_ads", "avod"}
+# Baseline {subscription, free} plus source-reported classes that must pass
+# through to normalize_offer_type instead of being dropped pre-normalize:
+# ads/avod/free_with_ads -> free_with_ads, addon -> addon. Rent/buy stay
+# excluded by design; unclassifiable tokens (e.g. cinema) also pass through
+# and normalize to unknown — see _parse_offers.
+ALLOWED_OFFER_TYPES = {"subscription", "free", "ads", "free_with_ads", "avod", "addon"}
 
 
 def normalize_offer_type(raw_offer_type: str) -> str:
@@ -328,7 +331,11 @@ class StreamingAvailabilityClient:
                 if not isinstance(entry, dict):
                     continue
                 raw_offer_type = (entry.get("type") or "").lower()
-                if raw_offer_type not in ALLOWED_OFFER_TYPES:
+                # Rent/buy excluded by design; every other class passes
+                # through: known tokens normalize explicitly, unclassifiable
+                # tokens (e.g. cinema) normalize to unknown — never dropped
+                # here and never defaulted to a known class.
+                if raw_offer_type in {"rent", "buy"}:
                     continue
                 offer_type = normalize_offer_type(raw_offer_type)
 
