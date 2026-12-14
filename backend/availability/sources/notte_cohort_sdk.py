@@ -7,7 +7,10 @@ from copy import deepcopy
 from importlib.metadata import PackageNotFoundError, version
 from uuid import UUID
 
-import httpx
+try:
+    import httpx
+except ImportError:  # Optional Notte-only dependency (requirements-notte.txt).
+    httpx = None  # type: ignore[assignment]
 from django.utils import timezone
 
 from availability.services.source_permissions import (
@@ -35,7 +38,7 @@ def _function_field(envelope, field):
     return envelope.get(field, envelope.get(legacy))
 
 
-class CohortHTTPClient(httpx.Client):
+class CohortHTTPClient(httpx.Client if httpx is not None else object):  # type: ignore[valid-type,misc]
     def __init__(self, ledger, payload):
         # Use the stock HTTPX transport with its default zero handshake retries.
         super().__init__(follow_redirects=False, trust_env=False, headers={"Accept-Encoding": "identity"})
@@ -75,7 +78,9 @@ class CohortHTTPClient(httpx.Client):
         except (AttributeError, KeyError, TypeError, ValueError) as exc:
             raise SourceFetchStopped("Notte returned an unexpected Functions identity or state") from exc
 
-    def send(self, request, *, stream=False, auth=httpx.USE_CLIENT_DEFAULT, follow_redirects=False):
+    def send(self, request, *, stream=False, auth=None, follow_redirects=False):
+        if auth is None and httpx is not None:
+            auth = httpx.USE_CLIENT_DEFAULT
         index = self.position
         if index >= len(NOTTE_FUNCTIONS_CALLS):
             raise SourceFetchStopped("Notte SDK attempted an additional broker call")
@@ -113,10 +118,17 @@ class CohortHTTPClient(httpx.Client):
 @contextmanager
 def reviewed_sdk_client(ledger, payload):
     check_runtime()
-    from notte_core import telemetry
-    from notte_sdk import NotteClient
-    from notte_sdk._transport import SharedHttpClient
-    from notte_sdk.endpoints import base
+    if httpx is None:
+        raise SourceFetchStopped("Notte adapter disabled: httpx (requirements-notte.txt) is not installed")
+    try:
+        from notte_core import telemetry
+        from notte_sdk import NotteClient
+        from notte_sdk._transport import SharedHttpClient
+        from notte_sdk.endpoints import base
+    except ImportError:
+        raise SourceFetchStopped(
+            "Notte adapter disabled: notte-sdk (requirements-notte.txt) is not installed"
+        ) from None
 
     # This entry point runs in the dedicated operator process. SDK 1.10.20
     # has no constructor flags for either feature.

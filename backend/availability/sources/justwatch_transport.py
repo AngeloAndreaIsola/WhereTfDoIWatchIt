@@ -487,7 +487,7 @@ def _construct_notte_client():
         from notte_sdk import NotteClient
     except ImportError:
         raise SourceFetchStopped(
-            "notte client unavailable; Notte transport is mandatory for egress"
+            "Notte adapter disabled: notte-sdk (requirements-notte.txt) is not installed"
         ) from None
     construction_failed = False
     try:

@@ -1,0 +1,8 @@
+# Optional, licence-gated Notte adapter dependencies (SSPL v1).
+# NOT installed by the default backend image (backend/Dockerfile installs
+# requirements.txt only). Install explicitly only in the dedicated,
+# isolated operator environment that runs the dormant Notte cohort route:
+#   pip install -r requirements-notte.txt
+# The default runtime imports cleanly without these packages; the Notte
+# adapter raises a disabled-adapter error when they are absent.
+notte-sdk==1.10.20
