@@ -52,7 +52,29 @@ class UpstreamTitleNotFound(Exception):
 
 RAPIDAPI_HOST = "streaming-availability.p.rapidapi.com"
 DEFAULT_TIMEOUT = 15
-ALLOWED_OFFER_TYPES = {"subscription", "free"}
+# Rent/buy excluded by design. Accept source-reported ads/addon classes.
+ALLOWED_OFFER_TYPES = {"subscription", "free", "addon", "ads", "free_with_ads"}
+
+
+def normalize_offer_type(raw_offer_type: str) -> str:
+    """Normalize upstream/source monetization token to canonical offer_type.
+
+    Mapping is explicit: never collapse unknowns to subscription/free.
+    """
+    t = (raw_offer_type or "").lower().strip()
+    if t in {"subscription", "flatrate"}:
+        return "subscription"
+    if t in {"free"}:
+        return "free"
+    if t in {"ads", "free_with_ads", "free-with-ads", "avod"}:
+        return "free_with_ads"
+    if t in {"addon", "add_on", "add-on"}:
+        return "addon"
+    if t in {"rent"}:
+        return "rent"
+    if t in {"buy", "purchase"}:
+        return "buy"
+    return "unknown"
 QUALITY_ORDER = {"4k": 4, "uhd": 4, "qhd": 3, "hdr": 3, "hd": 2, "sd": 1}
 
 # v4 season objects carry no season number — only a ``title`` ("Season 1",
@@ -304,9 +326,10 @@ class StreamingAvailabilityClient:
             for entry in country_options:
                 if not isinstance(entry, dict):
                     continue
-                offer_type = (entry.get("type") or "").lower()
-                if offer_type not in ALLOWED_OFFER_TYPES:
+                raw_offer_type = (entry.get("type") or "").lower()
+                if raw_offer_type not in ALLOWED_OFFER_TYPES:
                     continue
+                offer_type = normalize_offer_type(raw_offer_type)
 
                 service = entry.get("service")
                 if isinstance(service, dict):

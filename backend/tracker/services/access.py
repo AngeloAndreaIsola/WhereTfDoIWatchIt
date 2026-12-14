@@ -241,6 +241,7 @@ class UserAccess:
     addon: set[str] = field(default_factory=set)
     free: set[str] = field(default_factory=set)
     rent_buy: set[str] = field(default_factory=set)
+    unknown_source: set[str] = field(default_factory=set)
     names: set[str] = field(default_factory=set)
     #: True when synthesised from an explicit slug set (tests / callers that
     #: pass ``user_subscriptions`` directly) rather than DB rows.
@@ -362,6 +363,11 @@ def build_user_access(user_id: int = 1, *, offers=(), as_of=None) -> UserAccess:
             ProviderCategory.FAST,
         ):
             access.free.add(s)
+        elif category == ProviderCategory.SCRAPER:
+            # Scraped presence is unverified evidence, not an entitled holding.
+            # Never auto-grant as included/subscription; keep it discoverable but
+            # non-entitling unless an explicit user holding exists.
+            access.unknown_source.add(s)
         else:
             access.included.add(s)
     access.entitlement = EntitlementContext(as_of=as_of, legacy_holdings=legacy_holdings).load(user_id, list(offers))
@@ -595,6 +601,19 @@ def classify_offer(
     entitlement = access.entitlement.evaluate(
         raw, normalize_service_slug(service), country, access_type, reach.current_country,
     )
+    if is_scraped:
+        # G2: scraped-source offers are unverified observations, not entitlement.
+        # Preserve class (offer_type/access_type) but never auto-grant as included.
+        # Existing state name: Entitlement(verdict="UNKNOWN", reason="SOURCE_REPORTED")
+        # per entitlement.py SOURCE_REPORTED gate (evidence_state source_reported).
+        from tracker.services.entitlement import Entitlement as _Entitlement
+        entitlement = _Entitlement(
+            verdict="UNKNOWN",
+            reason="SOURCE_REPORTED",
+            fact=entitlement.fact,
+            selection=entitlement.selection,
+            rule=entitlement.rule,
+        )
     entitled = entitlement.positive
     is_accessible = bool(entitled and is_lang_match and reach.reachable(locality))
     is_addon = bool(entitlement.fact.host) or access_type == AccessType.ADDON
