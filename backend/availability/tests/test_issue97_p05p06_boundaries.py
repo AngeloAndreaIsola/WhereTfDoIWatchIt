@@ -325,10 +325,13 @@ class CostPolicyAdmissionTests(SimpleTestCase):
         ):
             for slug in ("watchmode", "streaming_availability", "mystery", "", None):
                 with self.assertRaises(SourceFetchStopped):
-                    enforce_cost_policy(slug, None)
+                    enforce_cost_policy(slug, "direct")
             with self.assertRaises(SourceFetchStopped):
                 enforce_cost_policy("justwatch", "notte")
-            self.assertTrue(enforce_cost_policy("justwatch", None).allowed)
+            with self.assertRaises(SourceFetchStopped):
+                enforce_cost_policy("justwatch", None)
+            self.assertTrue(enforce_cost_policy("justwatch", "selfhosted").allowed)
+            self.assertTrue(enforce_cost_policy("justwatch", "direct").allowed)
 
     def test_unenforced_helper_is_noop_in_default_mode(self):
         with mock.patch(
@@ -400,11 +403,19 @@ class ReservationSettlementTests(_DbSnapshotMixin, TransactionTestCase):
         patcher = mock.patch.dict(os.environ, {}, clear=False)
         patcher.start()
         self._patcher = patcher
-        for key in ("NOTTE_API_KEY", "NOTTE_API_KEY_FILE", "AVAILABILITY_ZERO_COST_MODE"):
-            os.environ.pop(key, None)
+        os.environ["AVAILABILITY_ZERO_COST_MODE"] = "on"
+        import importlib
+
+        import availability.services.source_permissions as sp
+
+        importlib.reload(sp)
+        self._sp = sp
 
     def tearDown(self):
         self._patcher.stop()
+        import importlib
+
+        importlib.reload(self._sp)
 
     def test_success_reserves_once_and_settles_once(self):
         with mock.patch(
@@ -522,9 +533,11 @@ class HostilePayloadBoundaryTests(TransactionTestCase):
         operation, markets = justwatch_request_scope(deepcopy(_SEARCH_PAYLOAD))
         self.assertEqual((operation, markets), ("search", ["NL"]))
         reviewed_test_sources(slugs=["justwatch"])
+        import availability.services.source_permissions as sp
+
         payload = deepcopy(_SEARCH_PAYLOAD)
         payload["variables"] = {"country": "NL", "pad": "x" * 2_000_000}
-        with mock.patch(
+        with mock.patch.object(sp, "ZERO_COST_MODE", "on"), mock.patch(
             "requests.Session.post", return_value=_gateway_response()
         ) as send:
             result = post(
@@ -559,11 +572,19 @@ class HostilePostBoundaryTests(_DbSnapshotMixin, TransactionTestCase):
         patcher = mock.patch.dict(os.environ, {}, clear=False)
         patcher.start()
         self._patcher = patcher
-        for key in ("NOTTE_API_KEY", "NOTTE_API_KEY_FILE", "AVAILABILITY_ZERO_COST_MODE"):
-            os.environ.pop(key, None)
+        os.environ["AVAILABILITY_ZERO_COST_MODE"] = "on"
+        import importlib
+
+        import availability.services.source_permissions as sp
+
+        importlib.reload(sp)
+        self._sp = sp
 
     def tearDown(self):
         self._patcher.stop()
+        import importlib
+
+        importlib.reload(self._sp)
 
     def _post_expecting_clean_failure(self, send_impl):
         before = self._snapshot()
@@ -839,3 +860,153 @@ class PermissionHelperBoundaryTests(TestCase):
                 reviewed_permission(source, ["NL"], ["search"], now=now),
                 msg=f"expected denial for {receipt}",
             )
+
+
+class Vs08Vs09Vs10AdmissionTests(_DbSnapshotMixin, TransactionTestCase):
+    """VS-08/09/10: diagnostic exemption removed, trusted routes, mode parsing.
+
+    All cases go through the REAL ``post()`` entry point. Denied cases assert
+    zero SDK constructions, zero Session.post/_send egress, and unchanged
+    budget rows (no reservation). Mode/permission patching follows the
+    established suite convention: module-level ``ZERO_COST_MODE`` /
+    ``PERMISSION_MODE`` attributes on ``source_permissions``.
+    """
+
+    def setUp(self):
+        reviewed_test_sources(slugs=["justwatch"])
+        self._patchers = []
+
+    def tearDown(self):
+        for patcher in self._patchers:
+            patcher.stop()
+
+    def _post(self, **overrides):
+        kwargs = {
+            "json": deepcopy(_SEARCH_PAYLOAD),
+            "operation": "search",
+            "countries": ["NL"],
+        }
+        kwargs.update(overrides)
+        return post(ENDPOINTS["justwatch"], **kwargs)
+
+    def _patch_mode(self, mode, *, was_set=True):
+        from availability.services import source_permissions as sp
+
+        for target, value in (
+            ("ZERO_COST_MODE", mode),
+            ("ZERO_COST_MODE_WAS_SET", was_set),
+            ("PERMISSION_MODE", "strict"),
+        ):
+            patcher = mock.patch.object(sp, target, value)
+            patcher.start()
+            self._patchers.append(patcher)
+
+    def _assert_denied_zero_egress(self, *, selected_transport, mode="on", was_set=True):
+        from availability.services import source_permissions as sp
+
+        before = self._snapshot()
+        self._patch_mode(mode, was_set=was_set)
+        constructed = []
+        try:
+            with mock.patch("requests.Session.post") as send, mock.patch(
+                "availability.sources.justwatch_transport._construct_notte_client",
+                side_effect=lambda: constructed.append(True),
+            ), mock.patch(
+                "availability.sources.justwatch_transport.NotteFunctionTransport._send"
+            ) as notte_send:
+                with self.assertRaises((SourceFetchStopped, ValueError)):
+                    self._post(selected_transport=selected_transport)
+            send.assert_not_called()
+            notte_send.assert_not_called()
+            self.assertEqual(constructed, [])
+            self.assertDbUnchanged(before)
+        finally:
+            self.assertEqual(sp.ZERO_COST_MODE, mode)
+
+    def test_vs08_open_diagnostic_does_not_exempt_notte_in_zero_mode(self):
+        from availability.services import source_permissions as sp
+
+        self._patch_mode("on")
+        perm = mock.patch.object(sp, "PERMISSION_MODE", "open")
+        perm.start()
+        self._patchers.append(perm)
+        before = self._snapshot()
+        constructed = []
+        with mock.patch("requests.Session.post") as send, mock.patch(
+            "availability.sources.justwatch_transport._construct_notte_client",
+            side_effect=lambda: constructed.append(True),
+        ), mock.patch(
+            "availability.sources.justwatch_transport.NotteFunctionTransport._send"
+        ) as notte_send:
+            with self.assertRaises(SourceFetchStopped):
+                self._post(selected_transport="notte")
+        send.assert_not_called()
+        notte_send.assert_not_called()
+        self.assertEqual(constructed, [])
+        self.assertDbUnchanged(before)
+
+    def test_vs08_open_diagnostic_does_not_weaken_other_gates(self):
+        from availability.services import source_permissions as sp
+
+        self._patch_mode("on")
+        perm = mock.patch.object(sp, "PERMISSION_MODE", "open")
+        perm.start()
+        self._patchers.append(perm)
+        with mock.patch("requests.Session.post", return_value=_gateway_response()):
+            result = self._post(selected_transport="selfhosted")
+        self.assertEqual(result.status_code, 200)
+
+    def test_vs09_direct_and_selfhosted_ok_in_zero_mode(self):
+        self._patch_mode("on")
+        for route in ("direct", "selfhosted"):
+            with self.subTest(route=route):
+                with mock.patch("requests.Session.post", return_value=_gateway_response()):
+                    result = self._post(selected_transport=route)
+                self.assertEqual(result.status_code, 200)
+
+    def test_vs09_route_matrix_denied_in_zero_mode(self):
+        for route in (
+            "notte", "carrier-pigeon", "", "  ", "Direct", "DIRECT",
+            " selfhosted", "selfhosted ", "SELFHOSTED", "notte ", "NOTTE",
+        ):
+            with self.subTest(route=route):
+                self._assert_denied_zero_egress(selected_transport=route)
+
+    def test_vs10_invalid_mode_spellings_fail_closed(self):
+        for mode, was_set in (
+            ("enabled", True), ("yes-please", True), ("2", True), ("", True),
+        ):
+            with self.subTest(mode=mode):
+                self._assert_denied_zero_egress(
+                    selected_transport="selfhosted", mode=mode, was_set=was_set
+                )
+
+    def test_vs10_unset_legacy_preserves_direct_flow(self):
+        self._patch_mode("", was_set=False)
+        with mock.patch("requests.Session.post", return_value=_gateway_response()):
+            result = self._post(selected_transport="direct")
+        self.assertEqual(result.status_code, 200)
+
+    def test_vs10_unset_factory_selfhosted_denied(self):
+        self._assert_denied_zero_egress(
+            selected_transport="selfhosted", mode="", was_set=False
+        )
+
+    def test_vs10_falsy_spellings_preserve_legacy_direct(self):
+        for mode in ("off", "0", "false", "no"):
+            with self.subTest(mode=mode):
+                self._patch_mode(mode)
+                with mock.patch("requests.Session.post", return_value=_gateway_response()):
+                    result = self._post(selected_transport="direct")
+                self.assertEqual(result.status_code, 200)
+                for patcher in self._patchers:
+                    patcher.stop()
+                self._patchers = []
+
+    def test_vs10_truthy_spellings_deny_notte(self):
+        for mode in ("on", "1", "true", "yes"):
+            with self.subTest(mode=mode):
+                self._assert_denied_zero_egress(selected_transport="notte", mode=mode)
+                for patcher in self._patchers:
+                    patcher.stop()
+                self._patchers = []

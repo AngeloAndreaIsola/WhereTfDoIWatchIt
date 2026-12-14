@@ -233,6 +233,9 @@ class RegistryCandidateTests(SimpleTestCase):
 class SelfHostedAdmissionTests(TransactionTestCase):
     def setUp(self):
         reviewed_test_sources(slugs=["justwatch"])
+        patcher = mock.patch.object(sp, "ZERO_COST_MODE", "on")
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def test_selfhosted_post_reserves_before_send_on_the_direct_route(self):
         response = mock.Mock(
@@ -299,7 +302,7 @@ class ZeroCostPostAdmissionTests(TransactionTestCase):
     def test_default_mode_off_preserves_todays_selfhosted_flow(self):
         self.assertEqual(sp.ZERO_COST_MODE, "off")
         with mock.patch("requests.Session.post", return_value=self._mock_response) as send:
-            result = self._post(selected_transport="selfhosted")
+            result = self._post(selected_transport="direct")
         self.assertEqual(result.status_code, 200)
         send.assert_called_once()
         self.assertEqual(JustWatchRequestBudget.objects.get().attempts, 1)
