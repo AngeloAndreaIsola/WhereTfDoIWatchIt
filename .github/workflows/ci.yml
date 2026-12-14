@@ -56,7 +56,9 @@ jobs:
           cache-dependency-path: backend/requirements.txt
 
       - name: Install backend dependencies
-        run: pip install -r requirements.txt
+        run: |
+          pip install -r requirements.txt
+          pip install -r requirements-notte.txt
 
       - name: Verify migrations match the models
         run: python manage.py makemigrations --check --dry-run
