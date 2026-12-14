@@ -154,7 +154,8 @@ class AccessResolverTests(TestCase):
         self.assertFalse(res.offers[0].is_accessible)
         self.assertEqual(res.offers[0].locality, Locality.UNKNOWN)
 
-    def test_explicit_global_scraped_offer_remains_available(self):
+    def test_explicit_global_scraped_offer_remains_unverified(self):
+        # G2: scraped-source offers must not auto-grant as included entitlement.
         pref = self._pref(current="NL", regions=["JP"])
         offer = self._offer(
             country="US", service="legacy_scraper", offer_type="free",
@@ -168,7 +169,11 @@ class AccessResolverTests(TestCase):
             pref,
             user_subscriptions={"legacy_scraper"},
         )
-        self.assertEqual(res.verdict, AccessVerdict.AVAILABLE_HERE)
+        self.assertNotEqual(res.verdict, AccessVerdict.AVAILABLE_HERE)
+        self.assertFalse(res.offers[0].is_accessible)
+        self.assertFalse(res.offers[0].is_entitled)
+        self.assertEqual(res.offers[0].entitlement.verdict, "UNKNOWN")
+        self.assertEqual(res.offers[0].entitlement.reason, "SOURCE_REPORTED")
         ranked = rank_offers([offer], pref, current_country="NL")[0]
         self.assertEqual(ranked.territorial_scope, "worldwide")
         self.assertEqual(ranked.to_dict()["territorial_scope"], "worldwide")
@@ -201,7 +206,9 @@ class AccessResolverTests(TestCase):
             res.offers[0].rejection_reasons,
         )
 
-    def test_scraped_offer_in_explicit_vpn_country_is_vpn_reachable(self):
+    def test_scraped_offer_in_explicit_vpn_country_remains_unverified(self):
+        # G2: scraped-source offers must not auto-grant as included entitlement,
+        # even when territory would be VPN-reachable.
         Provider.objects.update_or_create(
             slug="community_stream",
             defaults={
@@ -220,9 +227,12 @@ class AccessResolverTests(TestCase):
             )],
             pref,
         )
-        self.assertEqual(res.verdict, AccessVerdict.AVAILABLE_VPN)
-        self.assertEqual(res.best_offer.locality, Locality.VPN)
-        self.assertTrue(res.best_offer.is_accessible)
+        self.assertNotEqual(res.verdict, AccessVerdict.AVAILABLE_VPN)
+        self.assertIsNone(res.best_offer)
+        self.assertFalse(res.offers[0].is_accessible)
+        self.assertFalse(res.offers[0].is_entitled)
+        self.assertEqual(res.offers[0].locality, Locality.VPN)
+        self.assertEqual(res.offers[0].entitlement.reason, "SOURCE_REPORTED")
 
     def test_scraper_provenance_does_not_make_blank_country_worldwide(self):
         Provider.objects.update_or_create(
