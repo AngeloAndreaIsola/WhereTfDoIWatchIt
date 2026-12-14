@@ -877,8 +877,9 @@ class Vs08Vs09Vs10AdmissionTests(_DbSnapshotMixin, TransactionTestCase):
         self._patchers = []
 
     def tearDown(self):
-        for patcher in self._patchers:
+        for patcher in reversed(self._patchers):
             patcher.stop()
+        self._patchers = []
 
     def _post(self, **overrides):
         kwargs = {
@@ -980,6 +981,9 @@ class Vs08Vs09Vs10AdmissionTests(_DbSnapshotMixin, TransactionTestCase):
                 self._assert_denied_zero_egress(
                     selected_transport="selfhosted", mode=mode, was_set=was_set
                 )
+                for patcher in reversed(self._patchers):
+                    patcher.stop()
+                self._patchers = []
 
     def test_vs10_unset_legacy_preserves_direct_flow(self):
         self._patch_mode("", was_set=False)
