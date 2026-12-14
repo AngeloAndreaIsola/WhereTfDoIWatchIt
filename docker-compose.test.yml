@@ -15,7 +15,12 @@ services:
     profiles: ["test"]
 
   backend-test:
-    build: ./backend
+    build:
+      context: ./backend
+      args:
+        # Test image only: exercise the dormant Notte cohort path. The shipped
+        # default image (backend/Dockerfile) never installs these deps.
+        INSTALL_NOTTE_DEPS: "true"
     entrypoint: ["python"]
     command: ["manage.py", "test", "--noinput"]
     environment:
@@ -37,3 +42,64 @@ services:
       db-test:
         condition: service_healthy
     profiles: ["test"]
+
+  # --- P04 trusted-runner network enforcement (test profile only) ----------
+  # Dedicated internal network with NO external egress (docker `internal: true`
+  # removes the gateway/NAT path at the container network-namespace level).
+  # Enforcement is independent of any Python guard: even if in-process socket
+  # monkeypatching is bypassed, unauthorized destinations cannot be reached.
+  # All targets are synthetic/internal (RFC 5737 TEST-NET + .invalid hosts).
+  # Measured claim only: connect/resolve to those synthetic names fails on this
+  # network; no DNS-allowlist enforcement is claimed or tested here.
+  # No production/paid credentials are present in this profile's environment.
+  future-egress-test:
+    build: ./backend
+    entrypoint: ["python", "/app/scripts/issue97_egress_probe.py"]
+    command: ["--selftest"]
+    environment:
+      # Test-only placeholders (the harness asserts these are the only values).
+      DJANGO_SECRET_KEY: wtdwi-egress-test-only
+      DJANGO_DEBUG: "1"
+      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1
+      # Production/paid credential names must be ABSENT in the worker env.
+      # They are listed as empty so the probe's env assertion can prove the
+      # worker carries no usable secret material (empty == unset for clients).
+      TMDB_API_KEY: ""
+      RAPIDAPI_KEY: ""
+      WATCHMODE_API_KEY: ""
+      JUSTWATCH_API_KEY: ""
+      NOTTE_API_KEY: ""
+      # The ONLY path out of the internal network is this marker service on
+      # the isolated bridge. It is not a general proxy: it serves a synthetic
+      # fixture and refuses every other request (see marker script).
+      EGRESS_MARKER_HOST: egress-marker
+      EGRESS_MARKER_PORT: "8080"
+      EGRESS_ALLOWLIST: "egress-marker"
+      EGRESS_MAX_OUTPUT_BYTES: "65536"
+    volumes:
+      - ./scripts:/app/scripts:ro
+    networks:
+      egress-isolated:
+        aliases: ["offline-worker"]
+    profiles: ["egress-test"]
+
+  egress-marker:
+    build: ./backend
+    entrypoint: ["python", "/app/scripts/issue97_egress_marker.py"]
+    environment:
+      EGRESS_MARKER_PORT: "8080"
+      EGRESS_MAX_OUTPUT_BYTES: "65536"
+    volumes:
+      - ./scripts:/app/scripts:ro
+    networks:
+      egress-isolated:
+        aliases: ["egress-marker"]
+    profiles: ["egress-test"]
+
+networks:
+  egress-isolated:
+    # internal: true => no route to the internet and no NAT egress from this
+    # bridge. Inter-container traffic inside the network still works, which
+    # is exactly the allowlisted-marker path the negative tests exercise.
+    internal: true
+    driver: bridge

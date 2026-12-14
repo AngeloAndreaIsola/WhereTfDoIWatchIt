@@ -29,7 +29,8 @@ from django.utils import timezone
 
 from availability.models import AvailabilityNotteCohortRun, AvailabilityStageDRun, JustWatchRequestBudget, Source
 from availability.services.source_permissions import (
-    DIAGNOSTIC_REFERENCE, ENDPOINTS, NOTTE_FUNCTION_ID, NOTTE_FUNCTION_VERSION, reviewed_permission,
+    DIAGNOSTIC_REFERENCE, ENDPOINTS, NOTTE_FUNCTION_ID, NOTTE_FUNCTION_VERSION, enforce_cost_policy,
+    reviewed_permission, zero_cost_enforced, zero_cost_mode_invalid,
 )
 
 from .base import SourceFetchStopped, SourceQuotaExceeded
@@ -486,7 +487,7 @@ def _construct_notte_client():
         from notte_sdk import NotteClient
     except ImportError:
         raise SourceFetchStopped(
-            "notte client unavailable; Notte transport is mandatory for egress"
+            "Notte adapter disabled: notte-sdk (requirements-notte.txt) is not installed"
         ) from None
     construction_failed = False
     try:
@@ -586,10 +587,62 @@ def configured_transport_name():
     return (os.environ.get("AVAILABILITY_EGRESS") or "direct").strip().lower() or "direct"
 
 
+_TRUSTED_ROUTE_NAMES = frozenset({"direct", "selfhosted"})
+
+
+def _resolve_trusted_route(selected_transport=None):
+    """Canonical route name from the trusted runner selection only.
+
+    ``selected_transport`` is runner-controlled configuration (the
+    ``AVAILABILITY_EGRESS`` environment or a trusted management-command /
+    cohort-runner argument); it is never populated from extraction output or
+    request payloads. Only exact spellings (case-insensitive, no surrounding
+    whitespace tolerance beyond a single canonical form) are admitted —
+    anything else, including blank values, fails closed.
+    """
+    raw = selected_transport if selected_transport is not None else configured_transport_name()
+    if not isinstance(raw, str):
+        raise ValueError("Unknown transport selection") from None
+    choice = raw.strip().lower()
+    if choice == "notte":
+        return "notte"
+    if choice in _TRUSTED_ROUTE_NAMES and raw == choice:
+        return choice
+    raise ValueError("Unknown transport selection") from None
+
+
 def get_transport(selected_transport: Optional[str] = None) -> AvailabilityTransport:
-    """Select transport explicitly; no automatic fallback between transports."""
-    transport_choice = (selected_transport or configured_transport_name()).strip().lower()
-    if transport_choice == "direct":
+    """Select transport explicitly; no automatic fallback between transports.
+
+    ``selfhosted`` is an operational alias for the trusted direct route. It
+    selects the existing :class:`DirectHTTPTransport` (no second subclass) so
+    operations/audit can distinguish the route from ``notte`` while admission
+    still treats it exactly like ``direct`` (``intermediary is None``).
+
+    Under zero-cost admission (mode on, or an invalid mode value) only the
+    trusted direct/selfhosted routes may be selected: the Notte route is
+    denied here, before any adapter is constructed, so no SDK object exists
+    on the denied path. Invalid mode spellings fail closed the same way.
+    """
+    if zero_cost_enforced() or zero_cost_mode_invalid():
+        route = _resolve_trusted_route(selected_transport)
+        if route == "notte":
+            raise SourceFetchStopped(
+                "Source cost policy denied: notte route is outside the zero-cost trusted routes"
+            )
+        route_name = route
+    else:
+        raw = selected_transport if selected_transport is not None else configured_transport_name()
+        if not isinstance(raw, str):
+            raise ValueError("Unknown transport selection") from None
+        route_name = raw.strip().lower()
+    if route_name in ("direct", "selfhosted"):
+        return DirectHTTPTransport()
+    elif route_name == "notte":
+        return NotteFunctionTransport()
+    else:
+        raise ValueError("Unknown transport selection") from None
+    if transport_choice in ("direct", "selfhosted"):
         return DirectHTTPTransport()
     elif transport_choice == "notte":
         return NotteFunctionTransport()
@@ -622,8 +675,21 @@ def post(url, *, json, headers=None, timeout=None, operation=None, countries=Non
 
     effective = get_transport(selected_transport=selected_transport)
     is_notte = isinstance(effective, NotteFunctionTransport)
+    _selected_route = (
+        (selected_transport if selected_transport is not None else configured_transport_name())
+        if isinstance(selected_transport, str) or selected_transport is None
+        else None
+    )
+    _selected_route = _selected_route.strip().lower() if isinstance(_selected_route, str) else None
+    _factory_route = _selected_route == "selfhosted"
     if is_notte and operation not in _NOTTE_OPERATIONS:
         raise SourceFetchStopped("GraphQL operation has no reviewed Notte transport")
+    enforce_cost_policy(
+        "justwatch",
+        "notte" if is_notte else _selected_route,
+        cohort_slot=cohort,
+        factory_route=_factory_route,
+    )
     request = {
         "source_identity": "justwatch",
         "destination": url,

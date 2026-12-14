@@ -13,6 +13,7 @@ and Notte evidence never creates or renews authorization.
 
 import os
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from math import isfinite
 from typing import Mapping
@@ -64,6 +65,134 @@ _DEV_COUNTRIES = frozenset({"NL"})
 _DEV_OPERATIONS = frozenset({"search", "seasons"})
 _DEV_MAX_REQUESTS = 40
 _DEV_MIN_INTERVAL_SECONDS = 5.0
+
+# Zero-external-cost slice policy (#97 Phase B). Only the trusted self-hosted
+# direct JustWatch route is free; metered third-party APIs and unknown slugs are
+# denied at admission before any reservation or egress. A "free" class never
+# relaxes quota, pacing, or reviewed permission — those gates run regardless.
+COST_FREE = "free"
+COST_METERED = "metered"
+COST_UNKNOWN = "unknown"
+_ZERO_COST_SOURCES = frozenset({"justwatch"})
+_METERED_SOURCES = frozenset({"watchmode", "streaming_availability"})
+
+
+@dataclass(frozen=True)
+class CostPolicy:
+    source_slug: str
+    cost_class: str
+    allowed: bool
+    reason: str
+
+
+def resolve_cost_policy(source_slug):
+    """Classify a source's outbound cost, failing closed for anything not free."""
+    slug = source_slug.strip().lower() if isinstance(source_slug, str) else ""
+    if slug in _ZERO_COST_SOURCES:
+        return CostPolicy(
+            slug, COST_FREE, True,
+            "trusted self-hosted route; no metered provider",
+        )
+    if slug in _METERED_SOURCES:
+        return CostPolicy(
+            slug, COST_METERED, False,
+            "metered third-party API is outside the zero-cost slice",
+        )
+    return CostPolicy(
+        slug, COST_UNKNOWN, False,
+        "unknown cost class is denied by default",
+    )
+
+
+def require_zero_cost(source_slug):
+    """Admission gate: return the policy or raise before any reservation/egress."""
+    policy = resolve_cost_policy(source_slug)
+    if not policy.allowed:
+        from availability.sources.base import SourceFetchStopped
+
+        raise SourceFetchStopped(f"Source cost policy denied: {policy.reason}")
+    return policy
+
+
+_ZERO_COST_TRUTHY = frozenset({"on", "1", "true", "yes"})
+_ZERO_COST_FALSY = frozenset({"off", "0", "false", "no"})
+ZERO_COST_MODE = os.environ.get("AVAILABILITY_ZERO_COST_MODE", "off").strip().lower()
+ZERO_COST_MODE_WAS_SET = "AVAILABILITY_ZERO_COST_MODE" in os.environ
+
+
+def _zero_cost_state():
+    """Parse the mode spelling (module attribute; env re-read when unset).
+
+    Only explicit truthy/falsy spellings are accepted. Unset preserves the
+    legacy default-off; a set-but-unrecognized or blank value is invalid and
+    fails closed. Tests may patch the module-level ``ZERO_COST_MODE`` /
+    ``ZERO_COST_MODE_WAS_SET`` attributes (the established convention here).
+    """
+    raw = ZERO_COST_MODE
+    if not isinstance(raw, str):
+        return "invalid"
+    value = raw.strip().lower()
+    if value in _ZERO_COST_TRUTHY:
+        return "on"
+    if value in _ZERO_COST_FALSY:
+        return "off"
+    if value == "" and not ZERO_COST_MODE_WAS_SET:
+        if os.environ.get("AVAILABILITY_ZERO_COST_MODE") is None:
+            return "off"
+        value = os.environ["AVAILABILITY_ZERO_COST_MODE"].strip().lower()
+        if value in _ZERO_COST_TRUTHY:
+            return "on"
+        if value in _ZERO_COST_FALSY:
+            return "off"
+    return "invalid"
+
+
+def zero_cost_enforced():
+    """True only when zero-cost admission is explicitly enabled."""
+    return _zero_cost_state() == "on"
+
+
+def zero_cost_mode_invalid():
+    """True when a set mode value is not an accepted truthy/falsy spelling."""
+    return _zero_cost_state() == "invalid"
+
+
+_TRUSTED_ZERO_COST_ROUTES = frozenset({"direct", "selfhosted"})
+
+
+def enforce_cost_policy(source_slug, transport_name=None, *, cohort_slot=None,
+                        factory_route=False):
+    """Mode-aware admission gate for the JustWatch transport boundary.
+
+    Legacy behaviour (mode unset or an explicit falsy spelling): no-op
+    *unless* the factory/selfhosted profile is selected, which requires an
+    explicit zero-cost mode — under the factory profile an unset or invalid
+    mode fails closed before any reservation or egress (the one intentional
+    default change over the legacy flows).
+
+    Zero-cost mode on: only trusted direct/selfhosted routes carrying a free
+    cost-class source may pass; the Notte intermediary route, unknown/absent
+    routes, and metered/unknown sources are denied before any reservation or
+    egress. Diagnostic (``PERMISSION_MODE=open``) mode never exempts this
+    gate, and a cohort slot never opts out either.
+    """
+    from availability.sources.base import SourceFetchStopped
+
+    state = _zero_cost_state()
+    if state == "invalid":
+        raise SourceFetchStopped(
+            "Source cost policy denied: AVAILABILITY_ZERO_COST_MODE is not an accepted value"
+        )
+    if state == "off":
+        if factory_route:
+            raise SourceFetchStopped(
+                "Source cost policy denied: factory/selfhosted profile requires an explicit zero-cost mode"
+            )
+        return None
+    route = transport_name.strip().lower() if isinstance(transport_name, str) else None
+    if route not in _TRUSTED_ZERO_COST_ROUTES:
+        raise SourceFetchStopped("Source cost policy denied: route is outside the zero-cost trusted routes")
+    return require_zero_cost(source_slug)
 
 
 def _current_manifest_digest():
