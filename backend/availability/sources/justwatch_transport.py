@@ -29,7 +29,8 @@ from django.utils import timezone
 
 from availability.models import AvailabilityNotteCohortRun, AvailabilityStageDRun, JustWatchRequestBudget, Source
 from availability.services.source_permissions import (
-    DIAGNOSTIC_REFERENCE, ENDPOINTS, NOTTE_FUNCTION_ID, NOTTE_FUNCTION_VERSION, reviewed_permission,
+    DIAGNOSTIC_REFERENCE, ENDPOINTS, NOTTE_FUNCTION_ID, NOTTE_FUNCTION_VERSION, enforce_cost_policy,
+    reviewed_permission,
 )
 
 from .base import SourceFetchStopped, SourceQuotaExceeded
@@ -630,6 +631,15 @@ def post(url, *, json, headers=None, timeout=None, operation=None, countries=Non
     is_notte = isinstance(effective, NotteFunctionTransport)
     if is_notte and operation not in _NOTTE_OPERATIONS:
         raise SourceFetchStopped("GraphQL operation has no reviewed Notte transport")
+    # Zero-cost admission (P01): enforced after document/operation validation
+    # and transport selection, before any cohort-slot or budget reservation and
+    # before egress. Mode-aware: default preserves today's behaviour exactly;
+    # AVAILABILITY_ZERO_COST_MODE=on denies metered/unknown/note routes here.
+    enforce_cost_policy(
+        "justwatch",
+        "notte" if is_notte else None,
+        cohort_slot=cohort,
+    )
     request = {
         "source_identity": "justwatch",
         "destination": url,

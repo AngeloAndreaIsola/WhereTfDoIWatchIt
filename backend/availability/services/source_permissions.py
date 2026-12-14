@@ -114,6 +114,38 @@ def require_zero_cost(source_slug):
     return policy
 
 
+ZERO_COST_MODE = os.environ.get("AVAILABILITY_ZERO_COST_MODE", "off").strip().lower()
+
+
+def zero_cost_enforced():
+    """True only when zero-cost admission is explicitly enabled via env."""
+    return ZERO_COST_MODE == "on"
+
+
+def enforce_cost_policy(source_slug, transport_name=None, *, cohort_slot=None):
+    """Mode-aware admission gate for the JustWatch transport boundary.
+
+    Default (mode off): no-op, preserving today's reviewed-permission-only
+    behaviour for every route, including metered sources authorized elsewhere.
+    Zero-cost mode on: the selected route's ``source_slug`` must resolve to a
+    free cost class, or admission fails closed before any reservation/egress.
+    The cohort slot never opts out of the gate; only ``PERMISSION_MODE=open``
+    local diagnostics are exempt (they cannot authorize a cohort run).
+    """
+    if not zero_cost_enforced():
+        return None
+    if PERMISSION_MODE == "open" and cohort_slot is None:
+        return None
+    if transport_name == "notte":
+        # The Notte passthrough is a paid intermediary for the zero-cost
+        # slice; the free cost class is reachable only via the trusted
+        # direct/selfhosted route carrying a justwatch source_slug.
+        from availability.sources.base import SourceFetchStopped
+
+        raise SourceFetchStopped("Source cost policy denied: notte intermediary is outside the zero-cost slice")
+    return require_zero_cost(source_slug)
+
+
 def _current_manifest_digest():
     try:
         from availability.services.issue97_stage_d_policy import MANIFEST_SHA256 as policy_digest

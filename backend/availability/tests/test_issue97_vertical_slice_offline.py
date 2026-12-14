@@ -17,6 +17,7 @@ from django.test import SimpleTestCase, TransactionTestCase
 
 from availability.models import JustWatchRequestBudget
 from availability.services.notte_global_contract import FUNCTION_ID, FUNCTION_VERSION
+from availability.services import source_permissions as sp
 from availability.services.source_permissions import (
     ENDPOINTS,
     NOTTE_FUNCTION_ID,
@@ -264,3 +265,119 @@ class SelfHostedAdmissionTests(TransactionTestCase):
         self.assertEqual(reserve_spy.call_args.kwargs.get("intermediary"), None)
         send.assert_called_once()
         self.assertEqual(JustWatchRequestBudget.objects.get().attempts, 1)
+
+
+class ZeroCostPostAdmissionTests(TransactionTestCase):
+    """P01: the resolved cost policy is enforced in the REAL post() path.
+
+    Public boundary only: every case goes through ``post()`` with a mocked
+    ``requests.Session.post`` (and ``DirectHTTPTransport._send`` for the
+    Notte/cohort seams), so the suite proves deny-before-egress and
+    deny-before-reservation without any network access.
+    """
+
+    def setUp(self):
+        reviewed_test_sources(slugs=["justwatch"])
+        self._mock_response = mock.Mock(
+            status_code=200,
+            headers={"Content-Type": "application/json"},
+            text='{"data": {}}',
+        )
+
+    def _zero_on(self):
+        return mock.patch.object(sp, "ZERO_COST_MODE", "on")
+
+    def _post(self, **kw):
+        kwargs = {
+            "json": _SEARCH_PAYLOAD,
+            "operation": "search",
+            "countries": ["NL"],
+        }
+        kwargs.update(kw)
+        return post(ENDPOINTS["justwatch"], **kwargs)
+
+    def test_default_mode_off_preserves_todays_selfhosted_flow(self):
+        self.assertEqual(sp.ZERO_COST_MODE, "off")
+        with mock.patch("requests.Session.post", return_value=self._mock_response) as send:
+            result = self._post(selected_transport="selfhosted")
+        self.assertEqual(result.status_code, 200)
+        send.assert_called_once()
+        self.assertEqual(JustWatchRequestBudget.objects.get().attempts, 1)
+
+    def test_default_mode_off_preserves_todays_direct_flow(self):
+        with mock.patch("requests.Session.post", return_value=self._mock_response) as send:
+            result = self._post(selected_transport="direct")
+        self.assertEqual(result.status_code, 200)
+        send.assert_called_once()
+        self.assertEqual(JustWatchRequestBudget.objects.get().attempts, 1)
+
+    def test_zero_mode_selfhosted_passes_unchanged(self):
+        with self._zero_on(), mock.patch(
+            "requests.Session.post", return_value=self._mock_response
+        ) as send:
+            result = self._post(selected_transport="selfhosted")
+        self.assertEqual(result.status_code, 200)
+        send.assert_called_once()
+        self.assertEqual(JustWatchRequestBudget.objects.get().attempts, 1)
+
+    def test_zero_mode_direct_passes_unchanged(self):
+        with self._zero_on(), mock.patch(
+            "requests.Session.post", return_value=self._mock_response
+        ) as send:
+            result = self._post(selected_transport="direct")
+        self.assertEqual(result.status_code, 200)
+        send.assert_called_once()
+        self.assertEqual(JustWatchRequestBudget.objects.get().attempts, 1)
+
+    def test_zero_mode_notte_route_denied_before_send_and_reservation(self):
+        with self._zero_on(), mock.patch.object(
+            DirectHTTPTransport, "_send"
+        ) as direct_send, mock.patch.object(
+            NotteFunctionTransport, "_send"
+        ) as notte_send, mock.patch(
+            "requests.Session.post"
+        ) as session_post:
+            with self.assertRaises(SourceFetchStopped):
+                self._post(selected_transport="notte")
+        direct_send.assert_not_called()
+        notte_send.assert_not_called()
+        session_post.assert_not_called()
+        self.assertFalse(JustWatchRequestBudget.objects.exists())
+
+    def test_zero_mode_cohort_slot_denied_before_send_and_reservation(self):
+        slot = mock.Mock()
+        with self._zero_on(), mock.patch.object(
+            NotteFunctionTransport, "_send"
+        ) as notte_send, mock.patch("requests.Session.post") as session_post:
+            with self.assertRaises(SourceFetchStopped):
+                self._post(selected_transport="notte", cohort=slot)
+        notte_send.assert_not_called()
+        session_post.assert_not_called()
+        self.assertFalse(JustWatchRequestBudget.objects.exists())
+        slot.reserve.assert_not_called()
+
+    def test_zero_mode_metered_slugs_denied_at_helper_boundary(self):
+        # post() only accepts the reviewed JustWatch endpoint, so the metered
+        # / unknown slug classification is exercised at the policy helper
+        # that post() calls; the public post() boundary is covered above.
+        with self._zero_on():
+            for slug in ("watchmode", "streaming_availability", "unknown-slug", "", None):
+                with self.assertRaises(SourceFetchStopped):
+                    sp.enforce_cost_policy(slug, None)
+        self.assertFalse(JustWatchRequestBudget.objects.exists())
+
+    def test_default_mode_metered_slugs_not_gated_at_helper(self):
+        # Outside zero-cost mode the helper is a no-op: metered sources with
+        # a reviewed permission keep today's behaviour (see post() test).
+        self.assertEqual(sp.ZERO_COST_MODE, "off")
+        self.assertIsNone(sp.enforce_cost_policy("watchmode", None))
+        self.assertIsNone(sp.enforce_cost_policy("streaming_availability", None))
+
+    def test_zero_mode_settlement_counts_denied_attempts_as_zero(self):
+        with self._zero_on(), mock.patch(
+            "requests.Session.post", return_value=self._mock_response
+        ) as send:
+            with self.assertRaises(SourceFetchStopped):
+                self._post(selected_transport="notte")
+        send.assert_not_called()
+        self.assertEqual(JustWatchRequestBudget.objects.count(), 0)
