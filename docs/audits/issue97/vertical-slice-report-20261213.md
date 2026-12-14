@@ -1,7 +1,7 @@
 # Issue #97 — Phase B Vertical Slice Report (offline)
 
 - **Date:** 2026-12-13 (tests executed 2026-12-14 local)
-- **Branch:** `feat/97-vertical-slice-offline` (off `origin/master` @ `b3dd341`)
+- **Branch:** `feat/97-vertical-slice` (off `origin/master` @ `b3dd341`)
 - **Scope:** VERTICAL SLICE ONLY. Offline. No live/provider/Notte calls, no U1 probe, no spend, no push/PR/merge, no production activation, no dependency changes.
 - **Design authority:** B7 overlay (`madtom/docs/audits/issue97/phaseB-B7-corrections-20261213.md`) supersedes conflicting lines; B1–B6/B8/B10 as noted.
 
@@ -57,3 +57,15 @@ All runs used `./scripts/test-backend-isolated.sh` (ephemeral Postgres; network 
 - No production activation: registry candidate is `CANDIDATE`/`CREATED_UNEXECUTED`, never `ACTIVE`.
 - No dependency changes (`requirements`/`Dockerfile` untouched); stdlib-only test doubles.
 - Notte downtime/fallback paths untouched.
+
+## Completion
+
+Vertical slice completed on branch `feat/97-vertical-slice` at HEAD `e6d6c32`. Commits:
+
+- `62d01ca` feat(#97): add selfhosted transport alias and zero-cost admission gate
+- `5f73253` test(#97): offline vertical slice for selfhosted route, parity, provenance
+- `196736e` docs(#97): record offline vertical slice report
+- `00ac60d` test(#97): P04 container-level egress enforcement for offline workers
+- `1d87bc8` feat(#97): wire zero-cost policy into real post() admission (P01)
+- `519248d` refactor(#97): P02 SDK-free default runtime — notte deps opt-in only
+- `e6d6c32` test(#97): P05/P06 permission, reservation, adversarial and provenance boundaries
