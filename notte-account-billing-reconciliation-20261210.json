@@ -1,0 +1,717 @@
+{
+  "report": "notte-account-billing-reconciliation-20261210.md",
+  "generated_at_local": "2026-12-10T23:55:00+01:00",
+  "generated_at_utc": "2026-12-10T22:55:00Z",
+  "scope": "standalone Notte account/credential/billing reconciliation; no #97/#103 workflow restart, no feasibility-runner redesign, no execution packet",
+  "verdict": "PARTIAL — ACCOUNT_RECOVERY_OUTCOME_B",
+  "residual_verdict": "OUTCOME_B_FUNCTION_RECOVERY_REQUIRED",
+  "execution_authorized": false,
+  "function_invocations": 0,
+  "new_charges": 0,
+  "credential_creation_rotation_revocation": 1,
+  "remote_function_mutation": false,
+  "production_change": false,
+  "support_message_sent": false,
+  "local_hardening_applied": {
+    "file": "/Users/angeloandreaisola/Documents/GitHub/WhereTfDoIWatchIt/.env",
+    "mode_before": "0644",
+    "mode_after": "0600",
+    "credential_value_changed": false,
+    "secret_injection_helper": {
+      "file": "backend/availability/sources/justwatch_transport.py",
+      "helper_line": 318,
+      "call_line": 367,
+      "supports": [
+        "NOTTE_API_KEY",
+        "NOTTE_API_KEY_FILE"
+      ],
+      "fallback": "none; fails closed before SDK construction",
+      "tests": "backend/availability/tests/test_notte_transport_config.py",
+      "test_result": "6 passed"
+    },
+    "compose": {
+      "file": "docker-compose.yml",
+      "backend_env": true,
+      "worker_env": true,
+      "default_transport": "direct",
+      "explicit_activation": "AVAILABILITY_EGRESS=notte",
+      "compose_config_check": "passed"
+    },
+    "documentation": "docs/operations/phase17-notte-local-development.md",
+    "note": "Local patch only; no production activation, image bake, or committed secret."
+  },
+  "credential_inventory": {
+    "distinct_local_credentials": 1,
+    "fingerprint_method": "HMAC-SHA256 with a local 32-byte ephemeral key; first 16 hex characters; key not reproduced",
+    "items": [
+      {
+        "context": "repository_runtime_key",
+        "location": "/Users/angeloandreaisola/Documents/GitHub/WhereTfDoIWatchIt/.env:56",
+        "variable": "NOTTE_API_KEY",
+        "length": 73,
+        "prefix": "sk-notte-",
+        "fingerprint": "717544c82eb70f36",
+        "suffix_matches_dashboard_default": false,
+        "dashboard_masked_suffix": "8cb",
+        "env_mode_before": "0644",
+        "env_mode_after": "0600",
+        "env_mtime_local": "2026-11-24T15:16:16+01:00",
+        "env_size_bytes": 2806,
+        "env_lines": 56,
+        "gitignored": true,
+        "in_git_history": false,
+        "status": "present; not the dashboard default key"
+      },
+      {
+        "context": "dashboard_default_key",
+        "location": "console.notte.cc API Keys",
+        "name": "default",
+        "created": "2026-12-09",
+        "last_used": "2026-12-10",
+        "owner": "Angelo Andrea Isola",
+        "masked_suffix": "8cb",
+        "full_value_available_locally": false,
+        "status": "present in dashboard; not the repository key"
+      },
+      {
+        "context": "notte_cli_keychain",
+        "location": "macOS Keychain service notte-cli",
+        "accounts": [
+          "api_key:prod",
+          "api_key"
+        ],
+        "items_found": 0,
+        "status": "empty"
+      },
+      {
+        "context": "notte_cli_file_backend",
+        "location": "/Users/angeloandreaisola/.notte/cli/",
+        "files": [
+          "update_check.json"
+        ],
+        "key_file_found": false,
+        "status": "empty"
+      },
+      {
+        "context": "1password",
+        "status": "unavailable; desktop app/CLI integration not reachable",
+        "items_enumerated": 0
+      },
+      {
+        "context": "hermes_mcp_shell",
+        "literal_notte_key_found": false,
+        "status": "no local credential found"
+      },
+      {
+        "context": "anything_api",
+        "url": "https://anything.notte.cc/",
+        "signed_in": false,
+        "status": "public catalog; no account"
+      },
+      {
+        "context": "diagnostic_org_key",
+        "name": "WTDWI-diagnostic",
+        "location": "console.notte.cc API Keys / macOS Keychain",
+        "organization_id": "f8777706-057b-441c-9f00-fa10708d2955",
+        "created": "2026-12-10",
+        "length": 77,
+        "prefix": "sk-notte-o",
+        "masked_suffix": "f36",
+        "full_value_available_locally": true,
+        "keychain_readback_match": true,
+        "used_for_read_only_metadata": true,
+        "status": "created, stored, read-back verified; diagnostic, not yet the permanent application credential"
+      }
+    ]
+  },
+  "sdk_cli_analysis": {
+    "installed_versions": {
+      "notte": "1.10.20",
+      "notte_browser": "1.10.20",
+      "notte_core": "1.10.20",
+      "notte_sdk": "1.10.20"
+    },
+    "auth_precedence": "explicit api_key > NOTTE_API_KEY > notte-cli keyring",
+    "keyring_service": "notte-cli",
+    "keyring_accounts": [
+      "api_key:prod",
+      "api_key"
+    ],
+    "file_backend": "~/.notte/cli/<key>",
+    "default_api_url": "https://api.notte.cc",
+    "api_url_override": "NOTTE_API_URL",
+    "workspace_selector": "none exposed in inspected SDK code; API key binds workspace",
+    "transport_usage": "backend/availability/sources/justwatch_transport.py:348 passes os.environ.get('NOTTE_API_KEY')",
+    "cli_installed": false,
+    "cli_package_lookup": "uvx --from notte-cli failed: package not found",
+    "compose_wiring": {
+      "backend_env_has_notte_api_key": true,
+      "worker_env_has_notte_api_key": true,
+      "docker_compose_dev_adds_it": false,
+      "docker_compose_dev_inherits_base": true,
+      "backend_dockerignore_excludes_env": true,
+      "deployment_doc_mentions_it": false,
+      "local_backend_process_running": false,
+      "docker_desktop_daemon_reachable": false,
+      "helper_fail_closed": true,
+      "tests_passed": 6
+    }
+  },
+  "workspaces": {
+    "console_org_f8777706057b441c9f00fa10708d2955": {
+      "organization_id": "f8777706-057b-441c-9f00-fa10708d2955",
+      "plan": "free",
+      "members": 1,
+      "balance": 5.92,
+      "usage_30d": 0.0,
+      "functions_dashboard": 0,
+      "parallel_sessions": "0/5",
+      "vaults": "0/5",
+      "personas": "0/5",
+      "rate_limits": {
+        "per_minute": 50,
+        "per_hour": 200,
+        "per_day": 600
+      },
+      "max_session_minutes": 15,
+      "file_retention_days": 1,
+      "payment_method": "none",
+      "auto_recharge": "no card",
+      "api_keys": [
+        {
+          "name": "default",
+          "created": "2026-12-09",
+          "last_used": "2026-12-10",
+          "masked_suffix": "8cb",
+          "owner": "Angelo Andrea Isola"
+        }
+      ],
+      "direct_pinned_function": "Function unavailable",
+      "sessions_page": "rows dated Aug 2026; inconsistent Viewing 0 results label",
+      "source": "authenticated browser, Ego Lite Profile 1 Andrea, 2026-12-10"
+    },
+    "repository_key_workspace": {
+      "organization_id": null,
+      "plan_type": "free",
+      "period": "December 2026",
+      "session_count": 25,
+      "function_count": 38,
+      "active_functions": [
+        {
+          "function_id": "09303f5b-32b0-4fc3-8ae9-332838cbc53b",
+          "name": "JustWatch GraphQL Passthrough",
+          "source": "python-sdk",
+          "self_healing": false,
+          "latest_version": "v20261201_085723",
+          "upload_sdk_version": "1.10.20",
+          "sdk_generation": "v19",
+          "default_runtime": "standard",
+          "created_at": "2026-12-01T08:57:23.718710Z"
+        },
+        {
+          "function_id": "fe1b97b6-4d60-4371-ab9c-5a52f4f2d973",
+          "name": "JustWatch Country Offers",
+          "source": "anything",
+          "self_healing": true,
+          "latest_version": "v20261124_150434",
+          "upload_sdk_version": "dev",
+          "created_at": "2026-11-24T13:50:51.371073Z"
+        },
+        {
+          "function_id": "52a90ddb-17f5-4b59-9464-f06463a53dfa",
+          "name": "Cineblog Movie Series Metadata",
+          "source": "anything",
+          "self_healing": true,
+          "latest_version": "v20261117_172624",
+          "upload_sdk_version": "dev",
+          "created_at": "2026-11-17T17:26:24.504881Z"
+        },
+        {
+          "function_id": "502aec7f-c63f-4924-9892-a7e0db88a84f",
+          "name": "CineBlog01 Movie Metadata",
+          "source": "anything",
+          "self_healing": true,
+          "latest_version": "v20261117_172359",
+          "upload_sdk_version": "dev",
+          "created_at": "2026-11-17T17:23:06.824055Z"
+        }
+      ],
+      "costs": {
+        "browser": 0.0073,
+        "proxy": 1.33,
+        "llm": 2.7292,
+        "functions": 0.0136,
+        "total": 4.0801
+      },
+      "limits": {
+        "subscription_limit_amount": 0.0,
+        "topup_limit_amount": 10.0
+      },
+      "balances": {
+        "subscription_balance_amount": 0.0,
+        "topup_balance_amount": 0.0,
+        "balance_amount": 0.0
+      },
+      "is_usage_limit_exceeded": true,
+      "payments": {
+        "items": [],
+        "page": 1,
+        "page_size": 20,
+        "has_next": false
+      },
+      "payment_connection": {
+        "id": null,
+        "mode": "live",
+        "status": "not_connected"
+      },
+      "session_tag_limits": {
+        "items": []
+      },
+      "audit_events": {
+        "status": 403,
+        "detail": "Audit log is available on the Startup plan."
+      },
+      "usage_logs": {
+        "unique_entries": 924,
+        "first": "2026-11-17T17:19:26.365648Z",
+        "last": "2026-12-10T20:47:39.686478Z",
+        "endpoint_counts": {
+          "page.execute": 707,
+          "workflows.download": 104,
+          "workflows.runs.start": 38,
+          "sessions.stop": 24,
+          "sessions.start": 24,
+          "page.observe": 16,
+          "sessions.network.logs": 7,
+          "scrape": 3,
+          "sessions.script": 1
+        },
+        "daily_highlights": {
+          "2026-11-17": {
+            "page.execute": 17,
+            "sessions.start": 2,
+            "workflows.runs.start": 13
+          },
+          "2026-11-24": {
+            "page.execute": 646,
+            "sessions.start": 12,
+            "workflows.runs.start": 15
+          },
+          "2026-11-29": {
+            "page.execute": 28,
+            "sessions.start": 2,
+            "workflows.runs.start": 2
+          },
+          "2026-12-01": {
+            "page.execute": 16,
+            "sessions.start": 8,
+            "workflows.runs.start": 8
+          },
+          "2026-12-09_10": "workflows.download only; includes this investigation's 20:47:31Z and 20:47:39Z entries"
+        },
+        "is_billing_ledger": false,
+        "contains_amounts": false
+      },
+      "pinned_function_metadata": {
+        "function_id": "09303f5b-32b0-4fc3-8ae9-332838cbc53b",
+        "status": "active",
+        "source": "python-sdk",
+        "self_healing": false,
+        "default_runtime": "standard",
+        "sdk_generation": "v19",
+        "upload_sdk_version": "1.10.20",
+        "latest_version": "v20261201_085723",
+        "published": false,
+        "shared": false,
+        "domain": "justwatch.com",
+        "required_secrets": [],
+        "schedule_cron": null,
+        "version_origins": [
+          {
+            "version": "v20261201_085723",
+            "origin": "python-sdk",
+            "heal_attempt_id": null,
+            "restored_from": null
+          }
+        ]
+      },
+      "pinned_source": {
+        "bytes": 1139,
+        "lines": 23,
+        "creates_session": true,
+        "session_args": {
+          "proxies": true,
+          "solve_captchas": true
+        },
+        "returns": [
+          "status",
+          "body",
+          "headers"
+        ],
+        "contains_session_id_field": false,
+        "sets_session_id_null": false
+      },
+      "source": "authenticated Functions API with repository key, 2026-12-10"
+    }
+  },
+  "billing_reconciliation": {
+    "arithmetic": "10.00 - 4.0801 = 5.9199, which rounds to 5.92",
+    "dashboard_balance": 5.92,
+    "api_balances": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "is_reconciliation": false,
+    "interpretations": [
+      "different wallets/organizations; arithmetic is a coincidence",
+      "same account, different product/workspace namespace; account balance shared while Functions product balances are zero",
+      "provider billing-representation issue (limit/cap, product-level zero, or held/pending balance)"
+    ],
+    "unresolved": [
+      "API key workspace/org ID",
+      "definitions of balance_amount, topup_balance_amount, subscription_balance_amount, topup_limit_amount, is_usage_limit_exceeded",
+      "whether zero balances are a provider inconsistency or correct product-level/limit semantics",
+      "whether $5.92 is a shared account balance or a different organization's balance",
+      "source of LLM cost and whether pinned function (no LLM) or another function/proxy generated it",
+      "whether read-only metadata calls will be meterable with a lag"
+    ]
+  },
+  "hypotheses": {
+    "H1_different_org_or_workspace": {
+      "status": "likely, not proven",
+      "note": "repo key != dashboard key; dashboard 0 functions/$0 vs repo-key 4 functions/$4.0801; no workspace ID exposed"
+    },
+    "H2_different_accounts_or_identities": {
+      "status": "unknown; likely same user",
+      "note": "both in Andrea context; no evidence of a different person"
+    },
+    "H3_anything_console_namespace_split": {
+      "status": "partial/possible",
+      "note": "anything.notte.cc is public/signed out; console Functions 0; API returns 4 functions; repo key is a Functions key, not an Anything key"
+    },
+    "H4_repo_credential_predates_dashboard_key": {
+      "status": "likely",
+      "note": ".env modified 2026-11-24; dashboard key created 2026-12-09; suffix mismatch; .env mtime is not key creation"
+    },
+    "H5_cli_sdk_env_mcp_override": {
+      "status": "configuration gap confirmed; credential selection depends on launch",
+      "note": "SDK precedence; CLI keyring empty; compose does not pass NOTTE_API_KEY; .dockerignore excludes .env; deployment doc omits it; no MCP/Hermes literal key"
+    },
+    "H6_different_environment_endpoint_generation_workspace": {
+      "status": "unknown/unsupported",
+      "note": "same api.notte.cc endpoint; same free plan; function metadata matches; no staging/environment evidence"
+    },
+    "H7_stale_inconsistent_misunderstood_billing": {
+      "status": "unresolved; provider confirmation required",
+      "note": "zero balances vs $4.0801; exceeded true; logs lack amounts; period label vs November logs; SDK model lacks field descriptions"
+    },
+    "H8_topup_limit_not_spendable_wallet": {
+      "status": "plausible, not proven",
+      "note": "topup_limit_amount 10, all balances 0; /payments empty; connection not_connected; dashboard has no card"
+    },
+    "H9_promotional_credits": {
+      "status": "unsupported/unknown",
+      "note": "no promo fields; dashboard shows a regular top-up, not promo"
+    },
+    "H10_legacy_migration_product_namespace": {
+      "status": "plausible, not proven",
+      "note": "repo key older; functions created 2026-11-17/24 and 2026-12-01; dashboard key newer; console 0 functions; no migration logs/workspace IDs"
+    }
+  },
+  "root_cause": {
+    "established": [
+      "repository .env key != dashboard default key (suffix, single-key list, creation/modification context)",
+      "dashboard org f877... has 0 functions/$0.00 usage/$5.92; repository-key workspace has 4 active functions/38 function count/$4.0801/zero balances/exceeded true",
+      "repository-key workspace has 924 API log entries, 38 workflow runs, 24 session starts, 707 page executions, concentrated 2026-11-17/24/29 and 2026-12-01",
+      "documented compose stack originally did not pass NOTTE_API_KEY to backend/worker; CLI keyring empty; repo .env is the only local credential; if run outside Docker with env, repo key is used; if via documented compose without injection, it would not authenticate",
+      "$10 - $4.0801 = $5.92 is a cross-view correlation, not a ledger reconciliation",
+      "Phase 3: the organization-scoped diagnostic key has $5.9198 balance and is_usage_limit_exceeded=false, but /functions is empty and pinned 09303 returns 403: the function remains in the Personal workspace",
+      "Phase 3: the repository-key workspace is the Personal workspace; the 403 explicitly says to use an API key from the personal workspace",
+      "Phase 3: no documented cross-workspace function export/import/migration was found; recovery is recreation of only 09303 from pinned metadata, subject to approval"
+    ],
+    "not_established": [
+      "whether WTDWI should recreate only 09303 in the organization or keep the Personal workspace as the function namespace",
+      "source permissions and provider acceptance for recreating 09303, and whether the provider offers a supported transfer",
+      "whether the diagnostic key should be promoted or replaced by a dedicated permanent key",
+      "the exact Anything API dashboard account-level configuration (model integrations, BYOK, self-healing, settings)",
+      "the Personal zero-balance/exceeded ledger semantics and field definitions",
+      "LLM cost source; metadata-call metering lag; actual runtime launch path/secret injection"
+    ],
+    "statement": "The dashboard/API discrepancy is explained by a credential/workspace/namespace mismatch: the repository key belongs to the Personal workspace, the organization holds the migrated $5.9198 balance but has zero functions, and the pinned function remains in Personal. The new organization credential can read metadata but cannot access the private function. The Personal zero-balance/exceeded ledger semantics remain a separate provider-confirmation question."
+  },
+  "correction": {
+    "do_not_without_approval": [
+      "rotate",
+      "revoke",
+      "overwrite repository key value",
+      "start function run",
+      "remote function mutation/migration",
+      "purchase credits",
+      "change plan"
+    ],
+    "branch_a_repository_key_workspace_intended": [
+      "keep repository key as runtime credential (or rotate only with approval)",
+      "if containerized with documented compose, add NOTTE_API_KEY via approved secret/environment injection or document non-compose launch",
+      "record workspace/org ID and function ownership; treat console org as different view",
+      "request provider ledger reconciliation for zero balances/exceeded flag; no run until provider confirms wallet/limit state",
+      "if provider confirms intended workspace but provider inconsistency, open billing correction; no top-up/plan change without approval"
+    ],
+    "branch_b_console_org_intended": [
+      "A dedicated diagnostic key exists in the verified organization; promote it or create a dedicated key after recovery",
+      "store it in an approved local secret location; record masked suffix/prefix and Keychain read-back; do not use the dashboard default key for application traffic",
+      "prepare a reversible config change: keep old key, add new key as separate variable/secret, switch via environment, rollback by restoring old reference; local Compose patch injects NOTTE_API_KEY only when set, with AVAILABILITY_EGRESS=notte as the explicit switch",
+      "organization has 0 functions; 09303 remains Personal and returns 403 workspace-binding; recreate only 09303 in the organization from pinned source/version metadata, or confirm a supported transfer; do not recreate all four",
+      "validate read-only metadata before any live run; no live JustWatch/function invocation without separate approval",
+      "if recreation is required, preserve pinned source/version metadata and document the new function ID/version; no remote mutation until approval"
+    ],
+    "verification_before_execution": [
+      "re-run credential inventory and compare intended key fingerprint/suffix/creation context",
+      "re-read /usage, /functions, /functions/{id}, /payments, /usage/logs in intended workspace",
+      "confirm intended workspace/org ID and pinned function/version presence",
+      "confirm no auto-recharge, no card, no additional charges, no paid fallback",
+      "only then consider a bounded run if owner explicitly authorizes; none was started"
+    ]
+  },
+  "verification_matrix": [
+    {
+      "context": "repository .env key",
+      "function_visibility": "4 active functions via API; pinned metadata/source accessible; console cannot access",
+      "billing": "$4.0801; zero balances; exceeded true; $10 top-up limit",
+      "workspace_binding": "Personal workspace (proven by 403 guidance); differs from dashboard org",
+      "access": "API key valid; metadata/source readable",
+      "payment_auto_recharge": "/payments empty; connection not_connected; no card surfaced",
+      "run_authorized": false
+    },
+    {
+      "context": "dashboard default key",
+      "function_visibility": "dashboard Functions 0; direct pinned URL unavailable",
+      "billing": "$5.92; $0.00/30 days",
+      "workspace_binding": "org f877...; full value not locally available",
+      "access": "dashboard session authenticated; key value not displayed",
+      "payment_auto_recharge": "no card; no auto-recharge",
+      "run_authorized": false
+    },
+    {
+      "context": "diagnostic org key WTDWI-diagnostic",
+      "function_visibility": "/functions 0; pinned 09303 403 workspace-binding",
+      "billing": "$5.9198 balance/top-up limit; total_cost=0.0; exceeded false",
+      "workspace_binding": "org f877...; created 2026-12-10; Keychain-verified",
+      "access": "read-only metadata 200; pinned 403; no function invocation",
+      "payment_auto_recharge": "/payments empty; connection not_connected",
+      "run_authorized": false
+    },
+    {
+      "context": "CLI keyring",
+      "function_visibility": "no key",
+      "billing": "n/a",
+      "workspace_binding": "n/a",
+      "access": "empty",
+      "payment_auto_recharge": "n/a",
+      "run_authorized": false
+    },
+    {
+      "context": "1Password",
+      "function_visibility": "unavailable",
+      "billing": "n/a",
+      "workspace_binding": "n/a",
+      "access": "desktop integration unavailable",
+      "payment_auto_recharge": "n/a",
+      "run_authorized": false
+    },
+    {
+      "context": "Hermes/MCP/shell",
+      "function_visibility": "no literal key",
+      "billing": "n/a",
+      "workspace_binding": "n/a",
+      "access": "no credential found",
+      "payment_auto_recharge": "n/a",
+      "run_authorized": false
+    },
+    {
+      "context": "Anything API",
+      "function_visibility": "public catalog, signed out",
+      "billing": "no account",
+      "workspace_binding": "not authenticated",
+      "access": "not signed in",
+      "payment_auto_recharge": "n/a",
+      "run_authorized": false
+    }
+  ],
+  "remaining_uncertainties": [
+    "whether WTDWI should recreate only 09303 in the organization or keep the Personal workspace as the function namespace",
+    "source permissions and provider acceptance for recreating 09303, and whether the provider offers a supported transfer",
+    "whether the diagnostic key should be promoted or replaced by a dedicated permanent key",
+    "the exact Anything API dashboard account-level configuration (model integrations, BYOK, self-healing, settings)",
+    "the Personal zero-balance/exceeded ledger semantics and field definitions",
+    "LLM cost source; whether pinned function (no LLM) or another function/proxy generated it; metadata-call metering lag",
+    "actual runtime launch path and whether secret injection exists outside local compose files; the Compose patch is local and not activated",
+    "full payment/top-up ledger; /payments empty and connection not_connected does not prove absence of a separate payment method"
+  ],
+  "owner_actions": [
+    "confirm operating model: recreate only 09303 in org f8777706-057b-441c-9f00-fa10708d2955 from pinned source/version metadata, or keep Personal as the function namespace; do not recreate all four",
+    "approve recovery scope if recreation is chosen: source python-sdk, version v20261201_085723, self_healing false, default_runtime standard, domain justwatch.com, no required secrets, existing query/variables; no remote mutation until approval",
+    "decide permanent credential: promote WTDWI-diagnostic after recovery or create a dedicated key; do not use dashboard default key for application traffic",
+    "approve local secret-injection patch: implemented and offline-tested (6 pass), compose config valid; no production activation, image bake, or committed secret",
+    "if Anything API account-level inspection is required: switch existing Safari tab to https://anything.notte.cc/personal/settings/api-keys and confirm workspace/function list; no login if already authenticated",
+    "if support request desired: approve the updated migration/recovery draft; it has not been sent",
+    "confirm no financial action: no top-up, plan change, paid fallback, new charges, rotation/revocation, production activation, merge, or issue closure; diagnostic-key creation was the only credential mutation and was approved"
+  ],
+  "support_message": {
+    "sent": false,
+    "subject": "Notte personal-to-organization migration — function workspace binding and recovery for 09303f5b-32b0-4fc3-8ae9-332838cbc53b",
+    "questions": [
+      "is 09303 still owned by Personal and should it be recreated in the organization? is there a supported export/import, transfer, or provider-side migration path? if not, can you confirm source/version metadata and recreate only this function?",
+      "what are the source permissions and acceptance requirements for recreating 09303 with source python-sdk, version v20261201_085723, self_healing false, default_runtime standard, domain justwatch.com, no required secrets, and existing query/variables?",
+      "for the Personal key, why do all balance fields return 0.0 while total_cost=4.0801 and is_usage_limit_exceeded=true? please provide ledger/transaction IDs and field definitions",
+      "is the organization $5.9198 the same account/wallet history as the Personal $4.0801? the arithmetic is only a correlation; please provide the ledger relationship",
+      "for Anything API/Console, did the 9 December migration preserve the functions namespace, or are the functions intentionally left in Personal? how should an organization-scoped application reach the existing private function, or what recovery path is supported?"
+    ],
+    "note": "Prepared, not sent. No function run, billable call, top-up, plan change, rotation/revocation, or remote mutation."
+  },
+  "evidence": {
+    "local_files": [
+      ".env:56",
+      ".gitignore:21",
+      "backend/availability/sources/justwatch_transport.py:318 (helper), :367 (key resolution)",
+      "backend/availability/tests/test_notte_transport_config.py",
+      "backend/.dockerignore",
+      "docker-compose.yml:41 and :131 (NOTTE_API_KEY optional external injection)",
+      "docker-compose.dev.yml (inherits base environment)",
+      "docs/operations/phase17-notte-local-development.md (credential injection section)",
+      "~/.notte/cli/update_check.json",
+      "notte_sdk/auth.py:336-338",
+      "notte_sdk/_generated/models.py:4192-4207",
+      "pinned function source 1139 bytes / 23 lines; key lines 11-23",
+      "WTDWI-diagnostic key metadata: org f8777706-057b-441c-9f00-fa10708d2955, 77 chars, masked sk-notte-o...f36, Keychain read-back match"
+    ],
+    "api_endpoints": [
+      "GET /usage (Credential A and B)",
+      "GET /functions (Credential A and B)",
+      "GET /functions/09303f5b-32b0-4fc3-8ae9-332838cbc53b (Credential A 200; Credential B 403)",
+      "GET /payments and /payments/connection (Credential A and B)",
+      "GET /usage/logs?page=1..10&page_size=100 (Credential A)",
+      "GET /session-tag-limits",
+      "GET /audit-events (403)"
+    ],
+    "browser_pages": [
+      "https://console.notte.cc",
+      "https://console.notte.cc/billing",
+      "https://console.notte.cc/billing/limits",
+      "https://anything.notte.cc/"
+    ],
+    "observation_utc": "2026-12-10T22:55:00Z",
+    "prior_artifacts_found": false,
+    "prior_artifacts_note": "the four .md artifacts named in the prior review were not found by filename search in the repo or ~/.hermes",
+    "phase_3": "Credential B created/stored/read-back verified; A/B metadata probes performed; Outcome B established; local patch/tests/compose validation completed"
+  },
+  "sanitization": {
+    "raw_credentials_included": false,
+    "raw_cookies_tokens_included": false,
+    "fingerprint_key_reproduced": false,
+    "dashboard_full_key_value_obtained": false,
+    "diagnostic_key_full_value_included": false,
+    "pinned_source_full_reproduced_in_report": false,
+    "notes": "credentials are represented by length, prefix, masked provider suffix where already displayed, and HMAC fingerprints; the local fingerprint key is not reproduced. The diagnostic key was stored in Keychain and read back; its full value was not included."
+  },
+  "credential_created": 1,
+  "credentials_rotated": 0,
+  "credentials_revoked": 0,
+  "phase_3": {
+    "credential_b": {
+      "name": "WTDWI-diagnostic",
+      "organization_id": "f8777706-057b-441c-9f00-fa10708d2955",
+      "created": "2026-12-10",
+      "length": 77,
+      "prefix": "sk-notte-o",
+      "masked_suffix": "f36",
+      "stored_in_keychain": true,
+      "keychain_readback_match": true,
+      "revoked": false,
+      "overwrote_original_key": false,
+      "used_for": "read-only metadata only"
+    },
+    "ab_results": {
+      "credential_a_repository_key": {
+        "usage": {
+          "total_cost": 4.0801,
+          "balance_amount": 0.0,
+          "topup_balance_amount": 0.0,
+          "subscription_balance_amount": 0.0,
+          "topup_limit_amount": 10.0,
+          "is_usage_limit_exceeded": true,
+          "session_count": 25,
+          "function_count": 38
+        },
+        "functions_count": 4,
+        "pinned_function_status": 200,
+        "pinned_function_version": "v20261201_085723",
+        "payments": {
+          "items": []
+        },
+        "payment_connection": {
+          "status": "not_connected"
+        }
+      },
+      "credential_b_diagnostic_org_key": {
+        "usage": {
+          "total_cost": 0.0,
+          "balance_amount": 5.9198,
+          "topup_balance_amount": 5.9198,
+          "topup_limit_amount": 5.9198,
+          "is_usage_limit_exceeded": false,
+          "session_count": 0,
+          "function_count": 0
+        },
+        "functions_count": 0,
+        "pinned_function_status": 403,
+        "pinned_function_error": "The function '09303f5b-32b0-4fc3-8ae9-332838cbc53b' is in your personal workspace, but this request comes from a different workspace. Use an API key from your personal workspace.",
+        "session_id_in_error": null,
+        "payments": {
+          "items": []
+        },
+        "payment_connection": {
+          "status": "not_connected"
+        }
+      }
+    },
+    "outcome": "B — new organization credential has credits but cannot access existing functions",
+    "function_namespace": {
+      "09303_owner": "Personal workspace",
+      "organization_functions_count": 0,
+      "personal_active_functions_count": 4,
+      "pinned_function_version": "v20261201_085723",
+      "pinned_function_source": "python-sdk",
+      "pinned_function_self_healing": false
+    },
+    "recovery": {
+      "documented_cross_workspace_transfer_found": false,
+      "supported_export_import_found": false,
+      "proposed_action": "recreate only 09303f5b-32b0-4fc3-8ae9-332838cbc53b in organization f8777706-057b-441c-9f00-fa10708d2955 from pinned source/version metadata, subject to source permissions and separate owner approval",
+      "do_not_recreate_all_four": true,
+      "remote_mutation_performed": false,
+      "provider_transfer_offered": null
+    },
+    "permanent_credential": {
+      "current_valid_org_key": "WTDWI-diagnostic",
+      "can_be_promoted": true,
+      "dedicated_key_required": "owner decision after recovery",
+      "dashboard_default_key_for_application_traffic": false
+    },
+    "anything_api_ui": {
+      "authenticated_dashboard_inspected": false,
+      "api_function_visibility_established": true,
+      "remaining": "account settings, model integrations, BYOK, self-healing configuration; switch existing Safari tab",
+      "search_or_ocr_added": false
+    },
+    "acceptance": {
+      "valid_org_credential_securely_available": true,
+      "account_context_billing_verified": true,
+      "existing_function_visibility_established": true,
+      "intended_permanent_credential_identified": false,
+      "function_recovery_or_migration_documented": true,
+      "local_runtime_credential_config_ready": true,
+      "remaining_uncertainties_explicitly_identified": true
+    }
+  }
+}

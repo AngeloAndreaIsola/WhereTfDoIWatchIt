@@ -315,6 +315,32 @@ class DirectHTTPTransport(AvailabilityTransport):
         )
 
 
+def _notte_api_key() -> str:
+    """Return the externally injected Notte key, failing closed with a clear error.
+
+    The key must come from the process environment or an approved local secret
+    file. It is never read from the repository, logged, or baked into an image.
+    """
+    key = (os.environ.get("NOTTE_API_KEY") or "").strip()
+    if key:
+        return key
+    key_file = (os.environ.get("NOTTE_API_KEY_FILE") or "").strip()
+    if key_file:
+        try:
+            with open(key_file, "r", encoding="utf-8") as fh:
+                key = fh.read().strip()
+        except OSError as exc:
+            raise SourceFetchStopped(
+                "Notte API key file is unreadable; set NOTTE_API_KEY or a readable NOTTE_API_KEY_FILE"
+            ) from exc
+        if key:
+            return key
+    raise SourceFetchStopped(
+        "Notte transport requires NOTTE_API_KEY or NOTTE_API_KEY_FILE; "
+        "set the credential externally. It is not read from the repository and is not committed."
+    )
+
+
 class NotteFunctionTransport(AvailabilityTransport):
     """Notte function-based transport adapter; egress only via pinned function."""
 
@@ -338,6 +364,7 @@ class NotteFunctionTransport(AvailabilityTransport):
                 "JustWatch Notte GraphQL Passthrough function not pinned; "
                 "deploy with a concrete id/version and retry"
             )
+        api_key = _notte_api_key()
         try:
             from notte_sdk import NotteClient
         except ImportError as exc:
@@ -345,11 +372,7 @@ class NotteFunctionTransport(AvailabilityTransport):
                 "notte client unavailable; Notte transport is mandatory for egress"
             ) from exc
         try:
-            client = NotteClient(api_key=os.environ.get("NOTTE_API_KEY"))
-        except ImportError as exc:
-            raise SourceFetchStopped(
-                "notte client unavailable; Notte transport is mandatory for egress"
-            ) from exc
+            client = NotteClient(api_key=api_key)
         except Exception as exc:
             logger.error("NotteFunctionTransport client construction failed")
             raise SourceFetchStopped("JustWatch Notte transport configuration failed") from exc

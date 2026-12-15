@@ -35,6 +35,10 @@ services:
       TMDB_API_KEY: ${TMDB_API_KEY:-}
       RAPIDAPI_KEY: ${RAPIDAPI_KEY:-}
       WATCHMODE_API_KEY: ${WATCHMODE_API_KEY:-}
+      # Notte egress is opt-in. Set AVAILABILITY_EGRESS=notte and supply a
+      # non-empty NOTTE_API_KEY from the host secret store/.env; the default
+      # remains direct. The value is external, never baked into the image.
+      NOTTE_API_KEY: ${NOTTE_API_KEY:-}
       DEFAULT_PREFERENCE_PROVIDER: ${DEFAULT_PREFERENCE_PROVIDER:-prime}
       # Consult the metered aggregator only for titles a cheaper source has
       # not already resolved. Set on both the service that enqueues and the
@@ -122,6 +126,9 @@ services:
       TMDB_API_KEY: ${TMDB_API_KEY:-}
       RAPIDAPI_KEY: ${RAPIDAPI_KEY:-}
       WATCHMODE_API_KEY: ${WATCHMODE_API_KEY:-}
+      # Notte egress is opt-in and must match the backend policy. Empty means
+      # direct transport. The key is injected externally, never baked into the image.
+      NOTTE_API_KEY: ${NOTTE_API_KEY:-}
       UNOFFICIAL_CATALOGUE_DISCOVERY_SCHEDULES: ${UNOFFICIAL_CATALOGUE_DISCOVERY_SCHEDULES:-}
       DEFAULT_PREFERENCE_PROVIDER: ${DEFAULT_PREFERENCE_PROVIDER:-prime}
       # Same ladder switch as the backend. The worker enforces the gate at

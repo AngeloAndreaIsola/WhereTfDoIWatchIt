@@ -44,6 +44,23 @@ redacted request headers, and offer summaries;
 they do **not** embed the entire raw GraphQL body. Restricted raw evidence
 must be retained separately under an approved custody procedure.
 
+## Notte credential injection
+
+`NOTTE_API_KEY` is optional and inert unless `AVAILABILITY_EGRESS=notte` is set
+explicitly. The default transport remains `direct`. Supply the credential from
+the host secret store, a protected `.env` file, or a container secret; never
+commit it or bake it into an image. For secret managers that prefer a file,
+`NOTTE_API_KEY_FILE` may point to a readable 0600 file; when both are present,
+`NOTTE_API_KEY` takes precedence.
+
+Both the backend and worker receive `NOTTE_API_KEY` from the Compose
+environment. The transport reads the credential only when the pinned Notte
+transport is selected. If it is missing, blank, or unreadable, startup/request
+fails closed with a message naming the variable before the SDK is constructed.
+There is no fallback to a repository file, keyring, or implicit activation.
+Changing `AVAILABILITY_EGRESS` or injecting the key is an explicit local
+decision; neither changes production behavior by itself.
+
 ## Release boundary
 
 Passing transport tests or observing source-reported offers is not acceptance
