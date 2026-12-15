@@ -1,0 +1,503 @@
+{
+  "packet": "issue97-feasibility-execution-packet-20261208-rev3",
+  "milestone": "FEASIBILITY",
+  "mode": "FEASIBILITY",
+  "verdict": "BLOCKED",
+  "revision": "378b8008b2da2ca0093a110f4cd2ab9078c2f9c1",
+  "supersedes": {
+    "n4": "n4-fresh-capture-schedule-20261208-rev2.json",
+    "n5": "n5-operational-authorization-packet-20261208.md",
+    "note": "Superseded packets preserved but obsolete; original N5 authorization not changed; nothing deleted."
+  },
+  "scope": {
+    "ordered_scope_ids": [
+      "movie-27205-nl",
+      "movie-438631-nl"
+    ],
+    "titles_total": 2,
+    "extra_titles": 0,
+    "batch_b": false,
+    "no_retry": true,
+    "maximum_retries": 0,
+    "maximum_additional_pages": 0,
+    "maximum_additional_calls": 0,
+    "maximum_in_flight": 1,
+    "maximum_burst": 1,
+    "minimum_seconds_between_sends": 5,
+    "maximum_application_attempts": 2,
+    "maximum_function_runs": 2,
+    "maximum_upstream_requests": 2,
+    "maximum_broker_api_calls": 6,
+    "broker_calls_per_attempt": [
+      {
+        "method": "GET",
+        "path": "/functions/09303f5b-32b0-4fc3-8ae9-332838cbc53b"
+      },
+      {
+        "method": "POST",
+        "path": "/functions/09303f5b-32b0-4fc3-8ae9-332838cbc53b/runs/create"
+      },
+      {
+        "method": "POST",
+        "path": "/functions/09303f5b-32b0-4fc3-8ae9-332838cbc53b/runs/{run_id}"
+      }
+    ],
+    "no_invalid_external_request": true,
+    "no_unknown_transmission_resend": true,
+    "unknown_transmission_outcome": "STOP",
+    "unknown_transmission_reconciliation": "reconcile first slot before second; no second if first can't reconcile; no retry",
+    "no_paid_fallback": true,
+    "no_paid_topup": true,
+    "no_auto_recharge": true,
+    "no_additional_charges": true,
+    "no_purchases": true,
+    "no_rentals": true,
+    "no_streaming_rentals": true,
+    "no_paid_variants": true,
+    "maximum_incremental_paid_spend_usd": 0.5,
+    "current_checked_runner_maximum_incremental_paid_spend": 0,
+    "partial_pure_policy_feasibility_maximum_incremental_paid_spend": [
+      0,
+      0.5
+    ],
+    "cost_ceiling_enforceability": "NOT_PROVEN; checked runner/proposal pins maximum_incremental_paid_spend=0 and rejects !=0; pure FEASIBILITY policy permits 0.50 only with independently verified billing safeguards; full runner integration absent",
+    "existing_credits_only": true,
+    "no_production": true,
+    "disposable_only": true
+  },
+  "identity": {
+    "market": "NL",
+    "region_status": "UNCONFIRMED",
+    "search_document": "GetSearchTitles",
+    "endpoint": "https://apis.justwatch.com/graphql",
+    "titles": [
+      {
+        "order": 1,
+        "scope_id": "movie-27205-nl",
+        "title": "Inception",
+        "year": 2010,
+        "media_type": "movie",
+        "tmdb_id": 27205,
+        "request_sha256": "ee850ff3a768d81bd83f7a88cccfd09328223e80149fb43a2a76630c0b8845be",
+        "window_start": "2026-12-09T15:06:48Z",
+        "window_end": "2026-12-09T15:36:48Z",
+        "window": "[start,end)",
+        "market": "NL",
+        "operation": "GetSearchTitles",
+        "endpoint": "https://apis.justwatch.com/graphql",
+        "transport": "notte",
+        "origin": "https://api.notte.cc",
+        "region": "NL",
+        "region_status": "UNCONFIRMED"
+      },
+      {
+        "order": 2,
+        "scope_id": "movie-438631-nl",
+        "title": "Dune",
+        "year": 2021,
+        "media_type": "movie",
+        "tmdb_id": 438631,
+        "request_sha256": "5084750f4a1423099805b2d99f866dc3578c13a401de1801ebd21f76a211ff81",
+        "window_start": "2026-12-09T15:36:48Z",
+        "window_end": "2026-12-09T16:06:48Z",
+        "window": "[start,end)",
+        "market": "NL",
+        "operation": "GetSearchTitles",
+        "endpoint": "https://apis.justwatch.com/graphql",
+        "transport": "notte",
+        "origin": "https://api.notte.cc",
+        "region": "NL",
+        "region_status": "UNCONFIRMED"
+      }
+    ]
+  },
+  "pinning": {
+    "sdk_version": "1.10.20",
+    "remote_function_id": "09303f5b-32b0-4fc3-8ae9-332838cbc53b",
+    "remote_function_version": "v20261201_085723",
+    "origin": "https://api.notte.cc",
+    "transport_endpoint": "https://api.notte.cc/functions",
+    "method": "POST",
+    "safe_origin": true,
+    "no_redirects": true,
+    "no_telemetry_disallowed": true,
+    "no_auto_retries": true,
+    "api_origin_env": "NOTTE_API_URL must equal https://api.notte.cc or be unset; NOTTE_DB_PREVIEW_BRANCH and NOTTE_AUTH_CAPABILITY must be unset",
+    "credentials_references": [
+      "NOTTE_API_KEY injected at runtime, e.g. 1Password op run; value never printed"
+    ],
+    "pinned_transport": "availability.sources.notte_cohort_sdk + availability.sources.justwatch_transport checked route",
+    "source_access": "reviewed_notte_cohort_permission receipt required; source permissions still enforced"
+  },
+  "source": {
+    "canonical_source": "justwatch enabled; Notte transport only",
+    "source_permissions_required": true,
+    "offer_classes": [
+      "rent",
+      "buy",
+      "subscription",
+      "addon",
+      "free",
+      "free_with_ads",
+      "unknown",
+      "TVOD"
+    ],
+    "note": "Actual TVOD rent/buy/subscription inclusion is unobserved; missing subscription inclusion is not blocker; provider presence + rent/buy does not prove inclusion."
+  },
+  "T0_utc": "2026-12-09T15:06:48Z",
+  "schedule_style": "ordered first-party schedule only if needed; per-title [start,end) 30m windows",
+  "approval_expiry": "2026-12-09T16:06:48Z",
+  "evidence_expiry": "2026-12-09T16:06:48Z",
+  "retention": {
+    "disposable_db": "drop/recreate; no retained/production writes",
+    "broker_originals": "mode-0700 directory outside any Git checkout; sealed 0600 originals; sanitized output separate",
+    "sanitized_output": "no secrets/PII/raw payment data; no secret printing; no credential disclosure",
+    "custody": "issue97_notte_custody.open_custody; sealed originals + sha256; disposable outputs only",
+    "logs": "access logs + runtime receipts recorded; no secrets printed"
+  },
+  "provenance": {
+    "observed_at": "actual source observation timestamps; not T0/preparation/N4 time; no invented observation",
+    "completed_at": "record actual completion; no fabricated",
+    "original_timestamps": "required check name; actual original/source/preparation timestamps are not substitutes; actual observation timestamps unobserved in this worker",
+    "source_reported_optional": [
+      "starts_at",
+      "ends_at",
+      "availableTo"
+    ],
+    "unknown_fields": "explicit unknown/null; rejected payloads; empty results; negative evidence; missing data represented; empty result != unavailable",
+    "no_inferred": [
+      "availability",
+      "entitlement",
+      "advertised",
+      "actual playback",
+      "subscription inclusion"
+    ],
+    "exact_provider_native_identity": true,
+    "source": "justwatch via notte",
+    "NL": true
+  },
+  "digests": {
+    "proposal_sha256": "e6db5f5999eeeaa77e57a6e5b65d1612b133ce36a034d66658deb1ee29f14e72",
+    "proposal_digest_verified_against_batch_policy": true,
+    "ordered_request_digests": [
+      "ee850ff3a768d81bd83f7a88cccfd09328223e80149fb43a2a76630c0b8845be",
+      "5084750f4a1423099805b2d99f866dc3578c13a401de1801ebd21f76a211ff81"
+    ],
+    "search_document_sha256": "997e0b1f6ce3bafba0fd722cf62936762a2dfd5d0c2ad3305ad9a382da373f51",
+    "packet_digest": "359a31db485952c60a9bbcdee5ca925a038123273bcaad86dc7bc55457d2a926"
+  },
+  "disposable_db_identity": {
+    "database_identity": "b3483a33f78672e6452bbfbaf1abc69fe618ad04bec4d88ee1a7ba0dc9da153f",
+    "name": "disposable97",
+    "migration_0022_applied": true,
+    "pending_migrations": [],
+    "clean_accounting": true,
+    "note": "Disposable PostgreSQL created and migrated; Movie/Country seeds only; no retained/production; will drop."
+  },
+  "accounting": {
+    "before": {
+      "application": 0,
+      "function": 0,
+      "upstream": 0,
+      "broker": 0,
+      "credits": 0,
+      "paid_spend": 0
+    },
+    "expected_if_authorized_and_reconciled": {
+      "application": 2,
+      "function": 2,
+      "upstream": 2,
+      "broker": 6,
+      "credits_max_usd": 0.5,
+      "retries": 0,
+      "extra_calls": 0,
+      "rejected_invalid": 0,
+      "paid_charges_beyond_existing_credits": 0
+    },
+    "actual": {
+      "application": 0,
+      "function": 0,
+      "upstream": 0,
+      "broker": 0,
+      "credits": 0,
+      "paid_spend": 0
+    },
+    "reconciliation": "first slot reconciles before second; final reconciliation; actual vs expected separated; unknown transmission stops; accounting balances; no paid charges; no auto-recharge; remaining credits owner-supplied $5.92 vs runtime check required; maximum_incremental_paid_spend=$0.50; cost_ceiling + no_additional_charges + enforceable cap else BLOCKED",
+    "counters": [
+      "broker_api_requests",
+      "function_runs",
+      "upstream_requests",
+      "credits"
+    ]
+  },
+  "preflight": {
+    "commands": [
+      "git rev-parse HEAD",
+      "git status --porcelain",
+      "manage.py makemigrations --check --dry-run",
+      "manage.py migrate --check",
+      "manage.py showmigrations availability"
+    ],
+    "checks_run": [
+      "batch_policy()",
+      "proposal()",
+      "inspect_target()",
+      "migration 0022 applied",
+      "no pending migrations",
+      "clean accounting",
+      "clean disposable target",
+      "source canonical enabled",
+      "source permission check (receipt absent)",
+      "SDK runtime version 1.10.20",
+      "API origin",
+      "no auto retries",
+      "no redirects",
+      "no paid fallback",
+      "cost_ceiling (not provable)",
+      "no additional charges (not provable)",
+      "existing credits (owner-supplied; runtime check required)",
+      "no auto-recharge (owner-supplied; runtime check required)",
+      "remaining credits $5.92 owner-supplied; runtime check required",
+      "maximum_incremental_paid_spend=$0.50 authorized conditionally; partial pure FEASIBILITY policy implemented; checked runner/proposal integration remains BLOCKED"
+    ],
+    "P12_packet_digest": "Reproducible sha256 recipe in MD; digest regenerated after final edits; only P12 digest check verified; no invented P1-P20 checklist; pruned checks not passed; expiry not independently approved",
+    "not_checked": [
+      "live Notte",
+      "live JustWatch",
+      "remote function metadata",
+      "remote paid status runtime",
+      "credits runtime balance",
+      "auto-recharge runtime",
+      "HMAC admission signature",
+      "reconciliation signature",
+      "cost ceiling enforceability"
+    ]
+  },
+  "stop_recovery": {
+    "stop_conditions": [
+      "any preflight failure",
+      "source permission missing",
+      "unknown transmission",
+      "mismatched digest",
+      "extra call/retry",
+      "paid spend risk",
+      "auto-recharge risk",
+      "cost ceiling unproven",
+      "first slot can't reconcile",
+      "DB target not disposable",
+      "migration pending",
+      "evidence expired",
+      "scope expansion"
+    ],
+    "recovery": "stop; no blind retry; preserve ledger/evidence sanitized; reconcile transmission before any further slot; recreate disposable DB; no production rollback needed; no retry; no second title if first can't reconcile"
+  },
+  "owner_decisions": {
+    "pruned_only_per_owner": [
+      "Netflix verification",
+      "Rakuten verification",
+      "other titles",
+      "Batch B",
+      "authenticated streaming playback",
+      "subscription entitlement verification",
+      "production activation",
+      "full benchmark accuracy",
+      "artificial contemporaneity",
+      "enterprise separation of duties for single-owner local dev",
+      "redundant per-item manual owner signatures"
+    ],
+    "pruned_markers": [
+      "DEFERRED",
+      "NOT_APPLICABLE_FEASIBILITY"
+    ],
+    "retained_full15_97": true,
+    "retained_issue103_restricted_playback_entitlement": true,
+    "retained_production_stages_where_applicable": true,
+    "not_claimed_passed": true
+  },
+  "safeguards_retained": [
+    "authorization",
+    "disposable target",
+    "source access",
+    "pinned transport",
+    "safe origin",
+    "no paid excess",
+    "no retries",
+    "ordered scope",
+    "no production",
+    "cost ceiling",
+    "accounting",
+    "stop conditions",
+    "source permission",
+    "output custody",
+    "original timestamps",
+    "FULL/STRICT defaults unchanged"
+  ],
+  "implementation": {
+    "feasibility_mode_added": true,
+    "milestone_options": [
+      "FEASIBILITY",
+      "BENCHMARK",
+      "PLAYBACK",
+      "PRODUCTION",
+      "FULL",
+      "STRICT"
+    ],
+    "mode_alias": true,
+    "full_strict_default": true,
+    "existing_callers_unchanged": true,
+    "scope": "minimal policy separation in availability.services.issue97_milestone; optional FEASIBILITY plumbing in issue97_notte_admission._validate_terms/review; not end-to-end FEASIBILITY runner/proposal/source-permission wiring",
+    "feasibility_pruned_only_per_owner": [
+      "netflix_verification",
+      "rakuten_verification",
+      "other_titles",
+      "batch_b",
+      "authenticated_playback",
+      "subscription_entitlement",
+      "production_activation",
+      "full_15_accuracy",
+      "artificial_contemporaneity",
+      "enterprise_separation",
+      "redundant_per_item_owner_signatures"
+    ],
+    "always_required": [
+      "authorization",
+      "disposable_target",
+      "source_access",
+      "pinned_transport",
+      "safe_origin",
+      "revision",
+      "migration_0022",
+      "no_production",
+      "no_retained_writes",
+      "no_retries",
+      "ordered_exactly_inception_then_dune",
+      "no_scope_expansion",
+      "no_paid_excess",
+      "stop_recovery",
+      "output_custody",
+      "source_permissions",
+      "accounting",
+      "cost_ceiling",
+      "runtime_receipt",
+      "original_timestamps",
+      "tvod_rent_buy"
+    ],
+    "maximum_incremental_paid_spend": {
+      "strict": 0,
+      "feasibility_authorized_conditional": 0.5,
+      "conditions": [
+        "no_additional_charges",
+        "no_auto_recharge",
+        "existing_credits_only",
+        "remaining_credits_sufficient",
+        "no_paid_fallback",
+        "no_paid_topup",
+        "enforceable_cost_ceiling",
+        "runtime_billing_verified",
+        "paid_spend_so_far + projected_paid_spend <= 0.50",
+        "independently_verified"
+      ],
+      "otherwise": "BLOCKED_BILLING fail closed"
+    },
+    "patch_diff_summary": [
+      "add issue97_milestone policy module",
+      "wire optional milestone/mode + paid-spend checks into issue97_notte_admission",
+      "add regression tests",
+      "update rev3 packet"
+    ],
+    "regression_tests": "6 milestone tests + full suite; run scripts/test-backend-isolated.sh; complete 4110 tests OK skipped=1; focused 29 tests OK; no live",
+    "remaining_runtime_blockers": [
+      "end-to-end FEASIBILITY runner not activated",
+      "proposal still pins 0",
+      "strict reviewed PROPOSAL_SHA256 route",
+      "source permission/HMAC/reconciliation unchanged",
+      "billing runtime unverified",
+      "BLOCKED_BILLING"
+    ]
+  },
+  "omniroute_separate_agents": {
+    "implementation_agent": "this worker",
+    "reviewing_agent": "separate reviewing agent; dispatch only after worker_done",
+    "note": "Agent review is not independent human verification; no generated signatures"
+  },
+  "blocked": {
+    "verdict": "BLOCKED",
+    "remaining_genuine_blocker": [
+      "Checked runner/proposal pins maximum_incremental_paid_spend=0; conditional authorized $0.50 FEASIBILITY pure policy implemented; full runner/proposal/source-permission integration absent; verdict BLOCKED",
+      "FEASIBILITY/BENCHMARK/PLAYBACK/PRODUCTION modes with FULL/STRICT default preserved in partial policy; not claimed end-to-end",
+      "HMAC per-item admission + reconciliation required by runner; owner pruning can't apply until full FEASIBILITY separation; only optional admission plumbing implemented",
+      "No reviewed_notte_cohort_permission receipt for exact proposal; no source authorization",
+      "No NOTTE_API_KEY runtime credential; none found in env or 1Password scan; no secrets printed",
+      "Cannot prove no additional charges + enforceable cost ceiling + no auto-recharge + remaining credits runtime; owner-supplied $5.92 etc. distinguished",
+      "Remote function metadata read-only check not performed/not provable; SDK runtime version 1.10.20 verified in system python (not live remote); origin checked in code"
+    ],
+    "classification": {
+      "BLOCKED_TECHNICAL": [
+        "FEASIBILITY full runner/proposal/source-receipt integration not implemented; partial pure policy implemented",
+        "cost ceiling not enforceable",
+        "HMAC/admission stricter than owner pruning in current code"
+      ],
+      "BLOCKED_EXTERNAL": [
+        "owner-supplied billing/credits not runtime verified",
+        "personal account access only owner can obtain"
+      ],
+      "BLOCKED_SOURCE_ACCESS": [
+        "reviewed source permission receipt absent"
+      ],
+      "BLOCKED_BILLING": [
+        "no additional charges + $0.50 enforceable cap + no auto-recharge not provable; runtime billing not checked"
+      ],
+      "LEGAL_CONTRACT": [
+        "source permission; contractual no-extra-charges; JustWatch/Notte terms"
+      ],
+      "TECHNICAL_SAFETY": [
+        "disposable only",
+        "no retries",
+        "ordered scope",
+        "unknown transmission stop",
+        "no production",
+        "pinned transport",
+        "safe origin",
+        "accounting",
+        "custody",
+        "no paid fallback"
+      ],
+      "SCIENTIFIC_VALIDITY": [
+        "actual observation timestamps; no invented data; TVOD vs subscription; title identity",
+        "artificial contemporaneity DEFERRED per owner",
+        "full benchmark NOT_APPLICABLE_FEASIBILITY per owner"
+      ],
+      "PRODUCTION_ONLY": [
+        "production activation",
+        "enterprise separation of duties",
+        "full provenance where not required for feasibility per owner pruning"
+      ],
+      "REDUNDANT": [
+        "redundant per-item manual owner signatures DEFERRED per owner; no generated signatures"
+      ],
+      "NOT_APPLICABLE_FEASIBILITY": [
+        "Netflix",
+        "Rakuten",
+        "other titles",
+        "Batch B",
+        "playback",
+        "subscription entitlement",
+        "full-15 retained separately"
+      ],
+      "DEFERRED": [
+        "full benchmark",
+        "full-15",
+        "#103",
+        "#97 retained",
+        "production stages"
+      ]
+    },
+    "checked": [],
+    "not_checked_live": true
+  },
+  "no_live_execution_in_this_worker": true,
+  "no_paid_spend": true,
+  "no_production_or_retained_writes": true,
+  "no_generated_signatures": true,
+  "no_independent_human_verification_claims": true
+}

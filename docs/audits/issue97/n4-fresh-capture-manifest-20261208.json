@@ -1,0 +1,3150 @@
+{
+  "manifest_id": "N4-FRESH-CAPTURE-20261208",
+  "schema_version": "1.0.0",
+  "artifact_type": "proposed_fresh_capture_manifest",
+  "prepared_at_utc": "2026-12-07T23:14:00Z",
+  "artifact_date": "2026-12-08",
+  "artifact_date_basis": "Task artifact date 2026-12-08; preparation UTC timestamp is 2026-12-07T23:14:00Z. No execution time is asserted.",
+  "status": "PROPOSED_ONLY_NOT_AUTHORIZED",
+  "execution_authorized": false,
+  "live_collection_authorized": false,
+  "live_capture_authorized": false,
+  "evidence_collected": false,
+  "live_requests_executed": 0,
+  "production_writes": 0,
+  "database_writes": 0,
+  "zero_live_requests_during_preparation": true,
+  "baseline_revision": "378b8008b2da2ca0093a110f4cd2ab9078c2f9c1",
+  "reuse": {
+    "stage_e_evidence_packet": {
+      "path": "docs/audits/issue97/stage-e-nl-evidence-packet.md",
+      "commit": "f929c4b96ddc5e1da48377c6d7f323585ff4fc0c",
+      "date": "2026-12-05",
+      "sha256": "e77fc0e17f911d0a2523a7bf7e3547b3f3658ca24bd6d5533ab314469041b3c3",
+      "role": "pinned frozen sanitized packet; reuse, do not repeat"
+    },
+    "n3_provider_verification_runbook": {
+      "path": "docs/audits/issue97/stage-e-nl-provider-verification-runbooks.md",
+      "date": "2026-12-07",
+      "sha256": "5f124ae3a9571380ddb13bdd0a0482ba0c5de1efe627bc286f82af0a6820d8b7",
+      "role": "N3 procedures and N1-N11/P1-P11/R1-R11 classifications; reuse"
+    },
+    "frozen_cohort": {
+      "path": "docs/audits/stage2b/nl_pilot_cohort_20261122_v2.csv",
+      "sha256": "abcbb06161a5afc5896b507d4f1b1bf1c4fb9831d72973ed2be47487eb17d40b",
+      "title_count": 15
+    },
+    "frozen_panel": {
+      "path": "docs/audits/issue97/stage-e-candidate-matrix.csv",
+      "sha256": "ac1d37ecf5713e76ef7a146b2f9847e2312050890e769d2fa570ab3e46a4891d",
+      "row_count": 15,
+      "pair_row_count": 7,
+      "control_row_count": 2,
+      "no_index_pair_batch_b_row_count": 6,
+      "capture_scope_count": 8,
+      "typed_title_count": 7,
+      "title_count_without_panel_row": 8
+    },
+    "notte_cohort_proposal": {
+      "path": "docs/audits/issue97/notte-cohort-proposal-20261205.json",
+      "sha256": "2ea023280fa931cfede589a0cdfc47b909d59eb90e22e949e53019c30e14ffd8",
+      "policy": "issue97-notte-nl-cohort-v1",
+      "batch_title_counts": [
+        2,
+        5,
+        8
+      ],
+      "maximum_title_attempts": 15,
+      "maximum_combined_attempts": 20,
+      "maximum_retries": 0,
+      "maximum_additional_pages": 0,
+      "maximum_burst": 1,
+      "minimum_seconds_between_sends": 5,
+      "broker_origin": "https://api.notte.cc"
+    },
+    "stage_e_batch_a_plan": {
+      "path": "docs/audits/issue97/stage-e-batch-a-plan.md",
+      "sha256": "7b3f4f4aa59894944386dd87c86bbb882c45ea27badec0b515143985461ddd7d",
+      "status": "BLOCKED; expired proposed slots"
+    },
+    "stage_e_authorization_request": {
+      "path": "docs/audits/issue97/stage-e-authorization-request.md",
+      "sha256": "10640ce4abbc5e8bd5714510d4924b58cac45cdae21f22d73cf2464bc5c0d045",
+      "batch_a_ceiling": {
+        "first_party_get": 3,
+        "justwatch_attempt": 2
+      },
+      "batch_b_ceiling_proposed": {
+        "first_party_get": 5,
+        "justwatch_attempt": 5
+      }
+    },
+    "stage_e_evidence_protocol": {
+      "path": "docs/audits/issue97/stage-e-evidence-protocol.md",
+      "sha256": "aaf2baf2f604b0110fb3f750a81f3db33743f929a3df05e4bffb9f5046910a93",
+      "role": "contemporaneity, evidence and rejection rules"
+    },
+    "stage_e_source_authorization_readiness": {
+      "path": "docs/audits/issue97/stage-e-source-authorization-readiness.md",
+      "sha256": "0eae1ac9b3ef5b0a8519ce96414cb905a7b180246196e562508e9550277fbd71",
+      "x1_x9_disposition": "as recorded; X1-X5, X6, X9 remain outstanding or blocked; X2 matrix frozen, X7 protocol defined, X8 ceilings proposed"
+    },
+    "stage_e_frozen_candidate_reconciliation": {
+      "path": "docs/audits/issue97/stage-e-frozen-candidate-reconciliation.md",
+      "sha256": "87a2b7578879c6d9926ee03d13dc2c6cb30774c7b6eb3760bb9d7ae387770037",
+      "role": "frozen 15-row / 8-scope / 7-title reconciliation"
+    }
+  },
+  "scope": {
+    "cohort_title_count": 15,
+    "comparison_panel_row_count": 15,
+    "comparison_pair_row_count": 7,
+    "unassigned_control_row_count": 2,
+    "historical_first_party_only_no_index_pair_row_count": 6,
+    "first_party_documents_scopes": 8,
+    "initial_two_title_batch": {
+      "title_order": [
+        "C02 Inception",
+        "C05 Dune"
+      ],
+      "panel_row_ids": [
+        "E01",
+        "E02",
+        "E03",
+        "E04",
+        "E05",
+        "E08",
+        "E06",
+        "E07",
+        "E09"
+      ],
+      "row_count": 9,
+      "comparison_pair_row_count": 7,
+      "control_row_count": 2,
+      "first_party_get_ceiling": 3,
+      "justwatch_attempt_ceiling": 2
+    },
+    "batch_b_proposed": {
+      "title_order": [
+        "C11 Breaking Bad",
+        "C12 Dark",
+        "C13 Stranger Things",
+        "C06 The Platform",
+        "C07 The Holdovers"
+      ],
+      "panel_row_ids": [
+        "E10",
+        "E11",
+        "E12",
+        "E13",
+        "E14",
+        "E15"
+      ],
+      "row_count": 6,
+      "comparison_pair_row_count": 0,
+      "first_party_get_ceiling": 5,
+      "justwatch_attempt_ceiling": 5,
+      "separate_decision_required": true
+    },
+    "out_of_panel_cohort_review_only": 8,
+    "coverage_vs_eligibility": {
+      "title_coverage_is_not_comparison_pair_eligibility": true,
+      "panel_row_requires_own_stage_c_pair_id_for_comparison": true,
+      "free_controls_are_not_comparison_pairs": true,
+      "batch_b_rows_without_index_pair_are_not_comparison_pairs": true,
+      "one_first_party_get_per_scope_not_per_row": true,
+      "one_justwatch_attempt_per_typed_title_ceiling": 1,
+      "statement": "The frozen 15-title cohort and the separate 15-row panel are preserved as distinct populations. A title's cohort coverage does not make it or its rows comparison-eligible. Only rows with a valid Stage C pair ID, fresh temporally eligible evidence and independent binary adjudication can become comparison pairs. E08/E09 are unassigned controls; E10-E15 lack Stage C pair IDs."
+    },
+    "fresh_eligibility_verdict": {
+      "frozen_eligible_pairs": 0,
+      "frozen_confirmed_negatives": 0,
+      "frozen_accuracy_status": "UNDEFINED",
+      "proposed_fresh_rows": 15,
+      "proposed_fresh_status": "pending_authorization",
+      "note": "This is a proposed collection plan, not a finding that any row is eligible. The frozen evidence remains 0/15 eligible."
+    },
+    "country_identity": {
+      "code": "NL",
+      "name": "Netherlands",
+      "market": "NL"
+    }
+  },
+  "identity": {
+    "title": "(media_type, tmdb_id) plus year and exact label; recorded localized aliases only",
+    "provider": "exact provider slug plus native/child identity; parent/child relationships preserved",
+    "offer_class": "exact frozen offer class; no reassignment",
+    "country": "NL",
+    "not_established": [
+      "variant-level completeness for any row",
+      "Rakuten plan_id and starts_at/ends_at without Worker C product review",
+      "current localized display labels beyond recorded aliases"
+    ]
+  },
+  "clock_and_windows": {
+    "mode": "relative_to_T0",
+    "utc_basis": "All timestamps are UTC. T0 is a UTC instant; offsets are applied to it. Planned observation timestamps are execution targets, not observed facts; actual observed_at_utc must be recorded in the row/ledger after execution.",
+    "observation_timestamp_format": "T0+HH:MM:SS (UTC), expanded by the recorded clock uncertainty of at most 5 seconds",
+    "evidence_expires_at_status": "calculated_at_execution",
+    "evidence_expires_at_basis": "observed_at_utc + 7 days (first-party) or received_at_utc + 14 days (JustWatch/app), or the stricter source-term deadline",
+    "T0": {
+      "status": "not_bound",
+      "definition": "UTC instant at the first instant of N4-S1; owner binds it only after signing the manifest and completing preflight",
+      "binding_rule": "T0 must be later than manifest signing and all applicable source/live authorizations; any T0 change requires re-signing this manifest and re-running preflight",
+      "absolute_timestamp_in_manifest": null
+    },
+    "slot_minutes": 30,
+    "target_band_minutes": {
+      "start": 5,
+      "end": 13
+    },
+    "max_expanded_span_minutes": 10,
+    "clock_uncertainty_seconds_max_per_host": 5,
+    "expanded_bounds": "start-5s to end+5s must remain inside the half-open slot",
+    "ordering": [
+      "N4-S1 Inception before N4-S2 Dune",
+      "Inception reconciliation accepted before Dune capture (X7)"
+    ],
+    "pacing": {
+      "minimum_seconds_between_first_party_sends": 3,
+      "max_in_flight": 1,
+      "max_burst": 1,
+      "minimum_seconds_between_sends_notice": 5,
+      "stricter_reviewed_limits_allowed": true
+    },
+    "accounting": {
+      "serial": true,
+      "ledger_entry_per_attempt": true,
+      "no_unrecorded_attempts": true
+    },
+    "expired_slots": [
+      {
+        "original_slot_id": "N4-S1-20261202",
+        "utc": [
+          "2026-12-02T14:00:00Z",
+          "2026-12-02T14:30:00Z"
+        ],
+        "status": "expired_unexecuted",
+        "must_not_roll_forward": true,
+        "replacement_slot_id": "N4-S1",
+        "replacement_utc": "[T0+00:00:00, T0+00:30:00)"
+      },
+      {
+        "original_slot_id": "N4-S2-20261202",
+        "utc": [
+          "2026-12-02T15:00:00Z",
+          "2026-12-02T15:30:00Z"
+        ],
+        "status": "expired_unexecuted",
+        "must_not_roll_forward": true,
+        "replacement_slot_id": "N4-S2",
+        "replacement_utc": "[T0+01:00:00, T0+01:30:00)"
+      }
+    ],
+    "approval_expiry": {
+      "original": "2026-12-02T15:30:00Z",
+      "status": "expired",
+      "replacement": "each new approval expires before its slot; no rollover"
+    },
+    "slot_plan": [
+      {
+        "slot_id": "N4-S1",
+        "batch": "A",
+        "phase": "initial_two_title_batch",
+        "title_ids": [
+          "C02"
+        ],
+        "panel_row_ids": [
+          "E01",
+          "E02",
+          "E03",
+          "E04",
+          "E05",
+          "E08"
+        ],
+        "row_count": 6,
+        "window_start": "T0+00:00:00",
+        "window_end": "T0+00:30:00",
+        "target_start": "T0+00:05:00",
+        "target_end": "T0+00:13:00",
+        "max_expanded_span_minutes": 10,
+        "clock_uncertainty_seconds_max_per_host": 5,
+        "first_party_scope_ids": [
+          "E-C1",
+          "E-C2"
+        ],
+        "first_party_get_ceiling": 2,
+        "justwatch_attempt_ceiling": 1,
+        "attempts_allowed_in_this_manifest": 0,
+        "execution_authorized": false
+      },
+      {
+        "slot_id": "N4-S2",
+        "batch": "A",
+        "phase": "initial_two_title_batch",
+        "title_ids": [
+          "C05"
+        ],
+        "panel_row_ids": [
+          "E06",
+          "E07",
+          "E09"
+        ],
+        "row_count": 3,
+        "window_start": "T0+01:00:00",
+        "window_end": "T0+01:30:00",
+        "target_start": "T0+01:05:00",
+        "target_end": "T0+01:13:00",
+        "max_expanded_span_minutes": 10,
+        "clock_uncertainty_seconds_max_per_host": 5,
+        "first_party_scope_ids": [
+          "E-C3"
+        ],
+        "first_party_get_ceiling": 1,
+        "justwatch_attempt_ceiling": 1,
+        "attempts_allowed_in_this_manifest": 0,
+        "execution_authorized": false
+      },
+      {
+        "slot_id": "N4-S3",
+        "batch": "B",
+        "phase": "proposed_batch_b",
+        "title_ids": [
+          "C11"
+        ],
+        "panel_row_ids": [
+          "E10"
+        ],
+        "row_count": 1,
+        "window_start": "T0+02:00:00",
+        "window_end": "T0+02:30:00",
+        "target_start": "T0+02:05:00",
+        "target_end": "T0+02:13:00",
+        "max_expanded_span_minutes": 10,
+        "clock_uncertainty_seconds_max_per_host": 5,
+        "first_party_scope_ids": [
+          "E-C4"
+        ],
+        "first_party_get_ceiling": 1,
+        "justwatch_attempt_ceiling": 1,
+        "attempts_allowed_in_this_manifest": 0,
+        "execution_authorized": false
+      },
+      {
+        "slot_id": "N4-S4",
+        "batch": "B",
+        "phase": "proposed_batch_b",
+        "title_ids": [
+          "C12"
+        ],
+        "panel_row_ids": [
+          "E11"
+        ],
+        "row_count": 1,
+        "window_start": "T0+03:00:00",
+        "window_end": "T0+03:30:00",
+        "target_start": "T0+03:05:00",
+        "target_end": "T0+03:13:00",
+        "max_expanded_span_minutes": 10,
+        "clock_uncertainty_seconds_max_per_host": 5,
+        "first_party_scope_ids": [
+          "E-C5"
+        ],
+        "first_party_get_ceiling": 1,
+        "justwatch_attempt_ceiling": 1,
+        "attempts_allowed_in_this_manifest": 0,
+        "execution_authorized": false
+      },
+      {
+        "slot_id": "N4-S5",
+        "batch": "B",
+        "phase": "proposed_batch_b",
+        "title_ids": [
+          "C13"
+        ],
+        "panel_row_ids": [
+          "E12"
+        ],
+        "row_count": 1,
+        "window_start": "T0+04:00:00",
+        "window_end": "T0+04:30:00",
+        "target_start": "T0+04:05:00",
+        "target_end": "T0+04:13:00",
+        "max_expanded_span_minutes": 10,
+        "clock_uncertainty_seconds_max_per_host": 5,
+        "first_party_scope_ids": [
+          "E-C6"
+        ],
+        "first_party_get_ceiling": 1,
+        "justwatch_attempt_ceiling": 1,
+        "attempts_allowed_in_this_manifest": 0,
+        "execution_authorized": false
+      },
+      {
+        "slot_id": "N4-S6",
+        "batch": "B",
+        "phase": "proposed_batch_b",
+        "title_ids": [
+          "C06"
+        ],
+        "panel_row_ids": [
+          "E13"
+        ],
+        "row_count": 1,
+        "window_start": "T0+05:00:00",
+        "window_end": "T0+05:30:00",
+        "target_start": "T0+05:05:00",
+        "target_end": "T0+05:13:00",
+        "max_expanded_span_minutes": 10,
+        "clock_uncertainty_seconds_max_per_host": 5,
+        "first_party_scope_ids": [
+          "E-C7"
+        ],
+        "first_party_get_ceiling": 1,
+        "justwatch_attempt_ceiling": 1,
+        "attempts_allowed_in_this_manifest": 0,
+        "execution_authorized": false
+      },
+      {
+        "slot_id": "N4-S7",
+        "batch": "B",
+        "phase": "proposed_batch_b",
+        "title_ids": [
+          "C07"
+        ],
+        "panel_row_ids": [
+          "E14",
+          "E15"
+        ],
+        "row_count": 2,
+        "window_start": "T0+06:00:00",
+        "window_end": "T0+06:30:00",
+        "target_start": "T0+06:05:00",
+        "target_end": "T0+06:13:00",
+        "max_expanded_span_minutes": 10,
+        "clock_uncertainty_seconds_max_per_host": 5,
+        "first_party_scope_ids": [
+          "E-C8"
+        ],
+        "first_party_get_ceiling": 1,
+        "justwatch_attempt_ceiling": 1,
+        "attempts_allowed_in_this_manifest": 0,
+        "execution_authorized": false
+      }
+    ],
+    "out_of_panel_review_windows": [
+      {
+        "cohort_id": "C01",
+        "title": "The Godfather",
+        "tmdb_id": 238,
+        "window": {
+          "start": "T0+08:00:00",
+          "end": "T0+08:30:00",
+          "type": "optional_cohort_review_only_no_capture"
+        },
+        "capture_scheduled": false,
+        "capture_authorized": false,
+        "note": "Cohort review only; no capture in this manifest."
+      },
+      {
+        "cohort_id": "C03",
+        "title": "Parasite",
+        "tmdb_id": 496243,
+        "window": {
+          "start": "T0+09:00:00",
+          "end": "T0+09:30:00",
+          "type": "optional_cohort_review_only_no_capture"
+        },
+        "capture_scheduled": false,
+        "capture_authorized": false,
+        "note": "Cohort review only; no capture in this manifest."
+      },
+      {
+        "cohort_id": "C04",
+        "title": "The Matrix",
+        "tmdb_id": 603,
+        "window": {
+          "start": "T0+10:00:00",
+          "end": "T0+10:30:00",
+          "type": "optional_cohort_review_only_no_capture"
+        },
+        "capture_scheduled": false,
+        "capture_authorized": false,
+        "note": "Cohort review only; no capture in this manifest."
+      },
+      {
+        "cohort_id": "C08",
+        "title": "The Farewell",
+        "tmdb_id": 565310,
+        "window": {
+          "start": "T0+11:00:00",
+          "end": "T0+11:30:00",
+          "type": "optional_cohort_review_only_no_capture"
+        },
+        "capture_scheduled": false,
+        "capture_authorized": false,
+        "note": "Cohort review only; no capture in this manifest."
+      },
+      {
+        "cohort_id": "C09",
+        "title": "Coherence",
+        "tmdb_id": 220289,
+        "window": {
+          "start": "T0+12:00:00",
+          "end": "T0+12:30:00",
+          "type": "optional_cohort_review_only_no_capture"
+        },
+        "capture_scheduled": false,
+        "capture_authorized": false,
+        "note": "Cohort review only; no capture in this manifest."
+      },
+      {
+        "cohort_id": "C10",
+        "title": "Paddington",
+        "tmdb_id": 116149,
+        "window": {
+          "start": "T0+13:00:00",
+          "end": "T0+13:30:00",
+          "type": "optional_cohort_review_only_no_capture"
+        },
+        "capture_scheduled": false,
+        "capture_authorized": false,
+        "note": "Cohort review only; no capture in this manifest."
+      },
+      {
+        "cohort_id": "C14",
+        "title": "The Office US",
+        "tmdb_id": 2316,
+        "window": {
+          "start": "T0+14:00:00",
+          "end": "T0+14:30:00",
+          "type": "optional_cohort_review_only_no_capture"
+        },
+        "capture_scheduled": false,
+        "capture_authorized": false,
+        "note": "Cohort review only; no capture in this manifest."
+      },
+      {
+        "cohort_id": "C15",
+        "title": "The Wire",
+        "tmdb_id": 1438,
+        "window": {
+          "start": "T0+15:00:00",
+          "end": "T0+15:30:00",
+          "type": "optional_cohort_review_only_no_capture"
+        },
+        "capture_scheduled": false,
+        "capture_authorized": false,
+        "note": "Cohort review only; no capture in this manifest."
+      }
+    ]
+  },
+  "cohort": [
+    {
+      "cohort_id": "C01",
+      "cohort_row": 1,
+      "title": "The Godfather",
+      "tmdb_id": 238,
+      "media_type": "movie",
+      "year": 1972,
+      "country": "NL",
+      "cohort_source_csv": "docs/audits/stage2b/nl_pilot_cohort_20261122_v2.csv",
+      "cohort_source_sha256": "abcbb06161a5afc5896b507d4f1b1bf1c4fb9831d72973ed2be47487eb17d40b",
+      "panel_row_ids": [],
+      "panel_row_count": 0,
+      "comparison_scope": "out_of_panel",
+      "schedule_status": "out_of_panel_cohort_review_only",
+      "scheduled_slot_id": null,
+      "capture_proposed": false,
+      "capture_authorized": false,
+      "comparison_pair_eligibility": "not_applicable_no_panel_row",
+      "note": "Cohort coverage only. This title has no Stage E comparison-panel row; it is not a comparison pair and is not capture-scoped by this manifest. Any future collection would require a separate scope and decision."
+    },
+    {
+      "cohort_id": "C02",
+      "cohort_row": 2,
+      "title": "Inception",
+      "tmdb_id": 27205,
+      "media_type": "movie",
+      "year": 2010,
+      "country": "NL",
+      "cohort_source_csv": "docs/audits/stage2b/nl_pilot_cohort_20261122_v2.csv",
+      "cohort_source_sha256": "abcbb06161a5afc5896b507d4f1b1bf1c4fb9831d72973ed2be47487eb17d40b",
+      "panel_row_ids": [
+        "E01",
+        "E02",
+        "E03",
+        "E04",
+        "E05",
+        "E08"
+      ],
+      "panel_row_count": 6,
+      "comparison_scope": "panel_included",
+      "schedule_status": "initial_two_title_batch",
+      "scheduled_slot_id": "N4-S1",
+      "capture_proposed": true,
+      "capture_authorized": false,
+      "comparison_pair_eligibility": "not_established_by_title_coverage",
+      "note": "Panel-included cohort title. The title's presence in the frozen cohort does not establish comparison eligibility; only its panel rows with valid Stage C pair IDs can be comparison candidates, and even those require fresh evidence and review."
+    },
+    {
+      "cohort_id": "C03",
+      "cohort_row": 3,
+      "title": "Parasite",
+      "tmdb_id": 496243,
+      "media_type": "movie",
+      "year": 2019,
+      "country": "NL",
+      "cohort_source_csv": "docs/audits/stage2b/nl_pilot_cohort_20261122_v2.csv",
+      "cohort_source_sha256": "abcbb06161a5afc5896b507d4f1b1bf1c4fb9831d72973ed2be47487eb17d40b",
+      "panel_row_ids": [],
+      "panel_row_count": 0,
+      "comparison_scope": "out_of_panel",
+      "schedule_status": "out_of_panel_cohort_review_only",
+      "scheduled_slot_id": null,
+      "capture_proposed": false,
+      "capture_authorized": false,
+      "comparison_pair_eligibility": "not_applicable_no_panel_row",
+      "note": "Cohort coverage only. This title has no Stage E comparison-panel row; it is not a comparison pair and is not capture-scoped by this manifest. Any future collection would require a separate scope and decision."
+    },
+    {
+      "cohort_id": "C04",
+      "cohort_row": 4,
+      "title": "The Matrix",
+      "tmdb_id": 603,
+      "media_type": "movie",
+      "year": 1999,
+      "country": "NL",
+      "cohort_source_csv": "docs/audits/stage2b/nl_pilot_cohort_20261122_v2.csv",
+      "cohort_source_sha256": "abcbb06161a5afc5896b507d4f1b1bf1c4fb9831d72973ed2be47487eb17d40b",
+      "panel_row_ids": [],
+      "panel_row_count": 0,
+      "comparison_scope": "out_of_panel",
+      "schedule_status": "out_of_panel_cohort_review_only",
+      "scheduled_slot_id": null,
+      "capture_proposed": false,
+      "capture_authorized": false,
+      "comparison_pair_eligibility": "not_applicable_no_panel_row",
+      "note": "Cohort coverage only. This title has no Stage E comparison-panel row; it is not a comparison pair and is not capture-scoped by this manifest. Any future collection would require a separate scope and decision."
+    },
+    {
+      "cohort_id": "C05",
+      "cohort_row": 5,
+      "title": "Dune",
+      "tmdb_id": 438631,
+      "media_type": "movie",
+      "year": 2021,
+      "country": "NL",
+      "cohort_source_csv": "docs/audits/stage2b/nl_pilot_cohort_20261122_v2.csv",
+      "cohort_source_sha256": "abcbb06161a5afc5896b507d4f1b1bf1c4fb9831d72973ed2be47487eb17d40b",
+      "panel_row_ids": [
+        "E06",
+        "E07",
+        "E09"
+      ],
+      "panel_row_count": 3,
+      "comparison_scope": "panel_included",
+      "schedule_status": "initial_two_title_batch",
+      "scheduled_slot_id": "N4-S2",
+      "capture_proposed": true,
+      "capture_authorized": false,
+      "comparison_pair_eligibility": "not_established_by_title_coverage",
+      "note": "Panel-included cohort title. The title's presence in the frozen cohort does not establish comparison eligibility; only its panel rows with valid Stage C pair IDs can be comparison candidates, and even those require fresh evidence and review."
+    },
+    {
+      "cohort_id": "C06",
+      "cohort_row": 6,
+      "title": "The Platform",
+      "tmdb_id": 619264,
+      "media_type": "movie",
+      "year": 2019,
+      "country": "NL",
+      "cohort_source_csv": "docs/audits/stage2b/nl_pilot_cohort_20261122_v2.csv",
+      "cohort_source_sha256": "abcbb06161a5afc5896b507d4f1b1bf1c4fb9831d72973ed2be47487eb17d40b",
+      "panel_row_ids": [
+        "E13"
+      ],
+      "panel_row_count": 1,
+      "comparison_scope": "panel_included",
+      "schedule_status": "proposed_batch_b",
+      "scheduled_slot_id": "N4-S6",
+      "capture_proposed": true,
+      "capture_authorized": false,
+      "comparison_pair_eligibility": "not_established_by_title_coverage",
+      "note": "Panel-included cohort title. The title's presence in the frozen cohort does not establish comparison eligibility; only its panel rows with valid Stage C pair IDs can be comparison candidates, and even those require fresh evidence and review."
+    },
+    {
+      "cohort_id": "C07",
+      "cohort_row": 7,
+      "title": "The Holdovers",
+      "tmdb_id": 840430,
+      "media_type": "movie",
+      "year": 2023,
+      "country": "NL",
+      "cohort_source_csv": "docs/audits/stage2b/nl_pilot_cohort_20261122_v2.csv",
+      "cohort_source_sha256": "abcbb06161a5afc5896b507d4f1b1bf1c4fb9831d72973ed2be47487eb17d40b",
+      "panel_row_ids": [
+        "E14",
+        "E15"
+      ],
+      "panel_row_count": 2,
+      "comparison_scope": "panel_included",
+      "schedule_status": "proposed_batch_b",
+      "scheduled_slot_id": "N4-S7",
+      "capture_proposed": true,
+      "capture_authorized": false,
+      "comparison_pair_eligibility": "not_established_by_title_coverage",
+      "note": "Panel-included cohort title. The title's presence in the frozen cohort does not establish comparison eligibility; only its panel rows with valid Stage C pair IDs can be comparison candidates, and even those require fresh evidence and review."
+    },
+    {
+      "cohort_id": "C08",
+      "cohort_row": 8,
+      "title": "The Farewell",
+      "tmdb_id": 565310,
+      "media_type": "movie",
+      "year": 2019,
+      "country": "NL",
+      "cohort_source_csv": "docs/audits/stage2b/nl_pilot_cohort_20261122_v2.csv",
+      "cohort_source_sha256": "abcbb06161a5afc5896b507d4f1b1bf1c4fb9831d72973ed2be47487eb17d40b",
+      "panel_row_ids": [],
+      "panel_row_count": 0,
+      "comparison_scope": "out_of_panel",
+      "schedule_status": "out_of_panel_cohort_review_only",
+      "scheduled_slot_id": null,
+      "capture_proposed": false,
+      "capture_authorized": false,
+      "comparison_pair_eligibility": "not_applicable_no_panel_row",
+      "note": "Cohort coverage only. This title has no Stage E comparison-panel row; it is not a comparison pair and is not capture-scoped by this manifest. Any future collection would require a separate scope and decision."
+    },
+    {
+      "cohort_id": "C09",
+      "cohort_row": 9,
+      "title": "Coherence",
+      "tmdb_id": 220289,
+      "media_type": "movie",
+      "year": 2013,
+      "country": "NL",
+      "cohort_source_csv": "docs/audits/stage2b/nl_pilot_cohort_20261122_v2.csv",
+      "cohort_source_sha256": "abcbb06161a5afc5896b507d4f1b1bf1c4fb9831d72973ed2be47487eb17d40b",
+      "panel_row_ids": [],
+      "panel_row_count": 0,
+      "comparison_scope": "out_of_panel",
+      "schedule_status": "out_of_panel_cohort_review_only",
+      "scheduled_slot_id": null,
+      "capture_proposed": false,
+      "capture_authorized": false,
+      "comparison_pair_eligibility": "not_applicable_no_panel_row",
+      "note": "Cohort coverage only. This title has no Stage E comparison-panel row; it is not a comparison pair and is not capture-scoped by this manifest. Any future collection would require a separate scope and decision."
+    },
+    {
+      "cohort_id": "C10",
+      "cohort_row": 10,
+      "title": "Paddington",
+      "tmdb_id": 116149,
+      "media_type": "movie",
+      "year": 2014,
+      "country": "NL",
+      "cohort_source_csv": "docs/audits/stage2b/nl_pilot_cohort_20261122_v2.csv",
+      "cohort_source_sha256": "abcbb06161a5afc5896b507d4f1b1bf1c4fb9831d72973ed2be47487eb17d40b",
+      "panel_row_ids": [],
+      "panel_row_count": 0,
+      "comparison_scope": "out_of_panel",
+      "schedule_status": "out_of_panel_cohort_review_only",
+      "scheduled_slot_id": null,
+      "capture_proposed": false,
+      "capture_authorized": false,
+      "comparison_pair_eligibility": "not_applicable_no_panel_row",
+      "note": "Cohort coverage only. This title has no Stage E comparison-panel row; it is not a comparison pair and is not capture-scoped by this manifest. Any future collection would require a separate scope and decision."
+    },
+    {
+      "cohort_id": "C11",
+      "cohort_row": 11,
+      "title": "Breaking Bad",
+      "tmdb_id": 1396,
+      "media_type": "series",
+      "year": 2008,
+      "country": "NL",
+      "cohort_source_csv": "docs/audits/stage2b/nl_pilot_cohort_20261122_v2.csv",
+      "cohort_source_sha256": "abcbb06161a5afc5896b507d4f1b1bf1c4fb9831d72973ed2be47487eb17d40b",
+      "panel_row_ids": [
+        "E10"
+      ],
+      "panel_row_count": 1,
+      "comparison_scope": "panel_included",
+      "schedule_status": "proposed_batch_b",
+      "scheduled_slot_id": "N4-S3",
+      "capture_proposed": true,
+      "capture_authorized": false,
+      "comparison_pair_eligibility": "not_established_by_title_coverage",
+      "note": "Panel-included cohort title. The title's presence in the frozen cohort does not establish comparison eligibility; only its panel rows with valid Stage C pair IDs can be comparison candidates, and even those require fresh evidence and review."
+    },
+    {
+      "cohort_id": "C12",
+      "cohort_row": 12,
+      "title": "Dark",
+      "tmdb_id": 70523,
+      "media_type": "series",
+      "year": 2017,
+      "country": "NL",
+      "cohort_source_csv": "docs/audits/stage2b/nl_pilot_cohort_20261122_v2.csv",
+      "cohort_source_sha256": "abcbb06161a5afc5896b507d4f1b1bf1c4fb9831d72973ed2be47487eb17d40b",
+      "panel_row_ids": [
+        "E11"
+      ],
+      "panel_row_count": 1,
+      "comparison_scope": "panel_included",
+      "schedule_status": "proposed_batch_b",
+      "scheduled_slot_id": "N4-S4",
+      "capture_proposed": true,
+      "capture_authorized": false,
+      "comparison_pair_eligibility": "not_established_by_title_coverage",
+      "note": "Panel-included cohort title. The title's presence in the frozen cohort does not establish comparison eligibility; only its panel rows with valid Stage C pair IDs can be comparison candidates, and even those require fresh evidence and review."
+    },
+    {
+      "cohort_id": "C13",
+      "cohort_row": 13,
+      "title": "Stranger Things",
+      "tmdb_id": 66732,
+      "media_type": "series",
+      "year": 2016,
+      "country": "NL",
+      "cohort_source_csv": "docs/audits/stage2b/nl_pilot_cohort_20261122_v2.csv",
+      "cohort_source_sha256": "abcbb06161a5afc5896b507d4f1b1bf1c4fb9831d72973ed2be47487eb17d40b",
+      "panel_row_ids": [
+        "E12"
+      ],
+      "panel_row_count": 1,
+      "comparison_scope": "panel_included",
+      "schedule_status": "proposed_batch_b",
+      "scheduled_slot_id": "N4-S5",
+      "capture_proposed": true,
+      "capture_authorized": false,
+      "comparison_pair_eligibility": "not_established_by_title_coverage",
+      "note": "Panel-included cohort title. The title's presence in the frozen cohort does not establish comparison eligibility; only its panel rows with valid Stage C pair IDs can be comparison candidates, and even those require fresh evidence and review."
+    },
+    {
+      "cohort_id": "C14",
+      "cohort_row": 14,
+      "title": "The Office US",
+      "tmdb_id": 2316,
+      "media_type": "series",
+      "year": 2005,
+      "country": "NL",
+      "cohort_source_csv": "docs/audits/stage2b/nl_pilot_cohort_20261122_v2.csv",
+      "cohort_source_sha256": "abcbb06161a5afc5896b507d4f1b1bf1c4fb9831d72973ed2be47487eb17d40b",
+      "panel_row_ids": [],
+      "panel_row_count": 0,
+      "comparison_scope": "out_of_panel",
+      "schedule_status": "out_of_panel_cohort_review_only",
+      "scheduled_slot_id": null,
+      "capture_proposed": false,
+      "capture_authorized": false,
+      "comparison_pair_eligibility": "not_applicable_no_panel_row",
+      "note": "Cohort coverage only. This title has no Stage E comparison-panel row; it is not a comparison pair and is not capture-scoped by this manifest. Any future collection would require a separate scope and decision."
+    },
+    {
+      "cohort_id": "C15",
+      "cohort_row": 15,
+      "title": "The Wire",
+      "tmdb_id": 1438,
+      "media_type": "series",
+      "year": 2002,
+      "country": "NL",
+      "cohort_source_csv": "docs/audits/stage2b/nl_pilot_cohort_20261122_v2.csv",
+      "cohort_source_sha256": "abcbb06161a5afc5896b507d4f1b1bf1c4fb9831d72973ed2be47487eb17d40b",
+      "panel_row_ids": [],
+      "panel_row_count": 0,
+      "comparison_scope": "out_of_panel",
+      "schedule_status": "out_of_panel_cohort_review_only",
+      "scheduled_slot_id": null,
+      "capture_proposed": false,
+      "capture_authorized": false,
+      "comparison_pair_eligibility": "not_applicable_no_panel_row",
+      "note": "Cohort coverage only. This title has no Stage E comparison-panel row; it is not a comparison pair and is not capture-scoped by this manifest. Any future collection would require a separate scope and decision."
+    }
+  ],
+  "comparison_panel": [
+    {
+      "panel_row_id": "E01",
+      "panel_order": 1,
+      "batch": "A",
+      "capture_scope": "E-C1",
+      "title": "Inception",
+      "tmdb_id": 27205,
+      "media_type": "movie",
+      "year": 2010,
+      "country": "NL",
+      "market": "NL",
+      "provider_slug": "netflix",
+      "provider_display": "Netflix",
+      "parent_provider_slug": null,
+      "offer_class": "subscription",
+      "evidence_rule": "netflix_subscription",
+      "prior_observation_id": "inception_nl-netflix-subscription",
+      "stage_c_pair_id": "INC-27205-NL-netflix-subscription",
+      "row_classification": "stage_c_comparison_pair",
+      "frozen_eligibility": "ineligible_outside_window",
+      "cohort_id": "C02",
+      "cohort_row": 2,
+      "slot_id": "N4-S1",
+      "window_start": "T0+00:00:00",
+      "window_end": "T0+00:30:00",
+      "planned_observation_utc_start": "T0+00:05:00",
+      "planned_observation_utc_end": "T0+00:13:00",
+      "expanded_bounds_policy": "start-5s to end+5s must remain inside the half-open slot",
+      "shared_scope_note": "One exact HTTPS GET per capture scope, not per row. This row is served only if the scope response contains the exact title and offer class; otherwise the row is unknown/negative per the row's evidence rule, not a separate GET.",
+      "first_party_get_ceiling_for_scope": 1,
+      "justwatch_attempt_ceiling_for_title": 1,
+      "attempts_allowed_in_this_manifest": 0,
+      "evidence_status": "proposed_not_collected",
+      "fresh_status": "pending_authorization",
+      "negative_evidence_required": true,
+      "negative_evidence_id": "NEG-01",
+      "rejection_if": [
+        "R1",
+        "R2",
+        "R3",
+        "R4",
+        "R5",
+        "R6",
+        "R7",
+        "R8",
+        "R9",
+        "R10",
+        "R11",
+        "R12",
+        "R13",
+        "R14",
+        "R15",
+        "R16"
+      ],
+      "review_status": "not_started",
+      "signoffs": null,
+      "historical_basis": "Frozen historical evidence only; no fresh observation has been collected."
+    },
+    {
+      "panel_row_id": "E02",
+      "panel_order": 2,
+      "batch": "A",
+      "capture_scope": "E-C2",
+      "title": "Inception",
+      "tmdb_id": 27205,
+      "media_type": "movie",
+      "year": 2010,
+      "country": "NL",
+      "market": "NL",
+      "provider_slug": "prime",
+      "provider_display": "Prime Video",
+      "parent_provider_slug": null,
+      "offer_class": "subscription",
+      "evidence_rule": "prime_subscription",
+      "prior_observation_id": "OBS-01-prime-subscription",
+      "stage_c_pair_id": "INC-27205-NL-prime-subscription",
+      "row_classification": "stage_c_comparison_pair",
+      "frozen_eligibility": "ineligible_outside_window",
+      "cohort_id": "C02",
+      "cohort_row": 2,
+      "slot_id": "N4-S1",
+      "window_start": "T0+00:00:00",
+      "window_end": "T0+00:30:00",
+      "planned_observation_utc_start": "T0+00:05:00",
+      "planned_observation_utc_end": "T0+00:13:00",
+      "expanded_bounds_policy": "start-5s to end+5s must remain inside the half-open slot",
+      "shared_scope_note": "One exact HTTPS GET per capture scope, not per row. This row is served only if the scope response contains the exact title and offer class; otherwise the row is unknown/negative per the row's evidence rule, not a separate GET.",
+      "first_party_get_ceiling_for_scope": 1,
+      "justwatch_attempt_ceiling_for_title": 1,
+      "attempts_allowed_in_this_manifest": 0,
+      "evidence_status": "proposed_not_collected",
+      "fresh_status": "pending_authorization",
+      "negative_evidence_required": true,
+      "negative_evidence_id": "NEG-01",
+      "rejection_if": [
+        "R1",
+        "R2",
+        "R3",
+        "R4",
+        "R5",
+        "R6",
+        "R7",
+        "R8",
+        "R9",
+        "R10",
+        "R11",
+        "R12",
+        "R13",
+        "R14",
+        "R15",
+        "R16"
+      ],
+      "review_status": "not_started",
+      "signoffs": null,
+      "historical_basis": "Frozen historical evidence only; no fresh observation has been collected."
+    },
+    {
+      "panel_row_id": "E03",
+      "panel_order": 3,
+      "batch": "A",
+      "capture_scope": "E-C2",
+      "title": "Inception",
+      "tmdb_id": 27205,
+      "media_type": "movie",
+      "year": 2010,
+      "country": "NL",
+      "market": "NL",
+      "provider_slug": "prime",
+      "provider_display": "Prime Video",
+      "parent_provider_slug": null,
+      "offer_class": "rent",
+      "evidence_rule": "prime_transaction",
+      "prior_observation_id": "OBS-01-prime-rent",
+      "stage_c_pair_id": "INC-27205-NL-prime-rent",
+      "row_classification": "stage_c_comparison_pair",
+      "frozen_eligibility": "ineligible_outside_window",
+      "cohort_id": "C02",
+      "cohort_row": 2,
+      "slot_id": "N4-S1",
+      "window_start": "T0+00:00:00",
+      "window_end": "T0+00:30:00",
+      "planned_observation_utc_start": "T0+00:05:00",
+      "planned_observation_utc_end": "T0+00:13:00",
+      "expanded_bounds_policy": "start-5s to end+5s must remain inside the half-open slot",
+      "shared_scope_note": "One exact HTTPS GET per capture scope, not per row. This row is served only if the scope response contains the exact title and offer class; otherwise the row is unknown/negative per the row's evidence rule, not a separate GET.",
+      "first_party_get_ceiling_for_scope": 1,
+      "justwatch_attempt_ceiling_for_title": 1,
+      "attempts_allowed_in_this_manifest": 0,
+      "evidence_status": "proposed_not_collected",
+      "fresh_status": "pending_authorization",
+      "negative_evidence_required": true,
+      "negative_evidence_id": "NEG-01",
+      "rejection_if": [
+        "R1",
+        "R2",
+        "R3",
+        "R4",
+        "R5",
+        "R6",
+        "R7",
+        "R8",
+        "R9",
+        "R10",
+        "R11",
+        "R12",
+        "R13",
+        "R14",
+        "R15",
+        "R16"
+      ],
+      "review_status": "not_started",
+      "signoffs": null,
+      "historical_basis": "Frozen historical evidence only; no fresh observation has been collected."
+    },
+    {
+      "panel_row_id": "E04",
+      "panel_order": 4,
+      "batch": "A",
+      "capture_scope": "E-C2",
+      "title": "Inception",
+      "tmdb_id": 27205,
+      "media_type": "movie",
+      "year": 2010,
+      "country": "NL",
+      "market": "NL",
+      "provider_slug": "prime",
+      "provider_display": "Prime Video",
+      "parent_provider_slug": null,
+      "offer_class": "buy",
+      "evidence_rule": "prime_transaction",
+      "prior_observation_id": "OBS-01-prime-buy",
+      "stage_c_pair_id": "INC-27205-NL-prime-buy",
+      "row_classification": "stage_c_comparison_pair",
+      "frozen_eligibility": "ineligible_outside_window",
+      "cohort_id": "C02",
+      "cohort_row": 2,
+      "slot_id": "N4-S1",
+      "window_start": "T0+00:00:00",
+      "window_end": "T0+00:30:00",
+      "planned_observation_utc_start": "T0+00:05:00",
+      "planned_observation_utc_end": "T0+00:13:00",
+      "expanded_bounds_policy": "start-5s to end+5s must remain inside the half-open slot",
+      "shared_scope_note": "One exact HTTPS GET per capture scope, not per row. This row is served only if the scope response contains the exact title and offer class; otherwise the row is unknown/negative per the row's evidence rule, not a separate GET.",
+      "first_party_get_ceiling_for_scope": 1,
+      "justwatch_attempt_ceiling_for_title": 1,
+      "attempts_allowed_in_this_manifest": 0,
+      "evidence_status": "proposed_not_collected",
+      "fresh_status": "pending_authorization",
+      "negative_evidence_required": true,
+      "negative_evidence_id": "NEG-01",
+      "rejection_if": [
+        "R1",
+        "R2",
+        "R3",
+        "R4",
+        "R5",
+        "R6",
+        "R7",
+        "R8",
+        "R9",
+        "R10",
+        "R11",
+        "R12",
+        "R13",
+        "R14",
+        "R15",
+        "R16"
+      ],
+      "review_status": "not_started",
+      "signoffs": null,
+      "historical_basis": "Frozen historical evidence only; no fresh observation has been collected."
+    },
+    {
+      "panel_row_id": "E05",
+      "panel_order": 5,
+      "batch": "A",
+      "capture_scope": "E-C2",
+      "title": "Inception",
+      "tmdb_id": 27205,
+      "media_type": "movie",
+      "year": 2010,
+      "country": "NL",
+      "market": "NL",
+      "provider_slug": "max_amazon",
+      "provider_display": "max_amazon (Prime channel add-on; parent prime)",
+      "parent_provider_slug": "prime",
+      "offer_class": "addon",
+      "evidence_rule": "prime_channel",
+      "prior_observation_id": "OBS-01-max_amazon-addon",
+      "stage_c_pair_id": "INC-27205-NL-max_amazon-addon",
+      "row_classification": "stage_c_comparison_pair",
+      "frozen_eligibility": "ineligible_outside_window",
+      "cohort_id": "C02",
+      "cohort_row": 2,
+      "slot_id": "N4-S1",
+      "window_start": "T0+00:00:00",
+      "window_end": "T0+00:30:00",
+      "planned_observation_utc_start": "T0+00:05:00",
+      "planned_observation_utc_end": "T0+00:13:00",
+      "expanded_bounds_policy": "start-5s to end+5s must remain inside the half-open slot",
+      "shared_scope_note": "One exact HTTPS GET per capture scope, not per row. This row is served only if the scope response contains the exact title and offer class; otherwise the row is unknown/negative per the row's evidence rule, not a separate GET.",
+      "first_party_get_ceiling_for_scope": 1,
+      "justwatch_attempt_ceiling_for_title": 1,
+      "attempts_allowed_in_this_manifest": 0,
+      "evidence_status": "proposed_not_collected",
+      "fresh_status": "pending_authorization",
+      "negative_evidence_required": true,
+      "negative_evidence_id": "NEG-01",
+      "rejection_if": [
+        "R1",
+        "R2",
+        "R3",
+        "R4",
+        "R5",
+        "R6",
+        "R7",
+        "R8",
+        "R9",
+        "R10",
+        "R11",
+        "R12",
+        "R13",
+        "R14",
+        "R15",
+        "R16"
+      ],
+      "review_status": "not_started",
+      "signoffs": null,
+      "historical_basis": "Frozen historical evidence only; no fresh observation has been collected."
+    },
+    {
+      "panel_row_id": "E06",
+      "panel_order": 6,
+      "batch": "A",
+      "capture_scope": "E-C3",
+      "title": "Dune",
+      "tmdb_id": 438631,
+      "media_type": "movie",
+      "year": 2021,
+      "country": "NL",
+      "market": "NL",
+      "provider_slug": "rakuten_tv",
+      "provider_display": "Rakuten TV",
+      "parent_provider_slug": null,
+      "offer_class": "rent",
+      "evidence_rule": "rakuten_transaction",
+      "prior_observation_id": "OBS-06-rakuten_tv-rent",
+      "stage_c_pair_id": "DUNE-438631-NL-rakuten_tv-rent",
+      "row_classification": "stage_c_comparison_pair",
+      "frozen_eligibility": "ineligible_outside_window",
+      "cohort_id": "C05",
+      "cohort_row": 5,
+      "slot_id": "N4-S2",
+      "window_start": "T0+01:00:00",
+      "window_end": "T0+01:30:00",
+      "planned_observation_utc_start": "T0+01:05:00",
+      "planned_observation_utc_end": "T0+01:13:00",
+      "expanded_bounds_policy": "start-5s to end+5s must remain inside the half-open slot",
+      "shared_scope_note": "One exact HTTPS GET per capture scope, not per row. This row is served only if the scope response contains the exact title and offer class; otherwise the row is unknown/negative per the row's evidence rule, not a separate GET.",
+      "first_party_get_ceiling_for_scope": 1,
+      "justwatch_attempt_ceiling_for_title": 1,
+      "attempts_allowed_in_this_manifest": 0,
+      "evidence_status": "proposed_not_collected",
+      "fresh_status": "pending_authorization",
+      "negative_evidence_required": true,
+      "negative_evidence_id": "NEG-01",
+      "rejection_if": [
+        "R1",
+        "R2",
+        "R3",
+        "R4",
+        "R5",
+        "R6",
+        "R7",
+        "R8",
+        "R9",
+        "R10",
+        "R11",
+        "R12",
+        "R13",
+        "R14",
+        "R15",
+        "R16"
+      ],
+      "review_status": "not_started",
+      "signoffs": null,
+      "historical_basis": "Frozen historical evidence only; no fresh observation has been collected."
+    },
+    {
+      "panel_row_id": "E07",
+      "panel_order": 7,
+      "batch": "A",
+      "capture_scope": "E-C3",
+      "title": "Dune",
+      "tmdb_id": 438631,
+      "media_type": "movie",
+      "year": 2021,
+      "country": "NL",
+      "market": "NL",
+      "provider_slug": "rakuten_tv",
+      "provider_display": "Rakuten TV",
+      "parent_provider_slug": null,
+      "offer_class": "buy",
+      "evidence_rule": "rakuten_transaction",
+      "prior_observation_id": "OBS-06-rakuten_tv-buy",
+      "stage_c_pair_id": "DUNE-438631-NL-rakuten_tv-buy",
+      "row_classification": "stage_c_comparison_pair",
+      "frozen_eligibility": "ineligible_outside_window",
+      "cohort_id": "C05",
+      "cohort_row": 5,
+      "slot_id": "N4-S2",
+      "window_start": "T0+01:00:00",
+      "window_end": "T0+01:30:00",
+      "planned_observation_utc_start": "T0+01:05:00",
+      "planned_observation_utc_end": "T0+01:13:00",
+      "expanded_bounds_policy": "start-5s to end+5s must remain inside the half-open slot",
+      "shared_scope_note": "One exact HTTPS GET per capture scope, not per row. This row is served only if the scope response contains the exact title and offer class; otherwise the row is unknown/negative per the row's evidence rule, not a separate GET.",
+      "first_party_get_ceiling_for_scope": 1,
+      "justwatch_attempt_ceiling_for_title": 1,
+      "attempts_allowed_in_this_manifest": 0,
+      "evidence_status": "proposed_not_collected",
+      "fresh_status": "pending_authorization",
+      "negative_evidence_required": true,
+      "negative_evidence_id": "NEG-01",
+      "rejection_if": [
+        "R1",
+        "R2",
+        "R3",
+        "R4",
+        "R5",
+        "R6",
+        "R7",
+        "R8",
+        "R9",
+        "R10",
+        "R11",
+        "R12",
+        "R13",
+        "R14",
+        "R15",
+        "R16"
+      ],
+      "review_status": "not_started",
+      "signoffs": null,
+      "historical_basis": "Frozen historical evidence only; no fresh observation has been collected."
+    },
+    {
+      "panel_row_id": "E08",
+      "panel_order": 8,
+      "batch": "A",
+      "capture_scope": "E-C2",
+      "title": "Inception",
+      "tmdb_id": 27205,
+      "media_type": "movie",
+      "year": 2010,
+      "country": "NL",
+      "market": "NL",
+      "provider_slug": "prime",
+      "provider_display": "Prime Video",
+      "parent_provider_slug": null,
+      "offer_class": "free",
+      "evidence_rule": "free_class_control",
+      "prior_observation_id": null,
+      "stage_c_pair_id": null,
+      "row_classification": "unassigned_control",
+      "frozen_eligibility": "ineligible_unassigned_control",
+      "cohort_id": "C02",
+      "cohort_row": 2,
+      "slot_id": "N4-S1",
+      "window_start": "T0+00:00:00",
+      "window_end": "T0+00:30:00",
+      "planned_observation_utc_start": "T0+00:05:00",
+      "planned_observation_utc_end": "T0+00:13:00",
+      "expanded_bounds_policy": "start-5s to end+5s must remain inside the half-open slot",
+      "shared_scope_note": "One exact HTTPS GET per capture scope, not per row. This row is served only if the scope response contains the exact title and offer class; otherwise the row is unknown/negative per the row's evidence rule, not a separate GET.",
+      "first_party_get_ceiling_for_scope": 1,
+      "justwatch_attempt_ceiling_for_title": 1,
+      "attempts_allowed_in_this_manifest": 0,
+      "evidence_status": "proposed_not_collected",
+      "fresh_status": "pending_authorization",
+      "negative_evidence_required": true,
+      "negative_evidence_id": "NEG-01",
+      "rejection_if": [
+        "R1",
+        "R2",
+        "R3",
+        "R4",
+        "R5",
+        "R6",
+        "R7",
+        "R8",
+        "R9",
+        "R10",
+        "R11",
+        "R12",
+        "R13",
+        "R14",
+        "R15",
+        "R16"
+      ],
+      "review_status": "not_started",
+      "signoffs": null,
+      "historical_basis": "Frozen historical evidence only; no fresh observation has been collected."
+    },
+    {
+      "panel_row_id": "E09",
+      "panel_order": 9,
+      "batch": "A",
+      "capture_scope": "E-C3",
+      "title": "Dune",
+      "tmdb_id": 438631,
+      "media_type": "movie",
+      "year": 2021,
+      "country": "NL",
+      "market": "NL",
+      "provider_slug": "rakuten_tv",
+      "provider_display": "Rakuten TV",
+      "parent_provider_slug": null,
+      "offer_class": "free_with_ads",
+      "evidence_rule": "free_class_control",
+      "prior_observation_id": null,
+      "stage_c_pair_id": null,
+      "row_classification": "unassigned_control",
+      "frozen_eligibility": "ineligible_unassigned_control",
+      "cohort_id": "C05",
+      "cohort_row": 5,
+      "slot_id": "N4-S2",
+      "window_start": "T0+01:00:00",
+      "window_end": "T0+01:30:00",
+      "planned_observation_utc_start": "T0+01:05:00",
+      "planned_observation_utc_end": "T0+01:13:00",
+      "expanded_bounds_policy": "start-5s to end+5s must remain inside the half-open slot",
+      "shared_scope_note": "One exact HTTPS GET per capture scope, not per row. This row is served only if the scope response contains the exact title and offer class; otherwise the row is unknown/negative per the row's evidence rule, not a separate GET.",
+      "first_party_get_ceiling_for_scope": 1,
+      "justwatch_attempt_ceiling_for_title": 1,
+      "attempts_allowed_in_this_manifest": 0,
+      "evidence_status": "proposed_not_collected",
+      "fresh_status": "pending_authorization",
+      "negative_evidence_required": true,
+      "negative_evidence_id": "NEG-01",
+      "rejection_if": [
+        "R1",
+        "R2",
+        "R3",
+        "R4",
+        "R5",
+        "R6",
+        "R7",
+        "R8",
+        "R9",
+        "R10",
+        "R11",
+        "R12",
+        "R13",
+        "R14",
+        "R15",
+        "R16"
+      ],
+      "review_status": "not_started",
+      "signoffs": null,
+      "historical_basis": "Frozen historical evidence only; no fresh observation has been collected."
+    },
+    {
+      "panel_row_id": "E10",
+      "panel_order": 10,
+      "batch": "B",
+      "capture_scope": "E-C4",
+      "title": "Breaking Bad",
+      "tmdb_id": 1396,
+      "media_type": "series",
+      "year": 2008,
+      "country": "NL",
+      "market": "NL",
+      "provider_slug": "netflix",
+      "provider_display": "Netflix",
+      "parent_provider_slug": null,
+      "offer_class": "subscription",
+      "evidence_rule": "netflix_subscription",
+      "prior_observation_id": "OBS-02-netflix-subscription",
+      "stage_c_pair_id": null,
+      "row_classification": "historical_first_party_only_no_index_pair",
+      "frozen_eligibility": "ineligible_no_historical_index_pair",
+      "cohort_id": "C11",
+      "cohort_row": 11,
+      "slot_id": "N4-S3",
+      "window_start": "T0+02:00:00",
+      "window_end": "T0+02:30:00",
+      "planned_observation_utc_start": "T0+02:05:00",
+      "planned_observation_utc_end": "T0+02:13:00",
+      "expanded_bounds_policy": "start-5s to end+5s must remain inside the half-open slot",
+      "shared_scope_note": "One exact HTTPS GET per capture scope, not per row. This row is served only if the scope response contains the exact title and offer class; otherwise the row is unknown/negative per the row's evidence rule, not a separate GET.",
+      "first_party_get_ceiling_for_scope": 1,
+      "justwatch_attempt_ceiling_for_title": 1,
+      "attempts_allowed_in_this_manifest": 0,
+      "evidence_status": "proposed_not_collected",
+      "fresh_status": "pending_authorization",
+      "negative_evidence_required": true,
+      "negative_evidence_id": "NEG-01",
+      "rejection_if": [
+        "R1",
+        "R2",
+        "R3",
+        "R4",
+        "R5",
+        "R6",
+        "R7",
+        "R8",
+        "R9",
+        "R10",
+        "R11",
+        "R12",
+        "R13",
+        "R14",
+        "R15",
+        "R16"
+      ],
+      "review_status": "not_started",
+      "signoffs": null,
+      "historical_basis": "Frozen historical evidence only; no fresh observation has been collected."
+    },
+    {
+      "panel_row_id": "E11",
+      "panel_order": 11,
+      "batch": "B",
+      "capture_scope": "E-C5",
+      "title": "Dark",
+      "tmdb_id": 70523,
+      "media_type": "series",
+      "year": 2017,
+      "country": "NL",
+      "market": "NL",
+      "provider_slug": "netflix",
+      "provider_display": "Netflix",
+      "parent_provider_slug": null,
+      "offer_class": "subscription",
+      "evidence_rule": "netflix_subscription",
+      "prior_observation_id": "OBS-04-netflix-subscription",
+      "stage_c_pair_id": null,
+      "row_classification": "historical_first_party_only_no_index_pair",
+      "frozen_eligibility": "ineligible_no_historical_index_pair",
+      "cohort_id": "C12",
+      "cohort_row": 12,
+      "slot_id": "N4-S4",
+      "window_start": "T0+03:00:00",
+      "window_end": "T0+03:30:00",
+      "planned_observation_utc_start": "T0+03:05:00",
+      "planned_observation_utc_end": "T0+03:13:00",
+      "expanded_bounds_policy": "start-5s to end+5s must remain inside the half-open slot",
+      "shared_scope_note": "One exact HTTPS GET per capture scope, not per row. This row is served only if the scope response contains the exact title and offer class; otherwise the row is unknown/negative per the row's evidence rule, not a separate GET.",
+      "first_party_get_ceiling_for_scope": 1,
+      "justwatch_attempt_ceiling_for_title": 1,
+      "attempts_allowed_in_this_manifest": 0,
+      "evidence_status": "proposed_not_collected",
+      "fresh_status": "pending_authorization",
+      "negative_evidence_required": true,
+      "negative_evidence_id": "NEG-01",
+      "rejection_if": [
+        "R1",
+        "R2",
+        "R3",
+        "R4",
+        "R5",
+        "R6",
+        "R7",
+        "R8",
+        "R9",
+        "R10",
+        "R11",
+        "R12",
+        "R13",
+        "R14",
+        "R15",
+        "R16"
+      ],
+      "review_status": "not_started",
+      "signoffs": null,
+      "historical_basis": "Frozen historical evidence only; no fresh observation has been collected."
+    },
+    {
+      "panel_row_id": "E12",
+      "panel_order": 12,
+      "batch": "B",
+      "capture_scope": "E-C6",
+      "title": "Stranger Things",
+      "tmdb_id": 66732,
+      "media_type": "series",
+      "year": 2016,
+      "country": "NL",
+      "market": "NL",
+      "provider_slug": "netflix",
+      "provider_display": "Netflix",
+      "parent_provider_slug": null,
+      "offer_class": "subscription",
+      "evidence_rule": "netflix_subscription",
+      "prior_observation_id": "OBS-03-netflix-subscription",
+      "stage_c_pair_id": null,
+      "row_classification": "historical_first_party_only_no_index_pair",
+      "frozen_eligibility": "ineligible_no_historical_index_pair",
+      "cohort_id": "C13",
+      "cohort_row": 13,
+      "slot_id": "N4-S5",
+      "window_start": "T0+04:00:00",
+      "window_end": "T0+04:30:00",
+      "planned_observation_utc_start": "T0+04:05:00",
+      "planned_observation_utc_end": "T0+04:13:00",
+      "expanded_bounds_policy": "start-5s to end+5s must remain inside the half-open slot",
+      "shared_scope_note": "One exact HTTPS GET per capture scope, not per row. This row is served only if the scope response contains the exact title and offer class; otherwise the row is unknown/negative per the row's evidence rule, not a separate GET.",
+      "first_party_get_ceiling_for_scope": 1,
+      "justwatch_attempt_ceiling_for_title": 1,
+      "attempts_allowed_in_this_manifest": 0,
+      "evidence_status": "proposed_not_collected",
+      "fresh_status": "pending_authorization",
+      "negative_evidence_required": true,
+      "negative_evidence_id": "NEG-01",
+      "rejection_if": [
+        "R1",
+        "R2",
+        "R3",
+        "R4",
+        "R5",
+        "R6",
+        "R7",
+        "R8",
+        "R9",
+        "R10",
+        "R11",
+        "R12",
+        "R13",
+        "R14",
+        "R15",
+        "R16"
+      ],
+      "review_status": "not_started",
+      "signoffs": null,
+      "historical_basis": "Frozen historical evidence only; no fresh observation has been collected."
+    },
+    {
+      "panel_row_id": "E13",
+      "panel_order": 13,
+      "batch": "B",
+      "capture_scope": "E-C7",
+      "title": "The Platform",
+      "tmdb_id": 619264,
+      "media_type": "movie",
+      "year": 2019,
+      "country": "NL",
+      "market": "NL",
+      "provider_slug": "netflix",
+      "provider_display": "Netflix",
+      "parent_provider_slug": null,
+      "offer_class": "subscription",
+      "evidence_rule": "netflix_subscription",
+      "prior_observation_id": "OBS-05-netflix-subscription",
+      "stage_c_pair_id": null,
+      "row_classification": "historical_first_party_only_no_index_pair",
+      "frozen_eligibility": "ineligible_no_historical_index_pair",
+      "cohort_id": "C06",
+      "cohort_row": 6,
+      "slot_id": "N4-S6",
+      "window_start": "T0+05:00:00",
+      "window_end": "T0+05:30:00",
+      "planned_observation_utc_start": "T0+05:05:00",
+      "planned_observation_utc_end": "T0+05:13:00",
+      "expanded_bounds_policy": "start-5s to end+5s must remain inside the half-open slot",
+      "shared_scope_note": "One exact HTTPS GET per capture scope, not per row. This row is served only if the scope response contains the exact title and offer class; otherwise the row is unknown/negative per the row's evidence rule, not a separate GET.",
+      "first_party_get_ceiling_for_scope": 1,
+      "justwatch_attempt_ceiling_for_title": 1,
+      "attempts_allowed_in_this_manifest": 0,
+      "evidence_status": "proposed_not_collected",
+      "fresh_status": "pending_authorization",
+      "negative_evidence_required": true,
+      "negative_evidence_id": "NEG-01",
+      "rejection_if": [
+        "R1",
+        "R2",
+        "R3",
+        "R4",
+        "R5",
+        "R6",
+        "R7",
+        "R8",
+        "R9",
+        "R10",
+        "R11",
+        "R12",
+        "R13",
+        "R14",
+        "R15",
+        "R16"
+      ],
+      "review_status": "not_started",
+      "signoffs": null,
+      "historical_basis": "Frozen historical evidence only; no fresh observation has been collected."
+    },
+    {
+      "panel_row_id": "E14",
+      "panel_order": 14,
+      "batch": "B",
+      "capture_scope": "E-C8",
+      "title": "The Holdovers",
+      "tmdb_id": 840430,
+      "media_type": "movie",
+      "year": 2023,
+      "country": "NL",
+      "market": "NL",
+      "provider_slug": "rakuten_tv",
+      "provider_display": "Rakuten TV",
+      "parent_provider_slug": null,
+      "offer_class": "rent",
+      "evidence_rule": "rakuten_transaction",
+      "prior_observation_id": "OBS-07-rakuten_tv-rent",
+      "stage_c_pair_id": null,
+      "row_classification": "historical_first_party_only_no_index_pair",
+      "frozen_eligibility": "ineligible_no_historical_index_pair",
+      "cohort_id": "C07",
+      "cohort_row": 7,
+      "slot_id": "N4-S7",
+      "window_start": "T0+06:00:00",
+      "window_end": "T0+06:30:00",
+      "planned_observation_utc_start": "T0+06:05:00",
+      "planned_observation_utc_end": "T0+06:13:00",
+      "expanded_bounds_policy": "start-5s to end+5s must remain inside the half-open slot",
+      "shared_scope_note": "One exact HTTPS GET per capture scope, not per row. This row is served only if the scope response contains the exact title and offer class; otherwise the row is unknown/negative per the row's evidence rule, not a separate GET.",
+      "first_party_get_ceiling_for_scope": 1,
+      "justwatch_attempt_ceiling_for_title": 1,
+      "attempts_allowed_in_this_manifest": 0,
+      "evidence_status": "proposed_not_collected",
+      "fresh_status": "pending_authorization",
+      "negative_evidence_required": true,
+      "negative_evidence_id": "NEG-01",
+      "rejection_if": [
+        "R1",
+        "R2",
+        "R3",
+        "R4",
+        "R5",
+        "R6",
+        "R7",
+        "R8",
+        "R9",
+        "R10",
+        "R11",
+        "R12",
+        "R13",
+        "R14",
+        "R15",
+        "R16"
+      ],
+      "review_status": "not_started",
+      "signoffs": null,
+      "historical_basis": "Frozen historical evidence only; no fresh observation has been collected."
+    },
+    {
+      "panel_row_id": "E15",
+      "panel_order": 15,
+      "batch": "B",
+      "capture_scope": "E-C8",
+      "title": "The Holdovers",
+      "tmdb_id": 840430,
+      "media_type": "movie",
+      "year": 2023,
+      "country": "NL",
+      "market": "NL",
+      "provider_slug": "rakuten_tv",
+      "provider_display": "Rakuten TV",
+      "parent_provider_slug": null,
+      "offer_class": "buy",
+      "evidence_rule": "rakuten_transaction",
+      "prior_observation_id": "OBS-07-rakuten_tv-buy",
+      "stage_c_pair_id": null,
+      "row_classification": "historical_first_party_only_no_index_pair",
+      "frozen_eligibility": "ineligible_no_historical_index_pair",
+      "cohort_id": "C07",
+      "cohort_row": 7,
+      "slot_id": "N4-S7",
+      "window_start": "T0+06:00:00",
+      "window_end": "T0+06:30:00",
+      "planned_observation_utc_start": "T0+06:05:00",
+      "planned_observation_utc_end": "T0+06:13:00",
+      "expanded_bounds_policy": "start-5s to end+5s must remain inside the half-open slot",
+      "shared_scope_note": "One exact HTTPS GET per capture scope, not per row. This row is served only if the scope response contains the exact title and offer class; otherwise the row is unknown/negative per the row's evidence rule, not a separate GET.",
+      "first_party_get_ceiling_for_scope": 1,
+      "justwatch_attempt_ceiling_for_title": 1,
+      "attempts_allowed_in_this_manifest": 0,
+      "evidence_status": "proposed_not_collected",
+      "fresh_status": "pending_authorization",
+      "negative_evidence_required": true,
+      "negative_evidence_id": "NEG-01",
+      "rejection_if": [
+        "R1",
+        "R2",
+        "R3",
+        "R4",
+        "R5",
+        "R6",
+        "R7",
+        "R8",
+        "R9",
+        "R10",
+        "R11",
+        "R12",
+        "R13",
+        "R14",
+        "R15",
+        "R16"
+      ],
+      "review_status": "not_started",
+      "signoffs": null,
+      "historical_basis": "Frozen historical evidence only; no fresh observation has been collected."
+    }
+  ],
+  "capture_scopes": [
+    {
+      "capture_scope_id": "E-C1",
+      "batch": "A",
+      "slot_id": "N4-S1",
+      "title": "Inception",
+      "tmdb_id": 27205,
+      "media_type": "movie",
+      "year": 2010,
+      "country": "NL",
+      "provider_slug": "netflix",
+      "provider_display": "Netflix",
+      "parent_provider_slug": null,
+      "offer_classes_present_in_scope": [
+        "subscription"
+      ],
+      "panel_row_ids": [
+        "E01"
+      ],
+      "row_count": 1,
+      "native_identity": {
+        "netflix_title_id": "70131314"
+      },
+      "request_method": "GET",
+      "request_target": "exact literal HTTPS origin and path in the private allowlist; not reproduced in this public manifest",
+      "expected_document_type": "provider public title page/document for the exact typed title",
+      "first_party_get_ceiling": 1,
+      "justwatch_attempt_ceiling_for_title": 1,
+      "retry_policy": "zero retries",
+      "redirect_policy": "zero redirects or follow-through",
+      "paid_request_policy": "zero paid or purchase requests",
+      "authentication_policy": "anonymous/public document only; no authenticated playback or login bypass",
+      "status": "proposed_not_authorized",
+      "evidence_status": "proposed_not_collected",
+      "execution_authorized": false
+    },
+    {
+      "capture_scope_id": "E-C2",
+      "batch": "A",
+      "slot_id": "N4-S1",
+      "title": "Inception",
+      "tmdb_id": 27205,
+      "media_type": "movie",
+      "year": 2010,
+      "country": "NL",
+      "provider_slug": "prime",
+      "provider_display": "Prime Video",
+      "parent_provider_slug": null,
+      "offer_classes_present_in_scope": [
+        "addon",
+        "buy",
+        "free",
+        "rent",
+        "subscription"
+      ],
+      "panel_row_ids": [
+        "E02",
+        "E03",
+        "E04",
+        "E05",
+        "E08"
+      ],
+      "row_count": 5,
+      "native_identity": {
+        "prime_detail_id": "0FFJSDLK6HUWC5T8XJUQODMFJ3",
+        "prime_film_gti": "amzn1.dv.gti.04a9f72c-f9c8-c4d1-f97b-6d7ad986a51f"
+      },
+      "request_method": "GET",
+      "request_target": "exact literal HTTPS origin and path in the private allowlist; not reproduced in this public manifest",
+      "expected_document_type": "provider public title page/document for the exact typed title",
+      "first_party_get_ceiling": 1,
+      "justwatch_attempt_ceiling_for_title": 1,
+      "retry_policy": "zero retries",
+      "redirect_policy": "zero redirects or follow-through",
+      "paid_request_policy": "zero paid or purchase requests",
+      "authentication_policy": "anonymous/public document only; no authenticated playback or login bypass",
+      "status": "proposed_not_authorized",
+      "evidence_status": "proposed_not_collected",
+      "execution_authorized": false
+    },
+    {
+      "capture_scope_id": "E-C3",
+      "batch": "A",
+      "slot_id": "N4-S2",
+      "title": "Dune",
+      "tmdb_id": 438631,
+      "media_type": "movie",
+      "year": 2021,
+      "country": "NL",
+      "provider_slug": "rakuten_tv",
+      "provider_display": "Rakuten TV",
+      "parent_provider_slug": null,
+      "offer_classes_present_in_scope": [
+        "buy",
+        "free_with_ads",
+        "rent"
+      ],
+      "panel_row_ids": [
+        "E06",
+        "E07",
+        "E09"
+      ],
+      "row_count": 3,
+      "native_identity": {
+        "rakuten_tv_title_id": "dune-2021"
+      },
+      "request_method": "GET",
+      "request_target": "exact literal HTTPS origin and path in the private allowlist; not reproduced in this public manifest",
+      "expected_document_type": "provider public title page/document for the exact typed title",
+      "first_party_get_ceiling": 1,
+      "justwatch_attempt_ceiling_for_title": 1,
+      "retry_policy": "zero retries",
+      "redirect_policy": "zero redirects or follow-through",
+      "paid_request_policy": "zero paid or purchase requests",
+      "authentication_policy": "anonymous/public document only; no authenticated playback or login bypass",
+      "status": "proposed_not_authorized",
+      "evidence_status": "proposed_not_collected",
+      "execution_authorized": false
+    },
+    {
+      "capture_scope_id": "E-C4",
+      "batch": "B",
+      "slot_id": "N4-S3",
+      "title": "Breaking Bad",
+      "tmdb_id": 1396,
+      "media_type": "series",
+      "year": 2008,
+      "country": "NL",
+      "provider_slug": "netflix",
+      "provider_display": "Netflix",
+      "parent_provider_slug": null,
+      "offer_classes_present_in_scope": [
+        "subscription"
+      ],
+      "panel_row_ids": [
+        "E10"
+      ],
+      "row_count": 1,
+      "native_identity": {
+        "netflix_series_id": "70143836",
+        "display_latest_year": "2013",
+        "resolved_title_year": "2008",
+        "identity_decision": "display latestYear resolved via identity decision"
+      },
+      "request_method": "GET",
+      "request_target": "exact literal HTTPS origin and path in the private allowlist; not reproduced in this public manifest",
+      "expected_document_type": "provider public title page/document for the exact typed title",
+      "first_party_get_ceiling": 1,
+      "justwatch_attempt_ceiling_for_title": 1,
+      "retry_policy": "zero retries",
+      "redirect_policy": "zero redirects or follow-through",
+      "paid_request_policy": "zero paid or purchase requests",
+      "authentication_policy": "anonymous/public document only; no authenticated playback or login bypass",
+      "status": "proposed_not_authorized",
+      "evidence_status": "proposed_not_collected",
+      "execution_authorized": false
+    },
+    {
+      "capture_scope_id": "E-C5",
+      "batch": "B",
+      "slot_id": "N4-S4",
+      "title": "Dark",
+      "tmdb_id": 70523,
+      "media_type": "series",
+      "year": 2017,
+      "country": "NL",
+      "provider_slug": "netflix",
+      "provider_display": "Netflix",
+      "parent_provider_slug": null,
+      "offer_classes_present_in_scope": [
+        "subscription"
+      ],
+      "panel_row_ids": [
+        "E11"
+      ],
+      "row_count": 1,
+      "native_identity": {
+        "netflix_series_id": "80100172",
+        "display_latest_year": "2020",
+        "resolved_title_year": "2017",
+        "identity_decision": "display latestYear resolved via identity decision"
+      },
+      "request_method": "GET",
+      "request_target": "exact literal HTTPS origin and path in the private allowlist; not reproduced in this public manifest",
+      "expected_document_type": "provider public title page/document for the exact typed title",
+      "first_party_get_ceiling": 1,
+      "justwatch_attempt_ceiling_for_title": 1,
+      "retry_policy": "zero retries",
+      "redirect_policy": "zero redirects or follow-through",
+      "paid_request_policy": "zero paid or purchase requests",
+      "authentication_policy": "anonymous/public document only; no authenticated playback or login bypass",
+      "status": "proposed_not_authorized",
+      "evidence_status": "proposed_not_collected",
+      "execution_authorized": false
+    },
+    {
+      "capture_scope_id": "E-C6",
+      "batch": "B",
+      "slot_id": "N4-S5",
+      "title": "Stranger Things",
+      "tmdb_id": 66732,
+      "media_type": "series",
+      "year": 2016,
+      "country": "NL",
+      "provider_slug": "netflix",
+      "provider_display": "Netflix",
+      "parent_provider_slug": null,
+      "offer_classes_present_in_scope": [
+        "subscription"
+      ],
+      "panel_row_ids": [
+        "E12"
+      ],
+      "row_count": 1,
+      "native_identity": {
+        "netflix_series_id": "80057281",
+        "display_latest_year": "2025",
+        "resolved_title_year": "2016",
+        "identity_decision": "display latestYear resolved via identity decision"
+      },
+      "request_method": "GET",
+      "request_target": "exact literal HTTPS origin and path in the private allowlist; not reproduced in this public manifest",
+      "expected_document_type": "provider public title page/document for the exact typed title",
+      "first_party_get_ceiling": 1,
+      "justwatch_attempt_ceiling_for_title": 1,
+      "retry_policy": "zero retries",
+      "redirect_policy": "zero redirects or follow-through",
+      "paid_request_policy": "zero paid or purchase requests",
+      "authentication_policy": "anonymous/public document only; no authenticated playback or login bypass",
+      "status": "proposed_not_authorized",
+      "evidence_status": "proposed_not_collected",
+      "execution_authorized": false
+    },
+    {
+      "capture_scope_id": "E-C7",
+      "batch": "B",
+      "slot_id": "N4-S6",
+      "title": "The Platform",
+      "tmdb_id": 619264,
+      "media_type": "movie",
+      "year": 2019,
+      "country": "NL",
+      "provider_slug": "netflix",
+      "provider_display": "Netflix",
+      "parent_provider_slug": null,
+      "offer_classes_present_in_scope": [
+        "subscription"
+      ],
+      "panel_row_ids": [
+        "E13"
+      ],
+      "row_count": 1,
+      "native_identity": {
+        "netflix_movie_id": "81128579",
+        "alias_reviewed": "The Platform / El hoyo",
+        "identity_decision": "alias reviewed"
+      },
+      "request_method": "GET",
+      "request_target": "exact literal HTTPS origin and path in the private allowlist; not reproduced in this public manifest",
+      "expected_document_type": "provider public title page/document for the exact typed title",
+      "first_party_get_ceiling": 1,
+      "justwatch_attempt_ceiling_for_title": 1,
+      "retry_policy": "zero retries",
+      "redirect_policy": "zero redirects or follow-through",
+      "paid_request_policy": "zero paid or purchase requests",
+      "authentication_policy": "anonymous/public document only; no authenticated playback or login bypass",
+      "status": "proposed_not_authorized",
+      "evidence_status": "proposed_not_collected",
+      "execution_authorized": false
+    },
+    {
+      "capture_scope_id": "E-C8",
+      "batch": "B",
+      "slot_id": "N4-S7",
+      "title": "The Holdovers",
+      "tmdb_id": 840430,
+      "media_type": "movie",
+      "year": 2023,
+      "country": "NL",
+      "provider_slug": "rakuten_tv",
+      "provider_display": "Rakuten TV",
+      "parent_provider_slug": null,
+      "offer_classes_present_in_scope": [
+        "buy",
+        "rent"
+      ],
+      "panel_row_ids": [
+        "E14",
+        "E15"
+      ],
+      "row_count": 2,
+      "native_identity": {
+        "rakuten_tv_title_id": "the-holdovers"
+      },
+      "request_method": "GET",
+      "request_target": "exact literal HTTPS origin and path in the private allowlist; not reproduced in this public manifest",
+      "expected_document_type": "provider public title page/document for the exact typed title",
+      "first_party_get_ceiling": 1,
+      "justwatch_attempt_ceiling_for_title": 1,
+      "retry_policy": "zero retries",
+      "redirect_policy": "zero redirects or follow-through",
+      "paid_request_policy": "zero paid or purchase requests",
+      "authentication_policy": "anonymous/public document only; no authenticated playback or login bypass",
+      "status": "proposed_not_authorized",
+      "evidence_status": "proposed_not_collected",
+      "execution_authorized": false
+    }
+  ],
+  "initial_batch": {
+    "batch_id": "N4-BATCH-A-INITIAL",
+    "order": [
+      1,
+      2
+    ],
+    "title_order": [
+      "C02",
+      "C05"
+    ],
+    "titles": [
+      {
+        "order": 1,
+        "cohort_id": "C02",
+        "title": "Inception",
+        "tmdb_id": 27205,
+        "media_type": "movie",
+        "year": 2010,
+        "country": "NL",
+        "slot_id": "N4-S1",
+        "panel_row_ids": [
+          "E01",
+          "E02",
+          "E03",
+          "E04",
+          "E05",
+          "E08"
+        ],
+        "row_count": 6,
+        "first_party_get_ceiling": 2,
+        "justwatch_attempt_ceiling": 1,
+        "first_party_scope_ids": [
+          "E-C1",
+          "E-C2"
+        ]
+      },
+      {
+        "order": 2,
+        "cohort_id": "C05",
+        "title": "Dune",
+        "tmdb_id": 438631,
+        "media_type": "movie",
+        "year": 2021,
+        "country": "NL",
+        "slot_id": "N4-S2",
+        "panel_row_ids": [
+          "E06",
+          "E07",
+          "E09"
+        ],
+        "row_count": 3,
+        "first_party_get_ceiling": 1,
+        "justwatch_attempt_ceiling": 1,
+        "first_party_scope_ids": [
+          "E-C3"
+        ]
+      }
+    ],
+    "row_count": 9,
+    "comparison_pair_row_count": 7,
+    "control_row_count": 2,
+    "first_party_get_ceiling": 3,
+    "justwatch_attempt_ceiling": 2,
+    "ordering_constraint": "N4-S2 must not begin until N4-S1 is reconciled and accepted (X7).",
+    "execution_authorized": false
+  },
+  "remaining_schedule": [
+    {
+      "schedule_id": "RS-N4-S3",
+      "phase": "proposed_batch_b",
+      "schedule_status": "proposed_batch_b_pending_separate_decision",
+      "cohort_id": "C11",
+      "title": "Breaking Bad",
+      "tmdb_id": 1396,
+      "media_type": "series",
+      "year": 2008,
+      "country": "NL",
+      "slot_id": "N4-S3",
+      "panel_row_ids": [
+        "E10"
+      ],
+      "first_party_scope_ids": [
+        "E-C4"
+      ],
+      "first_party_get_ceiling": 1,
+      "justwatch_attempt_ceiling": 1,
+      "comparison_pair_eligibility": "not_established_by_title_coverage",
+      "capture_proposed": true,
+      "capture_authorized": false,
+      "separate_decision_required": true,
+      "note": "Batch B requires a separate review and decision after Batch A review. This entry is proposed schedule only; it grants no authority."
+    },
+    {
+      "schedule_id": "RS-N4-S4",
+      "phase": "proposed_batch_b",
+      "schedule_status": "proposed_batch_b_pending_separate_decision",
+      "cohort_id": "C12",
+      "title": "Dark",
+      "tmdb_id": 70523,
+      "media_type": "series",
+      "year": 2017,
+      "country": "NL",
+      "slot_id": "N4-S4",
+      "panel_row_ids": [
+        "E11"
+      ],
+      "first_party_scope_ids": [
+        "E-C5"
+      ],
+      "first_party_get_ceiling": 1,
+      "justwatch_attempt_ceiling": 1,
+      "comparison_pair_eligibility": "not_established_by_title_coverage",
+      "capture_proposed": true,
+      "capture_authorized": false,
+      "separate_decision_required": true,
+      "note": "Batch B requires a separate review and decision after Batch A review. This entry is proposed schedule only; it grants no authority."
+    },
+    {
+      "schedule_id": "RS-N4-S5",
+      "phase": "proposed_batch_b",
+      "schedule_status": "proposed_batch_b_pending_separate_decision",
+      "cohort_id": "C13",
+      "title": "Stranger Things",
+      "tmdb_id": 66732,
+      "media_type": "series",
+      "year": 2016,
+      "country": "NL",
+      "slot_id": "N4-S5",
+      "panel_row_ids": [
+        "E12"
+      ],
+      "first_party_scope_ids": [
+        "E-C6"
+      ],
+      "first_party_get_ceiling": 1,
+      "justwatch_attempt_ceiling": 1,
+      "comparison_pair_eligibility": "not_established_by_title_coverage",
+      "capture_proposed": true,
+      "capture_authorized": false,
+      "separate_decision_required": true,
+      "note": "Batch B requires a separate review and decision after Batch A review. This entry is proposed schedule only; it grants no authority."
+    },
+    {
+      "schedule_id": "RS-N4-S6",
+      "phase": "proposed_batch_b",
+      "schedule_status": "proposed_batch_b_pending_separate_decision",
+      "cohort_id": "C06",
+      "title": "The Platform",
+      "tmdb_id": 619264,
+      "media_type": "movie",
+      "year": 2019,
+      "country": "NL",
+      "slot_id": "N4-S6",
+      "panel_row_ids": [
+        "E13"
+      ],
+      "first_party_scope_ids": [
+        "E-C7"
+      ],
+      "first_party_get_ceiling": 1,
+      "justwatch_attempt_ceiling": 1,
+      "comparison_pair_eligibility": "not_established_by_title_coverage",
+      "capture_proposed": true,
+      "capture_authorized": false,
+      "separate_decision_required": true,
+      "note": "Batch B requires a separate review and decision after Batch A review. This entry is proposed schedule only; it grants no authority."
+    },
+    {
+      "schedule_id": "RS-N4-S7",
+      "phase": "proposed_batch_b",
+      "schedule_status": "proposed_batch_b_pending_separate_decision",
+      "cohort_id": "C07",
+      "title": "The Holdovers",
+      "tmdb_id": 840430,
+      "media_type": "movie",
+      "year": 2023,
+      "country": "NL",
+      "slot_id": "N4-S7",
+      "panel_row_ids": [
+        "E14",
+        "E15"
+      ],
+      "first_party_scope_ids": [
+        "E-C8"
+      ],
+      "first_party_get_ceiling": 1,
+      "justwatch_attempt_ceiling": 1,
+      "comparison_pair_eligibility": "not_established_by_title_coverage",
+      "capture_proposed": true,
+      "capture_authorized": false,
+      "separate_decision_required": true,
+      "note": "Batch B requires a separate review and decision after Batch A review. This entry is proposed schedule only; it grants no authority."
+    },
+    {
+      "schedule_id": "RS-OUT-01",
+      "phase": "out_of_panel_cohort_review_only",
+      "schedule_status": "out_of_panel_cohort_review_only_no_capture",
+      "cohort_id": "C01",
+      "title": "The Godfather",
+      "tmdb_id": 238,
+      "media_type": "movie",
+      "year": 1972,
+      "country": "NL",
+      "slot_id": null,
+      "cohort_review_window": {
+        "start": "T0+08:00:00",
+        "end": "T0+08:30:00",
+        "type": "optional_cohort_review_only_no_capture"
+      },
+      "panel_row_ids": [],
+      "comparison_pair_eligibility": "not_applicable_no_panel_row",
+      "capture_proposed": false,
+      "capture_authorized": false,
+      "separate_scope_required": true,
+      "note": "No Stage E comparison-panel row. Cohort review only; any capture would require a new scope and a separate decision. This entry grants no authority."
+    },
+    {
+      "schedule_id": "RS-OUT-02",
+      "phase": "out_of_panel_cohort_review_only",
+      "schedule_status": "out_of_panel_cohort_review_only_no_capture",
+      "cohort_id": "C03",
+      "title": "Parasite",
+      "tmdb_id": 496243,
+      "media_type": "movie",
+      "year": 2019,
+      "country": "NL",
+      "slot_id": null,
+      "cohort_review_window": {
+        "start": "T0+09:00:00",
+        "end": "T0+09:30:00",
+        "type": "optional_cohort_review_only_no_capture"
+      },
+      "panel_row_ids": [],
+      "comparison_pair_eligibility": "not_applicable_no_panel_row",
+      "capture_proposed": false,
+      "capture_authorized": false,
+      "separate_scope_required": true,
+      "note": "No Stage E comparison-panel row. Cohort review only; any capture would require a new scope and a separate decision. This entry grants no authority."
+    },
+    {
+      "schedule_id": "RS-OUT-03",
+      "phase": "out_of_panel_cohort_review_only",
+      "schedule_status": "out_of_panel_cohort_review_only_no_capture",
+      "cohort_id": "C04",
+      "title": "The Matrix",
+      "tmdb_id": 603,
+      "media_type": "movie",
+      "year": 1999,
+      "country": "NL",
+      "slot_id": null,
+      "cohort_review_window": {
+        "start": "T0+10:00:00",
+        "end": "T0+10:30:00",
+        "type": "optional_cohort_review_only_no_capture"
+      },
+      "panel_row_ids": [],
+      "comparison_pair_eligibility": "not_applicable_no_panel_row",
+      "capture_proposed": false,
+      "capture_authorized": false,
+      "separate_scope_required": true,
+      "note": "No Stage E comparison-panel row. Cohort review only; any capture would require a new scope and a separate decision. This entry grants no authority."
+    },
+    {
+      "schedule_id": "RS-OUT-04",
+      "phase": "out_of_panel_cohort_review_only",
+      "schedule_status": "out_of_panel_cohort_review_only_no_capture",
+      "cohort_id": "C08",
+      "title": "The Farewell",
+      "tmdb_id": 565310,
+      "media_type": "movie",
+      "year": 2019,
+      "country": "NL",
+      "slot_id": null,
+      "cohort_review_window": {
+        "start": "T0+11:00:00",
+        "end": "T0+11:30:00",
+        "type": "optional_cohort_review_only_no_capture"
+      },
+      "panel_row_ids": [],
+      "comparison_pair_eligibility": "not_applicable_no_panel_row",
+      "capture_proposed": false,
+      "capture_authorized": false,
+      "separate_scope_required": true,
+      "note": "No Stage E comparison-panel row. Cohort review only; any capture would require a new scope and a separate decision. This entry grants no authority."
+    },
+    {
+      "schedule_id": "RS-OUT-05",
+      "phase": "out_of_panel_cohort_review_only",
+      "schedule_status": "out_of_panel_cohort_review_only_no_capture",
+      "cohort_id": "C09",
+      "title": "Coherence",
+      "tmdb_id": 220289,
+      "media_type": "movie",
+      "year": 2013,
+      "country": "NL",
+      "slot_id": null,
+      "cohort_review_window": {
+        "start": "T0+12:00:00",
+        "end": "T0+12:30:00",
+        "type": "optional_cohort_review_only_no_capture"
+      },
+      "panel_row_ids": [],
+      "comparison_pair_eligibility": "not_applicable_no_panel_row",
+      "capture_proposed": false,
+      "capture_authorized": false,
+      "separate_scope_required": true,
+      "note": "No Stage E comparison-panel row. Cohort review only; any capture would require a new scope and a separate decision. This entry grants no authority."
+    },
+    {
+      "schedule_id": "RS-OUT-06",
+      "phase": "out_of_panel_cohort_review_only",
+      "schedule_status": "out_of_panel_cohort_review_only_no_capture",
+      "cohort_id": "C10",
+      "title": "Paddington",
+      "tmdb_id": 116149,
+      "media_type": "movie",
+      "year": 2014,
+      "country": "NL",
+      "slot_id": null,
+      "cohort_review_window": {
+        "start": "T0+13:00:00",
+        "end": "T0+13:30:00",
+        "type": "optional_cohort_review_only_no_capture"
+      },
+      "panel_row_ids": [],
+      "comparison_pair_eligibility": "not_applicable_no_panel_row",
+      "capture_proposed": false,
+      "capture_authorized": false,
+      "separate_scope_required": true,
+      "note": "No Stage E comparison-panel row. Cohort review only; any capture would require a new scope and a separate decision. This entry grants no authority."
+    },
+    {
+      "schedule_id": "RS-OUT-07",
+      "phase": "out_of_panel_cohort_review_only",
+      "schedule_status": "out_of_panel_cohort_review_only_no_capture",
+      "cohort_id": "C14",
+      "title": "The Office US",
+      "tmdb_id": 2316,
+      "media_type": "series",
+      "year": 2005,
+      "country": "NL",
+      "slot_id": null,
+      "cohort_review_window": {
+        "start": "T0+14:00:00",
+        "end": "T0+14:30:00",
+        "type": "optional_cohort_review_only_no_capture"
+      },
+      "panel_row_ids": [],
+      "comparison_pair_eligibility": "not_applicable_no_panel_row",
+      "capture_proposed": false,
+      "capture_authorized": false,
+      "separate_scope_required": true,
+      "note": "No Stage E comparison-panel row. Cohort review only; any capture would require a new scope and a separate decision. This entry grants no authority."
+    },
+    {
+      "schedule_id": "RS-OUT-08",
+      "phase": "out_of_panel_cohort_review_only",
+      "schedule_status": "out_of_panel_cohort_review_only_no_capture",
+      "cohort_id": "C15",
+      "title": "The Wire",
+      "tmdb_id": 1438,
+      "media_type": "series",
+      "year": 2002,
+      "country": "NL",
+      "slot_id": null,
+      "cohort_review_window": {
+        "start": "T0+15:00:00",
+        "end": "T0+15:30:00",
+        "type": "optional_cohort_review_only_no_capture"
+      },
+      "panel_row_ids": [],
+      "comparison_pair_eligibility": "not_applicable_no_panel_row",
+      "capture_proposed": false,
+      "capture_authorized": false,
+      "separate_scope_required": true,
+      "note": "No Stage E comparison-panel row. Cohort review only; any capture would require a new scope and a separate decision. This entry grants no authority."
+    }
+  ],
+  "evidence_rules": {
+    "principle": "Fresh evidence is required. Frozen historical evidence may be cited for context only and may not be rolled into a new slot or treated as current.",
+    "evidence_streams": {
+      "first_party_provider": {
+        "role": "primary advertised-availability evidence",
+        "acceptable": "exact public HTTPS document or read-only provider API document for the exact typed title, offer class and NL market",
+        "not_acceptable": "authenticated playback, purchase/rental transaction, login bypass, scraping of private data, or a different title/class/market"
+      },
+      "justwatch_index": {
+        "role": "separate index claim only",
+        "acceptable": "one bounded GetSearchTitles-style attempt per typed title, exact approved payload/endpoint, within ceiling",
+        "not_acceptable": "treating the index as first-party evidence, merging it with the application echo, or using it as the sole basis for entitlement/playback"
+      },
+      "app_advertisement": {
+        "role": "separate current local advertisement claim",
+        "acceptable": "recorded local read of the exact advertisement, with its own UTC time and source identity",
+        "not_acceptable": "using an app row that derives from the exact comparator payload as an independent first-party claim"
+      },
+      "same_source_echo": {
+        "rule": "If the app projects the same JustWatch records, label SAME_SOURCE_ECHO. Do not count it as independent corroboration."
+      }
+    },
+    "positive_evidence": {
+      "required": true,
+      "definition": "An affirmative, current, attributable provider document or read-only observation showing the exact typed title, exact provider (or parent/child relationship), NL market, and exact offer class.",
+      "minimum_fields": [
+        "provider_slug and exact native/child identity",
+        "media_type and TMDb ID plus year and exact label",
+        "country/market NL",
+        "offer_class and evidence_rule",
+        "observed_at_utc and completed_at_utc with clock offset and uncertainty",
+        "request method and literal target digest",
+        "response digest",
+        "customer-visible offer or explicit absence for the class",
+        "operator and independent reviewer identifiers or references",
+        "custody reference and sanitized digest"
+      ],
+      "rejection_if_not_present": "unknown; not a positive"
+    },
+    "negative_evidence": {
+      "required": true,
+      "definition": "An affirmative, attributable, current assertion or document that the exact typed title is not available in NL for the exact offer class, or that the class is absent from the current offer set.",
+      "accepted_forms": [
+        "explicit provider statement or document that the title is unavailable in NL",
+        "explicit current offer set for the exact title/class that does not include the class, where the provider document is complete enough to support that statement",
+        "for E08, an explicit full-film, zero-payment offer without membership or ads",
+        "for E09, an explicit full-feature, zero-payment ad-funded offer in NL"
+      ],
+      "not_accepted": [
+        "empty result",
+        "no listings",
+        "generic error",
+        "404 for a different document or route",
+        "login wall",
+        "CAPTCHA or bot challenge",
+        "truncated or shell-only response",
+        "absence in JustWatch alone",
+        "absence in a cache or stale index",
+        "absence inferred from a different title, year, provider, market or class"
+      ],
+      "classification_enum": [
+        "affirmative_negative",
+        "contradictory_positive",
+        "unknown",
+        "not_captured"
+      ],
+      "default_if_insufficient": "unknown",
+      "review_requirement": "independent reviewer must confirm the affirmative wording, scope, country and class; absence of a quote is not a negative",
+      "row_specific": {
+        "E08": "Requires explicit full-film, zero-payment offer without membership or ads; a free trial, channel-only subscription, ads-only or unrelated edition is not a negative.",
+        "E09": "Requires explicit full-feature, zero-payment ad-funded offer in NL; a generic AVOD/FAST page without the exact title/class is not a negative."
+      }
+    },
+    "unknown_policy": {
+      "default": "unknown",
+      "unknown_is_not_negative": true,
+      "unknown_is_not_positive": true,
+      "retain": true,
+      "report_as": "unknown with reason"
+    },
+    "identity_and_country": {
+      "country": "NL",
+      "market_identity": "NL; inferred locale is not sufficient. Anonymous request country NL must be explicit or independently established.",
+      "title_identity": "(media_type, tmdb_id) plus year and exact label; localized aliases only where recorded (The Platform / El hoyo; The Office US).",
+      "provider_identity": "exact provider slug plus native/child identity; max_amazon remains a Prime child add-on with parent prime; do not reassign to standalone Max or another package.",
+      "offer_class_identity": "exact frozen offer class; no reassignment; prime_transaction covers rent and buy separately; prime_channel covers the max_amazon addon; free_class_control covers E08/E09.",
+      "not_established": [
+        "variant-level completeness for any row",
+        "Rakuten plan_id and starts_at/ends_at without Worker C product review",
+        "localized display labels beyond the recorded aliases"
+      ]
+    },
+    "timing_and_contemporaneity": {
+      "slot": "one half-open 30-minute UTC slot per typed title",
+      "target_band": "5 to 13 minutes after slot start",
+      "max_expanded_span_minutes": 10,
+      "clock_uncertainty_seconds_max_per_host": 5,
+      "expanded_bounds": "start-5s to end+5s must fit inside the half-open slot",
+      "required_measurements": [
+        "UTC start and completion of each relevant request/local read",
+        "dated clock synchronization with measured offset and bounded uncertainty",
+        "monotonic elapsed time",
+        "source event time where the underlying assertion is timestamped",
+        "original successful source response observation and provider response capture"
+      ],
+      "failure_conditions": [
+        "unknown original observation time",
+        "unordered timestamps",
+        "unverifiable clock",
+        "failed response",
+        "expanded span greater than 10 minutes",
+        "any bound outside the slot"
+      ],
+      "ordering": "Inception N4-S1 before Dune N4-S2; Inception reconciliation accepted before Dune capture (X7).",
+      "pacing": {
+        "minimum_seconds_between_first_party_sends": 3,
+        "max_in_flight": 1,
+        "max_burst": 1,
+        "minimum_seconds_between_sends_notice": 5,
+        "stricter_reviewed_limits_allowed": true
+      }
+    },
+    "price_and_terms": {
+      "prices": "EUR cents only when the exact edition, quality, promotion and access conditions match both observations; otherwise incomparable/UNDEFINED, never inferred.",
+      "rent": "48-hour playback window is a provider behavior claim; observing a rent offer is not renting or playback.",
+      "buy": "digital library/no monthly subscription is a provider behavior claim; observing a buy offer is not purchasing or spending.",
+      "free": "E08 requires full-film zero-payment without membership or ads; E09 requires full-feature zero-payment ad-funded; trials and channel-only subscriptions are not the same class.",
+      "source_terms": "may impose stricter extraction, retention, publication or rate limits; stricter terms prevail."
+    },
+    "index_separation": {
+      "justwatch_vs_app": "Keep separate index runs and separate UTC scopes. A comparison between them measures projection fidelity only.",
+      "justwatch_vs_first_party": "Compare separately; the index is not first-party corroboration.",
+      "app_vs_first_party": "Compare separately; a SAME_SOURCE_ECHO is not independent."
+    },
+    "rejection_criteria": {
+      "R1_wrong_typed_identity": "media type, TMDb ID, year or exact label does not match the frozen row, including an unresolved latestYear display.",
+      "R2_wrong_provider_or_parent": "provider slug, native/child identity, or parent/child relationship differs (e.g., max_amazon must remain a Prime child add-on).",
+      "R3_wrong_market": "market is not explicitly NL, or locale/geolocation inference is used instead of explicit evidence.",
+      "R4_wrong_offer_class": "class differs, is merged with another class, or a trial/channel-only/unrelated edition is substituted.",
+      "R5_outside_slot": "any expanded UTC bound falls outside the approved half-open slot.",
+      "R6_span_too_large": "earliest expanded start to latest expanded end exceeds 10 minutes.",
+      "R7_clock_unverified": "clock offset or uncertainty is missing, unverifiable, or exceeds 5 seconds.",
+      "R8_attempt_or_ceiling_breach": "attempts exceed the per-title/scope ceiling, more than one attempt is in flight, or sends are closer than 3 seconds (or a stricter reviewed limit).",
+      "R9_retry_redirect_or_paid": "retry, redirect/follow, paid/purchase/rental transaction, or any non-approved transport is observed or attempted.",
+      "R10_unauthenticated_or_playback": "authenticated playback, login bypass, purchase/rental execution, or other non-public interaction is required.",
+      "R11_nonaffirmative_negative": "negative evidence is empty, generic, stale, ambiguous, or not attributable to the exact title/class/market.",
+      "R12_contradiction_or_unresolved_conflict": "fresh evidence contradicts a prior observation or another required source without documented adjudication.",
+      "R13_custody_or_digest_failure": "raw/sanitized separation, hash, custody, access or deletion rules are violated, or a digest does not verify.",
+      "R14_review_or_signoff_missing": "operator, independent reviewer, second reviewer or owner sign-off is missing, conflicted, or not recorded.",
+      "R15_stale_or_expired": "evidence is past its evidence_expires_at, source terms are stricter and require earlier deletion, or the approval/slot has expired.",
+      "R16_unresolved_unknown": "any required field is unknown, unordered, unverifiable, or classified unknown where an affirmative claim is required.",
+      "hard_rule": "Any hard rejection stops the row/scope, quarantines the material, and records the rejection. Do not retry to obtain a different result.",
+      "unknown_if": "unknown is the default when the evidence is insufficient, ambiguous, contradictory, or not affirmative."
+    },
+    "evidence_expiry": {
+      "observation_validity": "Within the approved half-open slot and not past evidence_expires_at.",
+      "first_party_raw_max_days_from_slot_start": 7,
+      "justwatch_app_raw_max_days_from_receipt": 14,
+      "formula": "first-party: observed_at_utc + 7 days; JustWatch/app: received_at_utc + 14 days; use the shorter if source terms are stricter.",
+      "stale_if": [
+        "now > evidence_expires_at",
+        "source terms require earlier deletion/publication",
+        "slot/approval expired",
+        "clock uncertainty exceeds 5 s or span exceeds 10 min",
+        "any R1-R16 rejection applies"
+      ],
+      "historical_expired_slots": true,
+      "no_rollover": true,
+      "note": "The frozen 2026-12-02 slots and their 2026-12-09 retention are historical and expired; they are not rolled into this plan."
+    },
+    "retention": {
+      "raw_first_party_max_days_from_slot_start": 7,
+      "raw_justwatch_app_max_days_from_receipt": 14,
+      "raw_hard_deletion_max_days_post_audit": 30,
+      "sanitized_max_days_from_final_review": 30,
+      "effective_deadline": "earliest of the applicable raw deadline, the 30-day post-audit hard deletion, and any stricter source-term deadline",
+      "any_retention_beyond_30_days_post_audit": false,
+      "source_terms_may_shorten": true,
+      "if_source_terms_prohibit_retention": "capture is prohibited for that source/artifact",
+      "deletion_certificate_required": true,
+      "note": "Proposed limits; owner approval and source-specific terms are required. They are not evidence of current terms."
+    }
+  },
+  "custody_and_digests": {
+    "raw_custody": {
+      "location": "owner-controlled encrypted vault outside the repository, Git, GitHub, email, chat and shared drives",
+      "encryption": "encryption at rest and in transit; keys held by the custodian",
+      "access": "named authorized readers only; operator, reviewer and custodian roles conflict-checked",
+      "immutability": "write-once or append-only hash-chained storage; no edits, renames without a new entry, or selective deletion",
+      "digests": "SHA-256 per raw artifact and SHA-256 over a raw manifest",
+      "retention": "see evidence_rules.retention",
+      "deletion": "deletion certificate with date, scope, method, custodian and verification",
+      "prohibited_locations": [
+        "Git",
+        "GitHub",
+        "email",
+        "chat",
+        "public issue tracker",
+        "production database"
+      ]
+    },
+    "sanitized_evidence": {
+      "location": "separate evidence store or repository path with different access from raw custody",
+      "content_allowlist": [
+        "schema version",
+        "typed title identity (media_type, TMDb ID, year, exact label/recorded alias)",
+        "provider slug, parent/child identity and native/child reference",
+        "country/market NL",
+        "offer class and evidence rule",
+        "observation UTC start/completion, clock offset/uncertainty, expanded span",
+        "binary classification (positive / affirmative_negative / contradictory / unknown / not_captured)",
+        "source document reference and sanitized field list",
+        "provenance reference and raw digest reference",
+        "operator/reviewer references and review status",
+        "retention/deletion deadline"
+      ],
+      "forbidden": [
+        "cookies, session tokens, authorization headers",
+        "personal data, IP addresses, device identifiers",
+        "private offer URIs, internal account data, full raw HTML/JSON",
+        "unredacted provider headers",
+        "any raw payload"
+      ],
+      "derivation": "deterministic sanitizer from the raw artifact; records raw digest and sanitized digest",
+      "retention": "see evidence_rules.retention; no longer than raw unless separately authorized",
+      "separation": "sanitized evidence must not contain raw payloads and must be independently verifiable against the recorded raw digest"
+    },
+    "chain_of_custody": [
+      "plan and manifest signature",
+      "preflight and clock receipt",
+      "acquisition/attempt with serial and ledger entry",
+      "raw capture and immediate SHA-256",
+      "transfer to restricted custody with access log",
+      "sanitization with raw-to-sanitized digest binding",
+      "independent review and second review",
+      "reconciliation and decision",
+      "retention clock and deletion certificate"
+    ],
+    "digest_policy": {
+      "algorithm": "SHA-256",
+      "per_artifact": "required for every raw and sanitized artifact",
+      "manifest": "SHA-256 over the final canonical manifest after signature inputs are fixed",
+      "ledger": "append-only entry per attempt, artifact and decision",
+      "verification": "digest mismatch stops the row/scope and quarantines the material",
+      "self_digest": "omitted from the manifest file because it would change the file; the signed final file's SHA-256 is recorded in the custody ledger"
+    },
+    "immutability": {
+      "raw": "write-once; no edits; append-only corrections with a new linked entry and the original retained until deletion",
+      "sanitized": "derived; new sanitization creates a new sanitized digest and does not alter the prior entry",
+      "manifest": "sign the final bytes; any change invalidates the signature and digest",
+      "ledger": "append-only; no silent rewrites"
+    }
+  },
+  "review_and_provenance": {
+    "review_roles": {
+      "operator": "performs the bounded attempt and records raw provenance; may not be the sole reviewer",
+      "independent_reviewer": "reviews identity, timestamp, class, source and rejection without operating the attempt",
+      "second_reviewer": "independent second review required before any affirmative or negative claim is published",
+      "custodian": "owns raw custody, access and deletion",
+      "deletion_supervisor": "verifies deletion certificate"
+    },
+    "independent_review_required": true,
+    "second_review_required_for_publication": true,
+    "review_status": "not_started",
+    "signoffs": null,
+    "publication_blocked": true,
+    "provenance_required_fields": [
+      "provider, exact native/child identity, market and offer class",
+      "exact method, literal target and request digest",
+      "response digest and capture reference",
+      "client/runtime/collector revision and SDK version where applicable",
+      "NL egress verification and disposable database identity",
+      "UTC start/completion, clock offset/uncertainty and monotonic elapsed",
+      "attempt serial, ledger entry and scope/ceiling accounting",
+      "custody path and access-log reference",
+      "sanitized digest and review status"
+    ],
+    "same_source_echo_policy": "If the app projects the same JustWatch records, label SAME_SOURCE_ECHO; it is not independent corroboration.",
+    "no_publication_without_review": true
+  },
+  "gates": {
+    "X1": {
+      "requirement": "Bind approved scopes to the exact private allowlist and sign its digest.",
+      "status": "OUTSTANDING_OWNER_SIGNATURE",
+      "recorded_in_manifest": [
+        "scope_allowlist_binding_fields"
+      ],
+      "outstanding": [
+        "owner signature on the private allowlist digest",
+        "binding of the signed manifest to the exact allowlist"
+      ],
+      "blocks_capture": true,
+      "owner_action": "Owner signs the private allowlist and records its digest in the signed scope."
+    },
+    "X2": {
+      "requirement": "Record the frozen candidate matrix digest in the scope.",
+      "status": "RECORDED_BUT_BINDING_PENDING",
+      "recorded_in_manifest": [
+        "frozen_panel_sha256",
+        "frozen_panel_path",
+        "frozen_panel_row_count",
+        "frozen_pair_counts"
+      ],
+      "outstanding": [
+        "recording the frozen matrix digest in the signed scope"
+      ],
+      "blocks_capture": true,
+      "owner_action": "Owner records the frozen matrix digest in the signed scope."
+    },
+    "X3": {
+      "requirement": "Record the signed scoped manifest digest, with typed identity bindings.",
+      "status": "PENDING_SIGNATURE",
+      "recorded_in_manifest": [
+        "typed_identity_bindings",
+        "manifest_digest_policy",
+        "self_digest_policy"
+      ],
+      "outstanding": [
+        "owner signature and digest of this manifest"
+      ],
+      "blocks_capture": true,
+      "owner_action": "Owner signs the final manifest and records its SHA-256."
+    },
+    "X4": {
+      "requirement": "Verify the exact runner and app revisions, NL egress and disposable DB identity. Run the integrated preflight against the reviewed allowlist and exact scope.",
+      "status": "PENDING_INTEGRATED_PREFLIGHT",
+      "recorded_in_manifest": [
+        "preflight_checklist",
+        "offline_fixture_only",
+        "integrated_live_preflight_performed"
+      ],
+      "outstanding": [
+        "exact runner/app revisions",
+        "NL egress verification",
+        "disposable DB identity",
+        "integrated preflight against reviewed allowlist and exact scope"
+      ],
+      "blocks_capture": true,
+      "owner_action": "Run the integrated preflight on disposable infrastructure with exact revisions and NL egress; record the receipt."
+    },
+    "X5": {
+      "requirement": "Identify the owner, operator, independent reviewer and custodian.",
+      "status": "PENDING_IDENTIFICATION",
+      "recorded_in_manifest": [
+        "review_roles"
+      ],
+      "outstanding": [
+        "named owner, operator, independent reviewer, custodian and deletion supervisor; conflict checks"
+      ],
+      "blocks_capture": true,
+      "owner_action": "Owner names the roles and performs conflict checks. No names are invented in this manifest."
+    },
+    "X6": {
+      "requirement": "Bind expiry and one absolute half-open 30-minute UTC slot per title. Attach dated clock synchronization evidence with measured offset and bounded uncertainty of at most five seconds. Keep the combined span at most ten minutes within each slot.",
+      "status": "WINDOWS_PROPOSED_ABSOLUTE_T0_AND_CLOCK_EVIDENCE_PENDING",
+      "recorded_in_manifest": [
+        "relative_windows",
+        "slot_minutes",
+        "target_band",
+        "max_expanded_span_minutes",
+        "clock_uncertainty_seconds_max",
+        "expired_slot_replacement"
+      ],
+      "outstanding": [
+        "absolute T0 binding",
+        "dated clock synchronization evidence",
+        "per-title expanded bounds inside the slot"
+      ],
+      "blocks_capture": true,
+      "owner_action": "Owner binds T0 after signing and preflight and attaches dated clock synchronization evidence with measured offset and bounded uncertainty."
+    },
+    "X7": {
+      "requirement": "Verify serial accounting, at most one in-flight attempt, at least three seconds between first-party sends or stricter reviewed limits, and reconciliation of Inception before Dune.",
+      "status": "PROTOCOL_RECORDED_EXACT_SCOPE_VERIFICATION_PENDING",
+      "recorded_in_manifest": [
+        "serial_accounting",
+        "max_in_flight",
+        "minimum_seconds_between_first_party_sends",
+        "inception_before_dune",
+        "reconciliation_gate"
+      ],
+      "outstanding": [
+        "exact-scope runtime verification of accounting and ordering",
+        "reconciliation receipt for Inception before Dune"
+      ],
+      "blocks_capture": true,
+      "owner_action": "Verify exact-scope accounting and ordering at runtime; record the Inception reconciliation before any Dune attempt."
+    },
+    "X8": {
+      "requirement": "Bind the ceilings of three first-party GETs and two JustWatch attempts, with zero retries, redirects or paid requests, subject to stricter reviewed limits.",
+      "status": "CEILINGS_PROPOSED_EXACT_SCOPE_APPROVAL_PENDING",
+      "recorded_in_manifest": [
+        "batch_a_ceilings",
+        "batch_b_ceiling_proposed",
+        "zero_retries",
+        "zero_redirects",
+        "zero_paid",
+        "stricter_limits_allowed"
+      ],
+      "outstanding": [
+        "exact-scope approval of ceilings",
+        "stricter source-specific limits if any"
+      ],
+      "blocks_capture": true,
+      "owner_action": "Approve or revise the ceilings in the signed scope; stricter reviewed limits prevail."
+    },
+    "X9": {
+      "requirement": "Verify current JustWatch runtime receipt, endpoint and operation binding, quota and accounting controls, manifest/database/expiry bindings and clean read-only preflight. Pin any separately authorized eligible reuse to its original clock and ledger.",
+      "status": "BLOCKED_RUNTIME_AUTHORIZATION",
+      "recorded_in_manifest": [
+        "runtime_authorization_blocked",
+        "historical_captures_zero_authority",
+        "mocked_rehearsal_zero_authority",
+        "current_runtime_receipt_required"
+      ],
+      "outstanding": [
+        "current JustWatch runtime receipt",
+        "endpoint/operation/quota/accounting binding",
+        "clean read-only preflight",
+        "manifest/database/expiry binding"
+      ],
+      "blocks_capture": true,
+      "owner_action": "Resolve runtime authorization or prune the affected scope. Historical and mocked evidence supply zero runtime authority."
+    },
+    "provider_gates_N1_N11_P1_P11_R1_R11": {
+      "summary": "N3 classifies all provider decision gates as BLOCKED_PENDING_OWNER_SIGN_OFF; this manifest does not release them.",
+      "N1_N11": "BLOCKED_PENDING_OWNER_SIGN_OFF",
+      "P1_P11": "BLOCKED_PENDING_OWNER_SIGN_OFF",
+      "R1_R11": "BLOCKED_PENDING_OWNER_SIGN_OFF",
+      "count": 33,
+      "released_for_execution": 0,
+      "note": "N3 runbook dated 2026-12-07 and the pinned evidence packet are reused; no new source decision is asserted."
+    },
+    "overall": {
+      "execution_ready": false,
+      "released_gates": [],
+      "blocked_or_outstanding": [
+        "X1",
+        "X2",
+        "X3",
+        "X4",
+        "X5",
+        "X6",
+        "X7",
+        "X8",
+        "X9",
+        "N1-N11",
+        "P1-P11",
+        "R1-R11"
+      ],
+      "execution_authorized": false
+    }
+  },
+  "blockers": [
+    {
+      "id": "B1",
+      "description": "N3 found 0 of 15 frozen panel rows eligible: 7 outside_window Stage C pairs, 2 unassigned_control Batch A rows and 6 no_historical_index_pair Batch B rows.",
+      "blocks_capture": true,
+      "owner_action": "Treat the frozen evidence as 0/15 eligible; fresh collection is required and is not authorized by this manifest."
+    },
+    {
+      "id": "B2",
+      "description": "All N1-N11, P1-P11 and R1-R11 provider decision gates are BLOCKED_PENDING_OWNER_SIGN_OFF per N3.",
+      "blocks_capture": true,
+      "owner_action": "Resolve or formally prune each provider gate; no gate is released by this manifest."
+    },
+    {
+      "id": "B3",
+      "description": "X1/X3 signatures, X4 integrated preflight, X5 role identification, X6 T0/clock evidence and X9 runtime authorization remain outstanding; X2/X7/X8 are only partially recorded.",
+      "blocks_capture": true,
+      "owner_action": "Complete or explicitly reclassify every X1-X9 gate in the signed scope; this manifest records classifications, not release."
+    },
+    {
+      "id": "B4",
+      "description": "No source-specific access, extraction, retention or publication decisions are substantiated for Netflix, Prime Video or Rakuten TV Netherlands; historical access supports feasibility only.",
+      "blocks_capture": true,
+      "owner_action": "Obtain current, dated source terms and independent source decisions; owner approval cannot substitute for missing source evidence."
+    },
+    {
+      "id": "B5",
+      "description": "Owner, operator, independent reviewer, custodian and deletion supervisor are not identified; names must not be invented.",
+      "blocks_capture": true,
+      "owner_action": "Name the roles and perform conflict checks."
+    },
+    {
+      "id": "B6",
+      "description": "No current JustWatch runtime receipt, endpoint/operation/quota binding or clean read-only runtime preflight exists; the fixed runtime rejects Stage E first-party scopes and can retry HTTP 503.",
+      "blocks_capture": true,
+      "owner_action": "Resolve runtime authorization or prune the scope; historical/mocked evidence supplies zero runtime authority."
+    },
+    {
+      "id": "B7",
+      "description": "No absolute T0 and no dated clock synchronization evidence are bound; the windows are relative only.",
+      "blocks_capture": true,
+      "owner_action": "Bind T0 and attach clock evidence with measured offset and bounded uncertainty of at most 5 seconds after signing and preflight."
+    },
+    {
+      "id": "B8",
+      "description": "Source terms may impose stricter extraction, retention, publication or rate limits; none are reviewed here.",
+      "blocks_capture": true,
+      "owner_action": "Review source terms and apply the strictest applicable limit; if retention is prohibited, capture is prohibited."
+    },
+    {
+      "id": "B9",
+      "description": "Some native/child identities, Rakuten plan/time fields and localized labels remain unverified or unreviewed; only frozen recorded values are reproduced.",
+      "blocks_capture": true,
+      "owner_action": "Complete exact private allowlist bindings and Worker C product review where required."
+    },
+    {
+      "id": "B10",
+      "description": "This manifest grants no execution authority and no live capture; any future execution requires a separate signed scope and exact-scope owner approval.",
+      "blocks_capture": true,
+      "owner_action": "Do not execute. Issue a separate approval only after all gates and owner actions are satisfied."
+    }
+  ],
+  "unknowns": [
+    {
+      "id": "U1",
+      "item": "Current provider terms, retention and publication decisions for NL Netflix, Prime Video and Rakuten TV",
+      "status": "unknown",
+      "blocking": true
+    },
+    {
+      "id": "U2",
+      "item": "Named owner, operator, independent reviewer, custodian and deletion supervisor",
+      "status": "unknown_by_policy_not_invented",
+      "blocking": true
+    },
+    {
+      "id": "U3",
+      "item": "Absolute T0 and measured clock offset/uncertainty",
+      "status": "not_captured",
+      "blocking": true
+    },
+    {
+      "id": "U4",
+      "item": "Integrated live preflight result on disposable infrastructure with exact revisions and NL egress",
+      "status": "not_run",
+      "blocking": true
+    },
+    {
+      "id": "U5",
+      "item": "Current JustWatch runtime receipt, quota, endpoint/operation binding and ledger state",
+      "status": "unknown",
+      "blocking": true
+    },
+    {
+      "id": "U6",
+      "item": "Whether each frozen historical document still serves its exact classes today",
+      "status": "unknown",
+      "blocking": true
+    },
+    {
+      "id": "U7",
+      "item": "Exact private allowlist bindings for all capture scopes",
+      "status": "pending",
+      "blocking": true
+    },
+    {
+      "id": "U8",
+      "item": "Rakuten plan_id and starts_at/ends_at without Worker C product review",
+      "status": "unknown",
+      "blocking": false
+    },
+    {
+      "id": "U9",
+      "item": "Whether E08/E09 have explicit full-film zero-payment or full-feature zero-payment ad-funded offers",
+      "status": "unknown",
+      "blocking": false
+    },
+    {
+      "id": "U10",
+      "item": "Whether the proposed Batch B ceilings remain acceptable",
+      "status": "separate_decision_required",
+      "blocking": true
+    },
+    {
+      "id": "U11",
+      "item": "Whether any out-of-panel cohort title should ever be in a Stage E comparison",
+      "status": "not_applicable_no_panel_row",
+      "blocking": false
+    },
+    {
+      "id": "U12",
+      "item": "Exact current UI label for the frozen max_amazon Prime channel add-on",
+      "status": "frozen_slug_retained",
+      "blocking": false
+    }
+  ],
+  "owner_actions_required": [
+    {
+      "id": "O1",
+      "action": "Sign this manifest and the private allowlist digest; bind X1, X2 and X3."
+    },
+    {
+      "id": "O2",
+      "action": "Designate owner, operator, independent reviewer, second reviewer, custodian and deletion supervisor; perform conflict checks."
+    },
+    {
+      "id": "O3",
+      "action": "Provide current, dated source terms and independent source decisions for NL Netflix, Prime Video and Rakuten TV, including extraction, retention and publication."
+    },
+    {
+      "id": "O4",
+      "action": "Approve or revise the ceilings; make the separate Batch B decision or prune Batch B."
+    },
+    {
+      "id": "O5",
+      "action": "Bind T0 after signing and preflight and attach dated clock synchronization evidence with measured offset and bounded uncertainty of at most 5 seconds."
+    },
+    {
+      "id": "O6",
+      "action": "Run the integrated preflight against the reviewed allowlist and exact scope with exact runner/app revisions, NL egress and disposable DB identity; record the receipt."
+    },
+    {
+      "id": "O7",
+      "action": "Resolve or prune N1-N11, P1-P11 and R1-R11 and resolve X9 runtime authorization or current JustWatch receipt."
+    },
+    {
+      "id": "O8",
+      "action": "Decide whether to proceed with the initial two-title batch, stop or prune; do not execute until then."
+    },
+    {
+      "id": "O9",
+      "action": "Review and independently second-review any sanitized evidence before publication; no publication without sign-off."
+    },
+    {
+      "id": "O10",
+      "action": "Record manifest and artifact digests in the append-only ledger and issue deletion certificates at the applicable deadlines."
+    }
+  ],
+  "non_scope": {
+    "extra_titles_beyond_frozen_fifteen": false,
+    "seasons_or_episodes": false,
+    "pagination": false,
+    "fallback_transports": false,
+    "retries": false,
+    "redirects_or_follow_through": false,
+    "paid_spend": false,
+    "purchase_or_rental_transactions": false,
+    "authenticated_playback": false,
+    "login_bypass": false,
+    "live_captures": false,
+    "retained_or_production_writes": false,
+    "activation": false,
+    "deployment": false,
+    "merge": false,
+    "closure": false,
+    "note": "These are explicitly out of scope. The frozen matrix contains buy/rent offer classes only as advertised read-only observations; transacting them is prohibited. The plan is a proposal and grants no execution or live-capture authority."
+  },
+  "evidence_claims": {
+    "status": "none",
+    "live_capture_performed": false,
+    "evidence_collected": false,
+    "source_references": [
+      {
+        "path": "docs/audits/issue97/stage-e-nl-evidence-packet.md",
+        "commit": "f929c4b96ddc5e1da48377c6d7f323585ff4fc0c",
+        "sha256": "e77fc0e17f911d0a2523a7bf7e3547b3f3658ca24bd6d5533ab314469041b3c3",
+        "use": "pinned frozen evidence; reuse, do not repeat"
+      },
+      {
+        "path": "docs/audits/issue97/stage-e-nl-provider-verification-runbooks.md",
+        "sha256": "5f124ae3a9571380ddb13bdd0a0482ba0c5de1efe627bc286f82af0a6820d8b7",
+        "use": "N3 procedures and provider gate classifications"
+      },
+      {
+        "path": "docs/audits/issue97/stage-e-candidate-matrix.csv",
+        "sha256": "ac1d37ecf5713e76ef7a146b2f9847e2312050890e769d2fa570ab3e46a4891d",
+        "use": "frozen 15-row comparison panel"
+      },
+      {
+        "path": "docs/audits/stage2b/nl_pilot_cohort_20261122_v2.csv",
+        "sha256": "abcbb06161a5afc5896b507d4f1b1bf1c4fb9831d72973ed2be47487eb17d40b",
+        "use": "frozen 15-title Netherlands cohort"
+      },
+      {
+        "path": "docs/audits/issue97/notte-cohort-proposal-20261205.json",
+        "sha256": "2ea023280fa931cfede589a0cdfc47b909d59eb90e22e949e53019c30e14ffd8",
+        "use": "frozen 15-title Notte search proposal and ceilings"
+      },
+      {
+        "path": "docs/audits/issue97/stage-e-batch-a-plan.md",
+        "sha256": "7b3f4f4aa59894944386dd87c86bbb882c45ea27badec0b515143985461ddd7d",
+        "use": "expired proposed slots and contemporaneity rules"
+      },
+      {
+        "path": "docs/audits/issue97/stage-e-authorization-request.md",
+        "sha256": "10640ce4abbc5e8bd5714510d4924b58cac45cdae21f22d73cf2464bc5c0d045",
+        "use": "Batch A/B ceilings and separate Batch B decision"
+      },
+      {
+        "path": "docs/audits/issue97/stage-e-evidence-protocol.md",
+        "sha256": "aaf2baf2f604b0110fb3f750a81f3db33743f929a3df05e4bffb9f5046910a93",
+        "use": "contemporaneity, evidence and rejection rules"
+      },
+      {
+        "path": "docs/audits/issue97/stage-e-source-authorization-readiness.md",
+        "sha256": "0eae1ac9b3ef5b0a8519ce96414cb905a7b180246196e562508e9550277fbd71",
+        "use": "X1-X9 operational gates"
+      },
+      {
+        "path": "docs/audits/issue97/stage-e-frozen-candidate-reconciliation.md",
+        "sha256": "87a2b7578879c6d9926ee03d13dc2c6cb30774c7b6eb3760bb9d7ae387770037",
+        "use": "frozen 15-row / 8-scope / 7-title reconciliation"
+      }
+    ],
+    "claim_discipline": "No evidence claim is made by this manifest. Any future claim must cite the exact source artifact, native/child identity, class, UTC observation time, clock uncertainty, custody/digest reference and independent review."
+  },
+  "effective_model_route": {
+    "reported_by": "Orca/Pi runtime environment at preparation time",
+    "model_id": "nousfree/upstage/solar-mini4:free",
+    "provider": "omniroute",
+    "reasoning_level": "off",
+    "pi_coding_agent": true,
+    "orca_app_version": "1.4.294",
+    "orca_agent_session_id": "8d1e9833-594f-4a77-a4ae-2b10493ccae7",
+    "note": "These are the runtime-reported values, not an independent provider attestation. No model or route claim is used as evidence about any source."
+  },
+  "signature": {
+    "status": "unsigned",
+    "proposed_only": true,
+    "manifest_sha256": "omitted_self_referential",
+    "signing_required_by": "owner",
+    "note": "Sign the final bytes after all edits; record the SHA-256 in the append-only custody ledger. Any edit invalidates this proposal."
+  }
+}

@@ -1,0 +1,523 @@
+{
+  "FALLBACKS": {
+    "full_vs_feasibility": "FEASIBILITY only if separately authorized; FULL strict cap 0",
+    "model": "none",
+    "paid": "none",
+    "provider": "none",
+    "runtime": "not live; no silent bypass",
+    "source": "none"
+  },
+  "OWNER_APPROVALS": {
+    "conditional_maximum_incremental_paid_spend_usd": 0.5,
+    "live_execution": false,
+    "operational_authorization": false,
+    "paid_spend_actual": 0,
+    "required": [
+      "explicit live execution",
+      "scope/order/digests",
+      "fresh schedule/approval/evidence/packet expiry",
+      "source permission",
+      "verified current billing/quota + projected + paid_so_far + incremental + cost ceiling + enforceable hard cap + existing credits only + no additional charges + no auto recharge + no topup/fallback + insufficient stops",
+      "disposable target + revision + pinned + migration + custody + reconciliation + signature custody + stop/recovery",
+      "separate reviewer",
+      "no production/retained + no generated signatures + no extra/retry"
+    ],
+    "required_separate_owner_approval_for_conditional_live": true,
+    "rev4_preparation": true
+  },
+  "REMAINING_BLOCKERS": [
+    "Verified current Notte billing + quota + remaining credits + enforceable cost ceiling + no auto-recharge + no additional charges possible",
+    "Independently verified reviewed source permission receipt NOTTE_COHORT_PERMISSION_KEY + route + manifest digest + function_review_sha256 + validity + revision",
+    "Verified disposable PostgreSQL target + migration 0022 + exclusive locks + empty accounting + restricted output custody + reviewed operating evidence + signed scoped admission",
+    "Per-slot independently verified paid_spend reconciliation + counter reconciliation; legal/source access verified",
+    "Fresh NL title identity + original timestamps/source provenance + TVOD verification; subscription inclusion/playback not claimed",
+    "Separate reviewer; no live execution in this worker"
+  ],
+  "REQUESTED_VS_EFFECTIVE_MODEL": {
+    "effective": "opencode/seaglass-alpha-free",
+    "model": "opencode/seaglass-alpha-free",
+    "no_fallback_claimed": true,
+    "requested": "opencode/seaglass-alpha-free"
+  },
+  "REVIEW": {
+    "i2_o1": "remain external/internal review blockers until verified",
+    "no_independent_human_verification_claims": true,
+    "offline_verification": "required",
+    "original_prompt_requirements_retained": true,
+    "overall_readiness": "BLOCKED external",
+    "previous": "Independent review CHANGES_REQUIRED; I1-I6 corrected; I2/O1 remain",
+    "rev4_status": "READY_FOR_CHATGPT_REVIEW pending separate reviewer; no approval claimed",
+    "reviewer_output": "required",
+    "separate_reviewer": true
+  },
+  "T0_utc": "2026-12-10T09:35:00Z",
+  "accounting": {
+    "accounting_vector": "0/2/6/2/2",
+    "application_attempts": "0/2",
+    "broker_api_requests": "0/6",
+    "broker_api_requests_maximum": 6,
+    "checkpointed": "0/2",
+    "credits": "0/2",
+    "credits_max_usd": 0.5,
+    "function_runs": "0/2",
+    "function_runs_maximum": 2,
+    "maximum_application_attempts": 2,
+    "maximum_broker_api_calls": 6,
+    "maximum_incremental_paid_spend": 0.5,
+    "maximum_per_title_credits": "unchanged integer provider credit counters; USD paid checked separately",
+    "maximum_retries": 0,
+    "migration": "0022",
+    "pacing": {
+      "broker_interval_seconds": 60,
+      "maximum_burst": 1,
+      "maximum_in_flight": 1,
+      "minimum_seconds_between_sends": 5,
+      "no_retries": true,
+      "ordered": true,
+      "source_interval_seconds": 5
+    },
+    "paid_spend_usd_actual": 0,
+    "paid_spend_usd_max": 0.5,
+    "slots": "0/2",
+    "summary": "0/2/6/2/2",
+    "upstream_requests": "0/2",
+    "upstream_requests_maximum": 2
+  },
+  "approval_expiry": "2026-12-10T09:35:00Z",
+  "approval_expiry_repeated": "2026-12-10T09:35:00Z",
+  "blocked": [
+    "Verified current Notte billing + quota + remaining credits + enforceable cost ceiling + no auto-recharge + no additional charges possible",
+    "Independently verified reviewed source permission receipt NOTTE_COHORT_PERMISSION_KEY + route + manifest digest + function_review_sha256 + validity + revision",
+    "Verified disposable PostgreSQL target + migration 0022 + exclusive locks + empty accounting + restricted output custody + reviewed operating evidence + signed scoped admission",
+    "Per-slot independently verified paid_spend reconciliation + counter reconciliation; legal/source access verified",
+    "Fresh NL title identity + original timestamps/source provenance + TVOD verification; subscription inclusion/playback not claimed",
+    "Separate reviewer; no live execution in this worker"
+  ],
+  "clock_check": {
+    "checked_at": "2026-12-10T09:33:59Z",
+    "checked_time": "2026-12-10T09:33:59Z",
+    "command": "sntp -d time.apple.com",
+    "observed_output": "+0.001427 +/- 0.013020 time.apple.com 17.253.14.45",
+    "offset": "+0.001427",
+    "offset_plus_uncertainty": "+0.001427 +/- 0.013020 time.apple.com",
+    "offset_seconds": 0.001427,
+    "per_slot_recheck": "recheck system clock synchronization; require offset/uncertainty absolute values <=5s; stop if unverified",
+    "requirement": "offset/uncertainty <=5s per slot; no claim independent provider clocks",
+    "result": "+0.001427 +/- 0.013020 time.apple.com 17.253.14.45",
+    "source": "time.apple.com",
+    "system_clock_synchronization": "verified local offset + uncertainty <=5s at packet generation; recheck per slot <=5s; not independent provider clocks",
+    "uncertainty": "+/-0.013020",
+    "uncertainty_seconds": 0.01302
+  },
+  "cost_ceiling_usd": 0.5,
+  "credits_max_usd": 0.5,
+  "digests": {
+    "FEASIBILITY_PROPOSAL_SHA256": "b895354f47c8b191b3ae5c9bcd58febf30c27596b7f23be25ac69f411053a768",
+    "PROPOSAL_SHA256": "e6db5f5999eeeaa77e57a6e5b65d1612b133ce36a034d66658deb1ee29f14e72",
+    "feasibility_proposal_sha256": "b895354f47c8b191b3ae5c9bcd58febf30c27596b7f23be25ac69f411053a768",
+    "full_proposal_sha256": "e6db5f5999eeeaa77e57a6e5b65d1612b133ce36a034d66658deb1ee29f14e72",
+    "ordered_request_digests": [
+      "ee850ff3a768d81bd83f7a88cccfd09328223e80149fb43a2a76630c0b8845be",
+      "5084750f4a1423099805b2d99f866dc3578c13a401de1801ebd21f76a211ff81"
+    ],
+    "ordered_request_sha256": [
+      "ee850ff3a768d81bd83f7a88cccfd09328223e80149fb43a2a76630c0b8845be",
+      "5084750f4a1423099805b2d99f866dc3578c13a401de1801ebd21f76a211ff81"
+    ],
+    "ordered_requests": [
+      {
+        "request_sha256": "ee850ff3a768d81bd83f7a88cccfd09328223e80149fb43a2a76630c0b8845be",
+        "scope_id": "movie-27205-nl"
+      },
+      {
+        "request_sha256": "5084750f4a1423099805b2d99f866dc3578c13a401de1801ebd21f76a211ff81",
+        "scope_id": "movie-438631-nl"
+      }
+    ],
+    "packet_digest": "208baaa8d1438c29a19b10e94de6c46342972dbf4cb27fcd7fe5971677ffeaab",
+    "proposal_sha256": "e6db5f5999eeeaa77e57a6e5b65d1612b133ce36a034d66658deb1ee29f14e72",
+    "revision": "rev4",
+    "schedule_digest": "7a0edddc0c3749d43324b2d08481e498283e7bd60e780ad216eedffcdef13687",
+    "underlying_proposal_sha256": "e6db5f5999eeeaa77e57a6e5b65d1612b133ce36a034d66658deb1ee29f14e72"
+  },
+  "evidence_expiry": "2026-12-10T10:35:00Z",
+  "execution": [
+    "only FEASIBILITY movie-27205-nl then movie-438631-nl NL; two total; no retries/extra",
+    "execute slot 1 then independent reconciliation then slot 2 then independent reconciliation; first must reconcile",
+    "exact frozen request; exact route + source + destination + digest + original payload; no extra calls; no unknown transmission; stop on any unknown transmission; no retry",
+    "preserve no_additional_calls retries pacing stop source checks output custody",
+    "stop if source permission/pinned/proposal/scope/schedule/billing/counters/paid/clock/legal/source checks fail",
+    "no live execution in this worker"
+  ],
+  "execution_authorized": false,
+  "external_blockers": [
+    "Verified current Notte billing + quota + remaining credits + enforceable cost ceiling + no auto-recharge + no additional charges possible",
+    "Independently verified reviewed source permission receipt NOTTE_COHORT_PERMISSION_KEY + route + manifest digest + function_review_sha256 + validity + revision",
+    "Verified disposable PostgreSQL target + migration 0022 + exclusive locks + empty accounting + restricted output custody + reviewed operating evidence + signed scoped admission",
+    "Per-slot independently verified paid_spend reconciliation + counter reconciliation; legal/source access verified",
+    "Fresh NL title identity + original timestamps/source provenance + TVOD verification; subscription inclusion/playback not claimed",
+    "Separate reviewer; no live execution in this worker"
+  ],
+  "identity": {
+    "NL_title_identity": "UNCONFIRMED",
+    "evidence": "docs/audits/issue97/feasibility-owner-supplied-evidence-20261208.md",
+    "offer_classes": "UNCONFIRMED",
+    "original_observation_timestamps": "UNCONFIRMED_NOT_SUPPLIED",
+    "original_timestamps": "preserve original; actual source timestamps if supplied; none supplied; no invention; no preparation-time observation",
+    "source_provenance": "owner-reported + OCR-extracted rev4 evidence; independent verification pending",
+    "source_timestamps": "UNCONFIRMED_NOT_SUPPLIED",
+    "titles": {
+      "movie-27205-nl": "Inception",
+      "movie-438631-nl": "Dune"
+    }
+  },
+  "internal_blockers": [],
+  "maximum_incremental_paid_spend": 0.5,
+  "milestone": "FEASIBILITY",
+  "mode": "FEASIBILITY",
+  "no_generated_signatures": true,
+  "no_live_execution_in_this_worker": true,
+  "no_operational_authorization": true,
+  "operational_authorization": false,
+  "output": {
+    "custody": "restricted independently reviewed output; immutable digests; no secrets; no production/retained",
+    "milestone": "FEASIBILITY",
+    "negative_evidence": [
+      "UNCONFIRMED NL title + offers",
+      "no independent original source timestamps/source URL/raw or sanitized digest/legal terms",
+      "no subscription inclusion/playback/entitlement",
+      "no Netflix/Rakuten",
+      "no production/Batch B",
+      "no paid spend occurred in rev4"
+    ],
+    "observation_outputs": "fresh sanitized observations + original timestamps + source provenance + negative evidence",
+    "packet_digest_canonical": "json.dumps(sort_keys=True,separators=(\",\",\":\"),ensure_ascii=False); SHA-256 UTF-8; packet.digests.packet_digest=null",
+    "packet_digest_reproducible": "sha256(canonical_json(packet digests.packet_digest=null))",
+    "rev4_evidence": "docs/audits/issue97/feasibility-owner-supplied-evidence-20261208.md",
+    "rev4_json": "docs/audits/issue97/feasibility-execution-packet-20261208-rev4.json",
+    "rev4_md": "docs/audits/issue97/feasibility-execution-packet-20261208-rev4.md",
+    "schedule_digest": "7a0edddc0c3749d43324b2d08481e498283e7bd60e780ad216eedffcdef13687"
+  },
+  "overall_readiness": "BLOCKED",
+  "packet": "FEASIBILITY execution packet rev4",
+  "packet_expiry": "2026-12-10T09:35:00Z",
+  "paid_spend": {
+    "actual": 0,
+    "actual_incremental_paid_spend": 0,
+    "cap": 0.5,
+    "check": "paid_spend_so_far + projected_paid_spend <= 0.50; actual incremental + prior incremental <= 0.50; no double-count projected",
+    "cost_ceiling_usd_verified": false,
+    "current_billing_quota_verified": false,
+    "enforceable_cost_ceiling": false,
+    "existing_credits_only": true,
+    "historical_paid_spend_usd": 0,
+    "incremental": 0,
+    "incremental_paid_spend_usd": 0,
+    "insufficient_credits": "stop",
+    "maximum": 0.5,
+    "maximum_incremental_paid_spend": 0.5,
+    "no_additional_charges": true,
+    "no_additional_charges_beyond_existing_0_50_allowed_credit": true,
+    "no_additional_charges_possible": "requires verified no payment method + no auto recharge + enforceable hard cap + existing credits only; otherwise BLOCKED",
+    "no_additional_charges_verified": false,
+    "no_auto_recharge": true,
+    "no_auto_recharge_verified": false,
+    "no_extra": true,
+    "no_paid_charges_beyond_existing_credits": true,
+    "no_paid_excess": true,
+    "no_paid_fallback": true,
+    "no_paid_topup": true,
+    "no_payment_method": true,
+    "owner_notte_free_credits_usd_available": 5.92,
+    "paid_so_far": 0,
+    "paid_so_far_plus_projected": "required",
+    "paid_so_far_reconciliation": "required",
+    "paid_spend_so_far": 0,
+    "paid_spend_usd": 0,
+    "paid_spend_usd_after": 0,
+    "paid_spend_usd_before": 0,
+    "paid_spend_usd_delta": 0,
+    "paid_spend_verified": false,
+    "projected": 0,
+    "projected_paid_spend": 0,
+    "projected_paid_spend_usd": 0,
+    "projected_reconciliation": "required",
+    "reconciliation_required": true,
+    "remaining_credits_sufficient": false,
+    "runtime_billing_verified": false
+  },
+  "pinning": {
+    "api_endpoint": "https://api.notte.cc",
+    "credentials": "no credential disclosure; scoped env references only; NOTTE_API_KEY only in restricted child env; revision env; no keys in packet",
+    "custody": "restricted output custody; immutable capture; digest verification; no secrets/PII; retained vs disposable separated",
+    "disposable_database": true,
+    "disposable_db": "confirmed disposable PostgreSQL 16; no production; no retained writes; database identity verified; not created in rev4",
+    "function_id": "09303f5b-32b0-4fc3-8ae9-332838cbc53b",
+    "function_review_sha256": "pinned verified review.function_review_sha256 required; no generated replacement",
+    "function_version": "v20261201_085723",
+    "intermediary": "notte",
+    "justwatch": "canonical JustWatch source; reviewed; no other provider",
+    "justwatch_source": "justwatch",
+    "key": "no key material; optional separately created scoped key only with independent custody + revocation + approval; none created",
+    "migration": "0022",
+    "migration_0022": true,
+    "notte_api_origin": "https://api.notte.cc",
+    "notte_remote_version": "1.10.20",
+    "remote_notte_version": "1.10.20",
+    "revision": "revision 40-hex sha; verified equals reviewed revision; not set here",
+    "roles": {
+      "billing_observer": "current billing/quota + paid reconciliation",
+      "custodian": "restricted custody",
+      "operator": "fresh disposable checks + execution",
+      "owner": "owner scope + billing + approvals",
+      "reviewer": "separate independent reviewer"
+    },
+    "sdk_version": "1.10.20",
+    "source_receipt": {
+      "NOTTE_COHORT_PERMISSION_KEY": true,
+      "authorization": true,
+      "countries": [
+        "NL"
+      ],
+      "evidence": true,
+      "function_id": "09303f5b-32b0-4fc3-8ae9-332838cbc53b",
+      "function_review_sha256_pinned": true,
+      "function_version": "v20261201_085723",
+      "intermediary": "notte",
+      "key": "outbound_availability_permission:notte:issue97-cohort",
+      "manifest_digest": "b895354f47c8b191b3ae5c9bcd58febf30c27596b7f23be25ac69f411053a768",
+      "operations": [
+        "search"
+      ],
+      "reviewed_by": true,
+      "route_exact": true,
+      "scope_manifest_digest": "b895354f47c8b191b3ae5c9bcd58febf30c27596b7f23be25ac69f411053a768",
+      "scope_route_exact": true,
+      "source": "justwatch",
+      "status": true,
+      "transport_endpoint": "https://api.notte.cc/functions/09303f5b-32b0-4fc3-8ae9-332838cbc53b",
+      "valid_times": true
+    },
+    "transport": "notte",
+    "transport_endpoint": "https://api.notte.cc/functions/09303f5b-32b0-4fc3-8ae9-332838cbc53b"
+  },
+  "preflight": [
+    "git preservation + only new outputs + no deletions + no commits",
+    "FULL + STRICT defaults + PROPOSAL_SHA256 unchanged + maximum_incremental_paid_spend FULL=0 strict; FEASIBILITY=0 or conditional 0.50",
+    "makemigrations --check + migrate --check + migration 0022",
+    "full isolated tests baseline 4114 + new; Black; no live Notte/JustWatch/provider",
+    "proposal(FEASIBILITY) digest verified + scope/ordered digests verified batch_policy(FEASIBILITY)",
+    "source receipt + route + pinned function review + current revision + safe origin + transport",
+    "disposable DB + no production + no retained + exclusive ownership + empty accounting + no other experiment",
+    "current billing + quota + remaining + projected + paid_so_far + incremental + cost_ceiling + enforceable cap + no additional charges + no auto recharge + no topup/fallback",
+    "system clock synchronization checked; per-slot recheck offset + uncertainty <=5s; no independent provider clocks",
+    "fresh T0 + ordered schedule + approval/evidence/packet expiry + no rollover",
+    "legal/source access + original timestamps + provenance + NL + TVOD verification",
+    "READ-ONLY preflight only; not authorized live in rev4"
+  ],
+  "proposed": true,
+  "readiness": "READY_FOR_CHATGPT_REVIEW",
+  "reconciliation": {
+    "counters": [
+      "broker_api_requests",
+      "function_runs",
+      "upstream_requests",
+      "credits"
+    ],
+    "counters_after_integer": true,
+    "existing_counter_checks_preserved": true,
+    "first_not_reconciled": "stop; slot 2 requires prior reconciliation",
+    "no_generated_signatures": true,
+    "paid_spend_reconciliation": {
+      "billing_evidence_reference": "required",
+      "billing_expiry": "required valid unexpired",
+      "billing_observed_at": "required valid",
+      "checks": [
+        "before + delta == after",
+        "after - before == incremental",
+        "incremental == paid_spend_usd_delta",
+        "incremental <= 0.50",
+        "projected + paid_so_far <= 0.50",
+        "incremental + prior_incremental <= 0.50",
+        "no double-count projected"
+      ],
+      "cost_ceiling_usd": 0.5,
+      "evidence_reference": "required",
+      "incremental_paid_spend_usd": "numeric finite nonnegative",
+      "milestone": "FEASIBILITY",
+      "mismatched_reconciliation": "fail closed",
+      "no_additional_charges_verified": true,
+      "no_auto_recharge_verified": true,
+      "paid_spend_usd_after": "numeric finite nonnegative",
+      "paid_spend_usd_before": "numeric finite nonnegative",
+      "paid_spend_usd_delta": "numeric finite nonnegative",
+      "paid_spend_verified": true,
+      "projected_paid_spend_usd": "numeric finite nonnegative"
+    },
+    "per_slot_counters": {
+      "broker_api_requests": 3,
+      "function_runs": 1,
+      "upstream_requests": 1
+    },
+    "per_slot_required": true,
+    "signed_independent_evidence_required": true
+  },
+  "requested_vs_effective_model": {
+    "effective": "opencode/seaglass-alpha-free",
+    "requested": "opencode/seaglass-alpha-free"
+  },
+  "retention": "2026-12-17T09:35:00Z",
+  "revision": "rev4",
+  "schedule": {
+    "T0": "2026-12-10T09:35:00Z",
+    "T0_utc": "2026-12-10T09:35:00Z",
+    "approval_expiry": "2026-12-10T09:35:00Z",
+    "evidence_expiry": "2026-12-10T10:35:00Z",
+    "exactly_two_titles": true,
+    "half_open": "[start,end)",
+    "no_rollover": true,
+    "ordered": true,
+    "ordered_scope_ids": [
+      "movie-27205-nl",
+      "movie-438631-nl"
+    ],
+    "packet_expiry": "2026-12-10T09:35:00Z",
+    "per_title_windows": [
+      {
+        "duration_minutes": 30,
+        "end": "2026-12-10T10:05:00Z",
+        "end_inclusive": false,
+        "request_sha256": "ee850ff3a768d81bd83f7a88cccfd09328223e80149fb43a2a76630c0b8845be",
+        "scope_id": "movie-27205-nl",
+        "start": "2026-12-10T09:35:00Z",
+        "start_inclusive": true,
+        "title": "Inception"
+      },
+      {
+        "duration_minutes": 30,
+        "end": "2026-12-10T10:35:00Z",
+        "end_inclusive": false,
+        "request_sha256": "5084750f4a1423099805b2d99f866dc3578c13a401de1801ebd21f76a211ff81",
+        "scope_id": "movie-438631-nl",
+        "start": "2026-12-10T10:05:00Z",
+        "start_inclusive": true,
+        "title": "Dune"
+      }
+    ],
+    "retention": "2026-12-17T09:35:00Z",
+    "schedule_generated_at": "2026-12-10T09:33:59Z",
+    "slot_duration_minutes": 30,
+    "windows": [
+      {
+        "duration_minutes": 30,
+        "end": "2026-12-10T10:05:00Z",
+        "end_inclusive": false,
+        "request_sha256": "ee850ff3a768d81bd83f7a88cccfd09328223e80149fb43a2a76630c0b8845be",
+        "scope_id": "movie-27205-nl",
+        "start": "2026-12-10T09:35:00Z",
+        "start_inclusive": true,
+        "title": "Inception"
+      },
+      {
+        "duration_minutes": 30,
+        "end": "2026-12-10T10:35:00Z",
+        "end_inclusive": false,
+        "request_sha256": "5084750f4a1423099805b2d99f866dc3578c13a401de1801ebd21f76a211ff81",
+        "scope_id": "movie-438631-nl",
+        "start": "2026-12-10T10:05:00Z",
+        "start_inclusive": true,
+        "title": "Dune"
+      }
+    ]
+  },
+  "schedule_digest": "7a0edddc0c3749d43324b2d08481e498283e7bd60e780ad216eedffcdef13687",
+  "schedule_generated_at": "2026-12-10T09:33:59Z",
+  "scope": {
+    "countries": [
+      "NL"
+    ],
+    "exactly_two": true,
+    "market": "NL",
+    "maximum_retries": 0,
+    "no_additional_calls": true,
+    "no_batch_b": true,
+    "no_extra_titles": true,
+    "no_paid_excess": true,
+    "no_paid_fallback": true,
+    "no_paid_topup": true,
+    "no_production": true,
+    "no_purchases": true,
+    "no_rentals": true,
+    "no_retries": true,
+    "no_scope_expansion": true,
+    "no_streaming_rentals": true,
+    "ordered": [
+      "Inception",
+      "Dune"
+    ],
+    "ordered_request_digests": [
+      "ee850ff3a768d81bd83f7a88cccfd09328223e80149fb43a2a76630c0b8845be",
+      "5084750f4a1423099805b2d99f866dc3578c13a401de1801ebd21f76a211ff81"
+    ],
+    "ordered_request_sha256": [
+      "ee850ff3a768d81bd83f7a88cccfd09328223e80149fb43a2a76630c0b8845be",
+      "5084750f4a1423099805b2d99f866dc3578c13a401de1801ebd21f76a211ff81"
+    ],
+    "ordered_requests": [
+      {
+        "duration_minutes": 30,
+        "end": "2026-12-10T09:55:00Z",
+        "end_inclusive": false,
+        "request_sha256": "ee850ff3a768d81bd83f7a88cccfd09328223e80149fb43a2a76630c0b8845be",
+        "scope_id": "movie-27205-nl",
+        "start": "2026-12-10T09:25:00Z",
+        "start_inclusive": true,
+        "title": "Inception"
+      },
+      {
+        "duration_minutes": 30,
+        "end": "2026-12-10T10:25:00Z",
+        "end_inclusive": false,
+        "request_sha256": "5084750f4a1423099805b2d99f866dc3578c13a401de1801ebd21f76a211ff81",
+        "scope_id": "movie-438631-nl",
+        "start": "2026-12-10T09:55:00Z",
+        "start_inclusive": true,
+        "title": "Dune"
+      }
+    ],
+    "ordered_scope_ids": [
+      "movie-27205-nl",
+      "movie-438631-nl"
+    ],
+    "ordered_titles": [
+      "Inception",
+      "Dune"
+    ],
+    "scope_id": [
+      "movie-27205-nl",
+      "movie-438631-nl"
+    ],
+    "scope_ids": [
+      "movie-27205-nl",
+      "movie-438631-nl"
+    ],
+    "total": 2,
+    "tvod": "Prime Video NL Inception + Dune TVOD rent/buy observed owner-reported OCR; no rental/purchase price use; no subscription inclusion/playback/entitlement"
+  },
+  "stop_recovery": [
+    "stop on any failed check, extra call/retry, wrong order/extra title, unknown transmission, first not reconciled, mismatch, insufficient credits, paid excess, unavailable provider/source/legal access, target conflict",
+    "no retry/no recovery retry/no topup/no paid fallback/no scope expansion",
+    "stop; preserve immutable evidence + stop output + unknown outcomes; independently reconcile actual calls/spend; no reactivation/deployment/merge/closure without separate owner",
+    "stop schedule no rollover; expired packet/schedule/approval/evidence cannot resume"
+  ],
+  "supersedes": {
+    "rev2": "n4-fresh-capture-schedule-20261208-rev2",
+    "rev2_marked_superseded": true,
+    "rev2_obsolete": true,
+    "rev3": "feasibility-execution-packet-20261208-rev3",
+    "rev3_marked_superseded": true,
+    "rev3_obsolete": true,
+    "status": "OBSOLETE_SUPERSEDED_NOT_DELETED"
+  },
+  "unsigned": true
+}
