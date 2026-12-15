@@ -22,6 +22,8 @@ They deliberately build real offers and real request evidence instead of
 mocking the final state. A mocked state would only prove the view copies a
 string, which is exactly the failure mode being fixed.
 """
+from unittest.mock import patch
+
 from django.test import TestCase
 from rest_framework.test import APIClient
 
@@ -41,10 +43,78 @@ from tracker.services.availability_report import (
     TitleAvailabilityState,
     title_source_report,
 )
+from tracker.services.tmdb import TMDbItem
 
 from availability.services.legacy_ingest import ingest_scraped_mapping
 
 from .availability_factories import local_offer
+
+
+class SearchToDetailTests(TestCase):
+    @patch("tracker.views.TMDbClient")
+    def test_search_only_titles_resolve_by_typed_tmdb_id(self, tmdb):
+        # A local PK can equal a TMDb ID, and TMDb reuses IDs across media types.
+        Movie.objects.create(pk=10719, tmdb_id=42, title="Unrelated local movie")
+        tmdb.return_value.search.return_value = [
+            TMDbItem(10719, "Elf", 2003, overview="Buddy travels to New York", poster_path="/elf.jpg"),
+            TMDbItem(10719, "Unrelated series", 2012, content_type="series", overview="Series overview"),
+        ]
+        search = self.client.get("/api/search/?q=elf&type=all")
+        self.assertEqual(search.status_code, 200)
+        self.assertEqual([row["content_type"] for row in search.json()["results"]], ["movie", "series"])
+        tmdb.reset_mock()
+
+        with patch("tracker.views.request_title_refresh") as refresh:
+            for kind, title, overview in (
+                ("movie", "Elf", "Buddy travels to New York"),
+                ("series", "Unrelated series", "Series overview"),
+            ):
+                with self.subTest(kind=kind):
+                    detail = self.client.get(f"/api/prime/{kind}/10719/")
+                    self.assertEqual(detail.status_code, 200, detail.json())
+                    body = detail.json()
+                    self.assertEqual(body[kind]["title"], title)
+                    self.assertEqual(body[kind]["overview"], overview)
+                    self.assertIsNone(body[kind]["id"])
+                    self.assertEqual(body["offers"], [])
+                    self.assertEqual(body["availability"]["state"], "unknown")
+                    scraper = self.client.get(f"/api/v2/unofficial/movie/10719/offers/?content_type={kind}")
+                    self.assertEqual(scraper.status_code, 200, scraper.json())
+                    self.assertEqual(scraper.json()["movie"]["title"], title)
+                    self.assertEqual(scraper.json()["offers"], [])
+            refresh.assert_not_called()
+
+        tmdb.assert_not_called()
+        self.assertFalse(Movie.objects.filter(tmdb_id=10719).exists())
+        self.assertFalse(RefreshRequest.objects.exists())
+
+    def test_unknown_title_has_an_explicit_typed_404(self):
+        for kind in ("movie", "series"):
+            with self.subTest(kind=kind):
+                result = self.client.get(f"/api/prime/{kind}/88888888/")
+                self.assertEqual(result.status_code, 404)
+                self.assertEqual(result.json().get("code"), "title_not_found")
+
+    @patch("tracker.views.TMDbClient")
+    def test_metadata_prefers_the_tracked_title_and_respects_quarantine(self, tmdb):
+        tmdb.return_value.search.return_value = [TMDbItem(10719, "Elf", 2003)]
+        self.assertEqual(self.client.get("/api/search/?q=elf").status_code, 200)
+        title = Movie.objects.create(tmdb_id=10719, title="My Elf title", overview="Local overview")
+        metadata_url = "/api/prime/movie/10719/metadata/"
+
+        with patch("tracker.views.request_title_refresh") as refresh:
+            result = self.client.get(metadata_url)
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(result.json()["movie"]["id"], title.pk)
+            self.assertEqual(result.json()["movie"]["title"], title.title)
+            self.assertEqual(result.json()["movie"]["overview"], title.overview)
+            self.assertNotIn("offers", result.json())
+            self.assertEqual(self.client.get("/api/prime/series/10719/").status_code, 404)
+            title.is_quarantined = True
+            title.save(update_fields=["is_quarantined"])
+            for url in (metadata_url, "/api/prime/movie/10719/", "/api/v2/unofficial/movie/10719/offers/?content_type=movie"):
+                self.assertEqual(self.client.get(url).status_code, 404)
+            refresh.assert_not_called()
 
 
 def both_offer(movie, *, slug="fake_scraper", country="IT"):

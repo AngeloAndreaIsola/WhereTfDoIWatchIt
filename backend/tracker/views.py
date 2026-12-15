@@ -132,6 +132,7 @@ from .services.refresh_requests import (
     request_watchlist_refresh,
 )
 from .services.scraper_runner import run_provider_scraper
+from .services.search_titles import remember_search_titles, searched_title_metadata, unchecked_availability
 from .services.membership import get_or_create_watchlist_membership
 from .services.manual_review_policy import ManualReviewBlocked
 from .services.legacy_manual_review import stored_review, explicit_lookup, confirm_mapping
@@ -523,6 +524,8 @@ def search(request):
                 merged.append(series[i])
         results = merged
 
+    results = results[:10]
+    remember_search_titles(results)
     return Response(
         {
             "results": [
@@ -532,7 +535,7 @@ def search(request):
                     "year": m.year,
                     "content_type": m.content_type or "movie",
                 }
-                for m in results[:10]
+                for m in results
             ]
         }
     )
@@ -2791,7 +2794,7 @@ def _load_content_item(tmdb_id: int, content_type: str) -> Movie | None:
     return Movie.objects.visible().filter(tmdb_id=tmdb_id, content_type=content_type).first()
 
 
-def _requested_season(request, item: Movie) -> int | None:
+def _requested_season(request, content_type: str) -> int | None:
     """Season filter from ``?season=N`` for series only.
 
     A non-integer value is treated as absent (ignored), matching how other
@@ -2799,7 +2802,7 @@ def _requested_season(request, item: Movie) -> int | None:
     kept: the detail payload echoes it back as ``selected_season`` and the
     offers list comes out empty, so a stale URL degrades instead of erroring.
     """
-    if item.content_type != "series":
+    if content_type != "series":
         return None
     raw = request.query_params.get("season")
     if raw is None or raw.strip() == "":
@@ -2896,8 +2899,22 @@ def _build_prime_offers(
     return offers_out
 
 
-def _prime_detail_response(request, item: Movie, key: str) -> Response:
-    """Shared detail payload for prime_movie / prime_series, keyed by ``key``."""
+def _prime_title_metadata(item: Movie, user: int) -> dict:
+    user_data = UserMovieData.objects.filter(user_id=user, movie=item).first()
+    watch_events = MovieWatchEvent.objects.filter(user_id=user, movie=item).order_by("-watched_date", "-created_at")
+    payload = {
+        item.content_type: MovieDetailSerializer(item).data,
+        "user_data": UserMovieDataSerializer(user_data).data if user_data else None,
+        "is_in_watchlist": WatchlistItem.objects.filter(user_id=user, movie=item).exists(),
+        "watch_events": MovieWatchEventSerializer(watch_events, many=True).data,
+    }
+    if item.content_type == "series":
+        payload["seasons"] = _season_summaries(item)
+    return payload
+
+
+def _prime_detail_response(request, item: Movie) -> Response:
+    """Build the detail payload for a tracked movie or series."""
     # Refresh-on-view (Phase B): this is the title detail page the frontend
     # opens. Local offers are returned immediately; a stale/missing title
     # gets an asynchronous refresh request, never a synchronous fetch.
@@ -2917,10 +2934,7 @@ def _prime_detail_response(request, item: Movie, key: str) -> Response:
         country=country,
     )
 
-    user_data = UserMovieData.objects.filter(user_id=user, movie=item).first()
-    is_in_watchlist = WatchlistItem.objects.filter(user_id=user, movie=item).exists()
-    watch_events = MovieWatchEvent.objects.filter(user_id=user, movie=item).order_by("-watched_date", "-created_at")
-    season = _requested_season(request, item)
+    season = _requested_season(request, item.content_type)
     pending = RefreshRequest.objects.filter(
         movie=item, country=country, status=RefreshRequestStatus.PENDING
     ).exists()
@@ -2969,10 +2983,7 @@ def _prime_detail_response(request, item: Movie, key: str) -> Response:
         source_reported.append({**classified.entitlement_fields(), **offer.to_dict(), "service": presented.service_display})
 
     payload = {
-        key: MovieDetailSerializer(item).data,
-        "user_data": UserMovieDataSerializer(user_data).data if user_data else None,
-        "is_in_watchlist": is_in_watchlist,
-        "watch_events": MovieWatchEventSerializer(watch_events, many=True).data,
+        **_prime_title_metadata(item, user),
         "offers": _build_prime_offers(
             request, item, season=season, current_country=selected_country,
             offers=[offer for offer in current_offers if offer.offer_type not in {"rent", "buy"}],
@@ -3015,10 +3026,47 @@ def _prime_detail_response(request, item: Movie, key: str) -> Response:
         # second status system.
         "refresh_status": latest.status if latest else None,
     }
-    if key == "series":
-        payload["seasons"] = _season_summaries(item)
+    if item.content_type == "series":
         payload["selected_season"] = season
     return Response(payload)
+
+
+def _unknown_prime_title(tmdb_id: int, content_type: str) -> Response:
+    return Response({
+        content_type: {"tmdb_id": tmdb_id, "title": None, "year": None},
+        "offers": [],
+        "message": f"{content_type.capitalize()} not tracked.",
+        "code": "title_not_found",
+    }, status=404)
+
+
+def _prime_detail(request, tmdb_id: int, content_type: str) -> Response:
+    item = _load_content_item(tmdb_id, content_type)
+    if item is not None:
+        return _prime_detail_response(request, item)
+
+    metadata = searched_title_metadata(tmdb_id, content_type)
+    if metadata is None:
+        return _unknown_prime_title(tmdb_id, content_type)
+
+    payload = {content_type: metadata, "offers": [], "availability": unchecked_availability()}
+    if content_type == "series":
+        payload.update(seasons=[], selected_season=_requested_season(request, content_type))
+    return Response(payload)
+
+
+@api_view(["GET"])
+def prime_title_metadata(request, content_type: str, tmdb_id: int):
+    """Read title metadata independently of availability and refresh scheduling."""
+    if content_type not in ("movie", "series"):
+        return Response({"code": "title_not_found"}, status=404)
+    item = _load_content_item(tmdb_id, content_type)
+    if item is not None:
+        return Response(_prime_title_metadata(item, viewer_id(request)))
+    metadata = searched_title_metadata(tmdb_id, content_type)
+    if metadata is None:
+        return _unknown_prime_title(tmdb_id, content_type)
+    return Response({content_type: metadata})
 
 
 @api_view(["GET"])
@@ -3026,17 +3074,7 @@ def prime_movie(request, tmdb_id: int):
     """GET /api/prime/movie/<tmdb_id>/ — ranked Prime Video offers for one movie.
     Filters to subscription/free offers only.
     """
-    movie = _load_content_item(tmdb_id, "movie")
-    if movie is None:
-        return Response(
-            {
-                "movie": {"tmdb_id": tmdb_id, "title": None, "year": None},
-                "offers": [],
-                "message": "Movie not tracked.",
-            },
-            status=404,
-        )
-    return _prime_detail_response(request, movie, "movie")
+    return _prime_detail(request, tmdb_id, "movie")
 
 
 @api_view(["GET"])
@@ -3051,17 +3089,7 @@ def prime_series(request, tmdb_id: int):
     narrows ``offers`` to the rows recorded for that season; with no param the
     unfiltered, show-level result is returned unchanged.
     """
-    series = _load_content_item(tmdb_id, "series")
-    if series is None:
-        return Response(
-            {
-                "series": {"tmdb_id": tmdb_id, "title": None, "year": None},
-                "offers": [],
-                "message": "Series not tracked.",
-            },
-            status=404,
-        )
-    return _prime_detail_response(request, series, "series")
+    return _prime_detail(request, tmdb_id, "series")
 
 
 def _tmdb_missing_id(exc: BaseException) -> bool:

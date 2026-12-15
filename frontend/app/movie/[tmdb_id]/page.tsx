@@ -12,29 +12,20 @@ import AvailabilityState from "@/components/AvailabilityState";
 import SourceReportedOffers from "@/components/SourceReportedOffers";
 import LastKnownOffers from "@/components/LastKnownOffers";
 import CastList from "@/components/CastList";
-import type { PrimeOffer, PrimeMovieResponse } from "@/lib/api";
-import { fetchPrimeMovieOffers, addToWatchlist, markMovieWatched, unmarkMovieWatched, removeWatchlistItem, requestAvailabilityRefresh } from "@/lib/api";
-import type { LinkTmdbResponse } from "@/lib/api";
+import type { LinkTmdbResponse, PrimeOffer, PrimeMovieResponse, UnofficialMovieOffer } from "@/lib/api";
+import {
+  addToWatchlist,
+  fetchPrimeMovieOffers,
+  fetchPrimeTitleMetadata,
+  fetchUnofficialMovieOffers,
+  loadTitleDetail,
+  markMovieWatched,
+  removeWatchlistItem,
+  requestAvailabilityRefresh,
+  unmarkMovieWatched,
+} from "@/lib/api";
 import { invalidateCatalogCache, invalidateWatchlistCache } from "@/lib/navigationCache";
 import { isAccessibleEntitlementOffer } from "@/lib/entitlement";
-
-interface UnofficialOffer {
-  country: string;
-  service: string;
-  service_display: string;
-  source_indicator: string;
-  offer_type: string;
-  quality: string;
-  url?: string;
-  audio: string[];
-  subs: string[];
-  ranking: {
-    audio_rank: number;
-    subtitle_rank: number;
-    quality_rank: number;
-    is_language_match: boolean;
-  };
-}
 
 interface MovieDetailPageProps {
   params: { tmdb_id: string };
@@ -50,15 +41,16 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
   const router = useRouter();
   const { currentCountry } = useCurrentLocation();
   const [data, setData] = useState<PrimeMovieResponse | null>(null);
-  const [moviePk, setMoviePk] = useState<number | null>(null);
+  const moviePk = data?.movie.id;
   const [preferences, setPreferences] = useState<{ audio_languages: string[]; subtitle_languages: string[] }>({
     audio_languages: [],
     subtitle_languages: [],
   });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [unofficialOffers, setUnofficialOffers] = useState<UnofficialOffer[] | null>(null);
+  const [unofficialOffers, setUnofficialOffers] = useState<UnofficialMovieOffer[]>([]);
   const [unofficialLoading, setUnofficialLoading] = useState(false);
+  const [unofficialError, setUnofficialError] = useState(false);
   const [pollTimedOut, setPollTimedOut] = useState(false);
   // Manual "Refresh availability" state: in flight from click until the
   // worker settles the request (or we give up waiting for it).
@@ -113,11 +105,14 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
       .catch(() => {});
 
     // Fetch official (Prime) offers
-    fetchPrimeMovieOffers(tmdbId, currentCountry)
-      .then((d) => {
+    loadTitleDetail(
+      () => fetchPrimeMovieOffers(tmdbId, currentCountry),
+      () => fetchPrimeTitleMetadata(tmdbId, "movie"),
+    )
+      .then(({ data, offersError }) => {
         if (!cancelled) {
-          setData(d);
-          setMoviePk(d.movie.id ?? null);
+          setData(data);
+          setError(offersError);
           setLoading(false);
         }
       })
@@ -129,15 +124,16 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
       });
 
     // Fetch scraper offers (Phase C v2 endpoint)
+    setUnofficialOffers([]);
     setUnofficialLoading(true);
-    fetch(`/api/v2/unofficial/movie/${tmdbId}/offers/`)
-      .then((r) => (r.ok ? r.json() : null))
+    setUnofficialError(false);
+    fetchUnofficialMovieOffers(tmdbId, "movie")
       .then((d) => {
         if (!cancelled && d?.offers) {
           setUnofficialOffers(d.offers);
         }
       })
-      .catch(() => {})
+      .catch(() => !cancelled && setUnofficialError(true))
       .finally(() => !cancelled && setUnofficialLoading(false));
 
     return () => {
@@ -181,6 +177,7 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
         .then((d) => {
           if (cancelled) return;
           setData(d);
+          setError(null);
           if (!d.refresh_pending && refreshing) {
             // Manual refresh settled: re-enable the button, surfacing a
             // worker-side failure so the user can retry.
@@ -237,7 +234,12 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
 
   const reloadMovie = useCallback(() => {
     setPollTimedOut(false);
-    fetchPrimeMovieOffers(tmdbId, currentCountry).then((d) => setData(d)).catch(() => {});
+    fetchPrimeMovieOffers(tmdbId, currentCountry)
+      .then((d) => {
+        setData(d);
+        setError(null);
+      })
+      .catch(() => {});
   }, [tmdbId, currentCountry]);
 
   // Enqueue an explicit refresh and let the poll effect above watch the
@@ -357,29 +359,31 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
       )}
 
       {/* Error */}
-      {error && (
-        <div className="rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-700 dark:bg-red-900/30 dark:text-red-400">
+      {!data && error && (
+        <div role="alert" className="rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-700 dark:bg-red-900/30 dark:text-red-400">
           {error}
         </div>
       )}
 
       {/* Content */}
-      {!loading && !error && data && (
+      {!loading && data && (
         <div className="space-y-8">
           {/* Header Card with Poster, Title, User Data, and Watch Button */}
           <div className="relative flex flex-col gap-6 rounded-2xl border border-gray-200 bg-white p-6 shadow-xs sm:flex-row dark:border-gray-700 dark:bg-gray-800">
             {/* Edit (pencil) button — top right corner */}
-            <button
-              type="button"
-              onClick={() => setShowEditModal(true)}
-              title="Edit title & poster / link to TMDb"
-              aria-label="Edit title & poster"
-              className="absolute right-3 top-3 z-10 rounded-full border border-gray-200 bg-white/90 p-2 text-gray-600 shadow-sm transition-colors hover:bg-gray-100 dark:border-gray-600 dark:bg-gray-800/90 dark:text-gray-300 dark:hover:bg-gray-700"
-            >
-              <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931zm0 0L19.5 7.125M16.862 4.487L19.5 7.125" />
-              </svg>
-            </button>
+            {moviePk != null && (
+              <button
+                type="button"
+                onClick={() => setShowEditModal(true)}
+                title="Edit title & poster / link to TMDb"
+                aria-label="Edit title & poster"
+                className="absolute right-3 top-3 z-10 rounded-full border border-gray-200 bg-white/90 p-2 text-gray-600 shadow-sm transition-colors hover:bg-gray-100 dark:border-gray-600 dark:bg-gray-800/90 dark:text-gray-300 dark:hover:bg-gray-700"
+              >
+                <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931zm0 0L19.5 7.125M16.862 4.487L19.5 7.125" />
+                </svg>
+              </button>
+            )}
 
             {/* Poster image */}
             <div className="relative aspect-[2/3] w-full max-w-[180px] shrink-0 overflow-hidden rounded-xl bg-gray-200 dark:bg-gray-700">
@@ -528,14 +532,16 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
               <h2 className="text-lg font-bold text-gray-900 dark:text-gray-100">
                 Streaming Availability & Language Matches
               </h2>
-              <RefreshAvailabilityButton
-                inProgress={refreshInProgress}
-                error={refreshError}
-                onRefresh={handleRefreshAvailability}
-              />
+              {moviePk != null && (
+                <RefreshAvailabilityButton
+                  inProgress={refreshInProgress}
+                  error={refreshError}
+                  onRefresh={handleRefreshAvailability}
+                />
+              )}
             </div>
 
-            {data.watchability && (
+            {!error && data.watchability && (
               <div className="mb-4 flex items-start gap-3 rounded-xl border border-gray-200 bg-white p-4 dark:border-gray-800 dark:bg-gray-900">
                 <span className="text-2xl leading-none" aria-hidden="true">
                   {data.watchability.status_symbol || "⚪"}
@@ -555,9 +561,13 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
               </div>
             )}
 
-            <SourceReportedOffers offers={data.source_reported_offers} currentCountry={currentCountry} />
+            {!error && <SourceReportedOffers offers={data.source_reported_offers} currentCountry={currentCountry} />}
 
-            {data.offers.length === 0 ? (
+            {error ? (
+              <p role="alert" className="rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-700 dark:bg-red-900/30 dark:text-red-400">
+                {error}
+              </p>
+            ) : data.offers.length === 0 ? (
               waitingForRefresh && !pollTimedOut ? (
                 <div className="rounded-xl border border-dashed border-blue-300 bg-blue-50/50 p-6 text-center text-sm text-blue-700 dark:border-blue-700 dark:bg-blue-900/20 dark:text-blue-300">
                   <span className="inline-flex items-center gap-2">
@@ -644,18 +654,20 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
                 );
               })()
             )}
-            <LastKnownOffers
-              offers={data.last_known_offers}
-              tmdbId={tmdbId}
-              preferredAudio={preferences.audio_languages}
-              preferredSubtitles={preferences.subtitle_languages}
-              currentCountry={currentCountry}
-            />
+            {!error && (
+              <LastKnownOffers
+                offers={data.last_known_offers}
+                tmdbId={tmdbId}
+                preferredAudio={preferences.audio_languages}
+                preferredSubtitles={preferences.subtitle_languages}
+                currentCountry={currentCountry}
+              />
+            )}
           </section>
 
           {/* Rent / buy: canonical availability that needs an extra payment,
               kept apart from the included offers above. */}
-          {data.purchase_offers && data.purchase_offers.length > 0 && (
+          {!error && data.purchase_offers && data.purchase_offers.length > 0 && (
             <section>
               <div className="space-y-3">
                 <div>
@@ -687,7 +699,10 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
               Loading scraper sources…
             </div>
           )}
-          {unofficialOffers && unofficialOffers.length > 0 && (
+          {unofficialError && (
+            <p role="alert" className="text-sm text-red-700 dark:text-red-400">Could not load scraper offers.</p>
+          )}
+          {unofficialOffers.length > 0 && (
             <section>
               <h2 className="mb-4 text-lg font-bold text-gray-900 dark:text-gray-100">
                 Scraper Sources ({unofficialOffers.length})

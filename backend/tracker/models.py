@@ -72,6 +72,22 @@ class Movie(models.Model):
         return f"{self.title} ({self.year})" if self.year else self.title
 
 
+class SearchedTitle(models.Model):
+    """TMDb search metadata for titles that may have no local catalogue entry."""
+
+    tmdb_id = models.IntegerField()
+    content_type = models.CharField(max_length=10, choices=Movie.CONTENT_TYPES)
+    title = models.TextField()
+    year = models.IntegerField(null=True)
+    poster_path = models.TextField(blank=True, default="")
+    overview = models.TextField(blank=True, default="")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["tmdb_id", "content_type"], name="uniq_searched_title_identity"),
+        ]
+
+
 class MovieIdentityAudit(models.Model):
     """Durable trail of identity-changing operations (#112).
 

@@ -237,7 +237,7 @@ export interface TMDbCastMember {
 
 export interface PrimeMovieResponse {
   movie: {
-    id: number;
+    id: number | null;
     tmdb_id: number;
     title: string;
     year: number | null;
@@ -290,7 +290,7 @@ export interface PrimeMovieResponse {
  * same backend verdict, so they must not drift apart.
  */
 export interface SeriesDetail {
-  id: number;
+  id: number | null;
   tmdb_id: number;
   title: string;
   year: number | null;
@@ -505,17 +505,7 @@ export async function fetchPrimeMovieOffers(
   currentCountry?: string
 ): Promise<PrimeMovieResponse> {
   const params = currentCountry ? `?current_country=${encodeURIComponent(currentCountry)}` : "";
-  const res = await fetch(`/api/prime/movie/${tmdbId}/${params}`);
-
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({}));
-
-    throw new Error(
-      body.error ?? `Failed to load offers (${res.status})`
-    );
-  }
-
-  return res.json();
+  return fetchPrimeTitle(`/api/prime/movie/${tmdbId}/${params}`, "movie");
 }
 
 /**
@@ -531,17 +521,47 @@ export async function fetchPrimeSeriesOffers(
   if (currentCountry) params.set("current_country", currentCountry);
   if (season !== undefined && season !== null) params.set("season", String(season));
   const query = params.toString();
-  const res = await fetch(`/api/prime/series/${tmdbId}/${query ? `?${query}` : ""}`);
+  return fetchPrimeTitle(`/api/prime/series/${tmdbId}/${query ? `?${query}` : ""}`, "series");
+}
 
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({}));
+class TitleNotFoundError extends Error {}
 
-    throw new Error(
-      body.error ?? body.message ?? `Failed to load offers (${res.status})`
-    );
+async function fetchPrimeTitle<T>(url: string, contentType: "movie" | "series"): Promise<T> {
+  const res = await fetch(url);
+  if (res.ok) return res.json();
+
+  const body = await res.json().catch(() => ({}));
+  if (res.status === 404 && body?.code === "title_not_found") {
+    throw new TitleNotFoundError(contentType === "movie" ? "Movie not found." : "Series not found.");
   }
+  throw new Error(body?.error ?? body?.message ?? `Failed to load offers (${res.status})`);
+}
 
-  return res.json();
+export function fetchPrimeTitleMetadata(tmdbId: number, contentType: "movie"): Promise<PrimeMovieResponse>;
+export function fetchPrimeTitleMetadata(tmdbId: number, contentType: "series"): Promise<PrimeSeriesResponse>;
+export async function fetchPrimeTitleMetadata(
+  tmdbId: number,
+  contentType: "movie" | "series",
+): Promise<PrimeMovieResponse | PrimeSeriesResponse> {
+  const metadata = await fetchPrimeTitle<Omit<PrimeMovieResponse, "offers"> | Omit<PrimeSeriesResponse, "offers">>(
+    `/api/prime/${contentType}/${tmdbId}/metadata/`, contentType,
+  );
+  return { ...metadata, offers: [] };
+}
+
+export async function loadTitleDetail<T>(
+  fetchOffers: () => Promise<T>,
+  fetchMetadata: () => Promise<T>,
+): Promise<{ data: T; offersError: string | null }> {
+  try {
+    return { data: await fetchOffers(), offersError: null };
+  } catch (error) {
+    if (error instanceof TitleNotFoundError) throw error;
+    const data = await fetchMetadata().catch(() => {
+      throw error;
+    });
+    return { data, offersError: error instanceof Error ? error.message : "Failed to load offers." };
+  }
 }
 
 /**
@@ -1152,10 +1172,13 @@ export async function fetchUnofficialProviders(): Promise<UnofficialProvidersRes
 }
 
 export async function fetchUnofficialMovieOffers(
-  tmdbId: number
+  tmdbId: number,
+  contentType?: "movie" | "series",
 ): Promise<UnofficialMovieOffersResponse> {
-  const res = await fetch(`/api/v2/unofficial/movie/${tmdbId}/offers/`);
+  const query = contentType ? `?content_type=${contentType}` : "";
+  const res = await fetch(`/api/v2/unofficial/movie/${tmdbId}/offers/${query}`);
   if (!res.ok) {
+    if (contentType) throw new Error(`Failed to load scraper offers (${res.status})`);
     return { movie: { tmdb_id: tmdbId, title: "", year: null, poster_path: "" }, offers: [] };
   }
   return res.json();
