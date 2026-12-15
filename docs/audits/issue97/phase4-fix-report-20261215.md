@@ -7,7 +7,7 @@ The December NL replay under default bootstrap returned **7 AGREE, 0 DISAGREE an
 | Check | Verified value |
 |---|---|
 | Repository | `AngeloAndreaIsola/WhereTfDoIWatchIt` |
-| Worktree | `/Users/angeloandreaisola/orca/workspaces/WhereTfDoIWatchIt/qs97103-fix` |
+| Worktree | `local-review-worktree` |
 | Branch | `AngeloAndreaIsola/qs97103-fix` |
 | Startup and final HEAD | `0f25c5ffa4b4882af5cf9c5324db2a291927e656` |
 | Startup status | Clean |
@@ -29,10 +29,10 @@ Provider catalogue sync explicitly leaves new services disabled, and registered 
 
 ## RED and GREEN
 
-The runs used the repository’s `DisposableDatabaseRunner` and the test environment values from `docker-compose.test.yml`. The local harness `/tmp/qs97103-fix.YJ0HuG/offline-pg.sh` runs cached images `wtdwi-test-63837-backend-test:latest` and `postgres:16-alpine` with pulls disabled. Each invocation uses a fresh internal Docker network and tmpfs PostgreSQL, publishes zero ports, mounts the checkout read-only and removes its database container and network on exit. PostgreSQL reported `16.15`.
+The runs used the repository’s `DisposableDatabaseRunner` and the test environment values from `docker-compose.test.yml`. The local harness `<local-harness-dir>/offline-pg.sh` runs cached images `wtdwi-test-63837-backend-test:latest` and `postgres:16-alpine` with pulls disabled. Each invocation uses a fresh internal Docker network and tmpfs PostgreSQL, publishes zero ports, mounts the checkout read-only and removes its database container and network on exit. PostgreSQL reported `16.15`.
 
 ```sh
-sh /tmp/qs97103-fix.YJ0HuG/offline-pg.sh manage.py test --noinput -v 2 \
+sh <local-harness-dir>/offline-pg.sh manage.py test --noinput -v 2 \
   availability.tests.test_justwatch_channel_offers
 ```
 
@@ -66,7 +66,7 @@ The post-fix run used the same harness and these test labels in one invocation. 
 
 ## Default-setup December replay
 
-The replay used the same pinned P4A artifact and four custody digests. It verified the original two canary cases against the reused copies, used the Breaking Bad recovery title and seasons, and checked the retained title and season inputs against P4A. The script projected the same retained identity, technical package name, monetization token and rendition into the mocked `GetSearchTitles` and `GetTitleNode` responses. It left absent IDs, URLs, prices, languages and windows outside the payload. The `GetProviders` response used the same distinct package and monetization sets as P4A. It preserved migrated provider rows and automatic bootstrap defaults, then ran `record_title_attempt → refresh_content → record_title_completion` at the P4A clocks. The read clock was `2026-12-15T12:01:20Z`. The temporary invocation was `sh /tmp/qs97103-fix.YJ0HuG/offline-pg.sh /audit/replay.py`.
+The replay used the same pinned P4A artifact and four custody digests. It verified the original two canary cases against the reused copies, used the Breaking Bad recovery title and seasons, and checked the retained title and season inputs against P4A. The script projected the same retained identity, technical package name, monetization token and rendition into the mocked `GetSearchTitles` and `GetTitleNode` responses. It left absent IDs, URLs, prices, languages and windows outside the payload. The `GetProviders` response used the same distinct package and monetization sets as P4A. It preserved migrated provider rows and automatic bootstrap defaults, then ran `record_title_attempt → refresh_content → record_title_completion` at the P4A clocks. The read clock was `2026-12-15T12:01:20Z`. The temporary invocation was `sh <local-harness-dir>/offline-pg.sh /audit/replay.py`.
 
 The replay verified `test_wtdwi_test`, user `wtdwi_test` and tracker migration `0065` inside the disposable cluster. It matched the persisted provider, class and scope to `source_reported_offers` from all 15 typed title responses and 27 season responses, each HTTP 200. It persisted and presented **106 rows** from 146 retained offers, up from P4A’s 85. The 21 added rows were seven title-level and 14 season-level add-ons. The adapter logged 29 unmapped offers and the writer logged 11 unsupported-provider skips. Total output comprised 36 title rows and 70 season rows. Fourteen titles had a title-level offer. Coherence remained empty. The transport served one provider lookup, 15 title searches and five season lookups locally. The external request guard recorded **zero attempts** and replay spend was **$0**.
 
