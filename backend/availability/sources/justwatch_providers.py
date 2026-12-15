@@ -276,6 +276,16 @@ def provider_slug_for_package(package) -> str:
     return PACKAGE_TO_PROVIDER_SLUG.get(str(technical_name or "").strip().lower(), "")
 
 
+def provider_slug_for_offer(offer, *, country: str) -> str:
+    """Resolve an offer, including the reviewed NL Prime Video storefront."""
+    technical_name = str(getattr(offer.package, "technical_name", "") or "").strip().lower()
+    # The storefront signature is offer-specific. The package catalogue keeps
+    # amazonprimevideo as the NL Prime Video subscription identity.
+    if country == "NL" and technical_name == "amazon" and offer.monetization_type in ("RENT", "BUY"):
+        return "prime"
+    return provider_slug_for_package(offer.package)
+
+
 def provider_slugs_for_packages(packages) -> set[str]:
     """Canonical slugs for a sequence of JustWatch packages (unmapped dropped)."""
     return {slug for slug in (provider_slug_for_package(p) for p in packages) if slug}

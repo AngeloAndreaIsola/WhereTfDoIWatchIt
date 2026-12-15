@@ -88,6 +88,7 @@ from .justwatch_providers import (
     country_package_map,
     is_addon_package,
     mapped_countries_for,
+    provider_slug_for_offer,
     provider_slug_for_package,
 )
 
@@ -583,7 +584,7 @@ class JustWatchSource:
         """Translate one title node's offers into canonical provider offers."""
         offers = []
         for offer in title.offers:
-            provider_slug = provider_slug_for_package(offer.package)
+            provider_slug = provider_slug_for_offer(offer, country=country)
             if not provider_slug:
                 # Unmapped JustWatch package (hundreds exist per country; we
                 # map the brands we track). Skipped, but logged at WARNING so
