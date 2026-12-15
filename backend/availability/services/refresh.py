@@ -115,7 +115,7 @@ from ..domain.enums import ContentType, MatchMethod, SyncMode
 from ..domain.models import offer_variant_key
 from .identity_policy import mapping_is_trusted, reviewed_provider_series_tmdb_id
 from ..models import ContentMapping, Country, Source, build_offer_identity
-from ..sources.justwatch_providers import provider_slug_for_package
+from ..sources.justwatch_providers import ADDON_PROVIDER_SLUGS, provider_slug_for_package
 from ..persistence.repositories import (
     PROVIDER_CONTENT_ID_MAX_LENGTH,
     CursorRepository,
@@ -1178,7 +1178,9 @@ class AvailabilityRefreshService:
         # offers are kept and annotated, not silently dropped.
         if integration == "justwatch":
             slug = provider_slug_for_package(external_id)
-            if slug:
-                return Provider.objects.filter(slug=slug).first()
+            # The adapter already emits canonical channel slugs. Keep their
+            # observations even when catalogue activation is still disabled.
+            if slug or external_id in ADDON_PROVIDER_SLUGS:
+                return Provider.objects.filter(slug=slug or external_id).first()
         # Existing seeded providers use their Streaming Availability id as slug.
         return Provider.objects.filter(slug=external_id, is_enabled=True).first()

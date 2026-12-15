@@ -125,6 +125,7 @@ PACKAGE_TO_PROVIDER_SLUG: dict[str, str] = {
     "amazonviaplaysport": "viaplay_tv_amazon",
     "amazoncuriositystreamstandard": "curiosity_stream_amazon",
     "amazonhbomax": "max_amazon",
+    "amazonskyshowtime": "skyshowtime_amazon",
     "amazonlionsgateplus": "lionsgate_plus_amazon",
     "amazoncjenmselects": "cj_enm_selects_amazon",
     "amazonfear": "fear_amazon",
@@ -156,12 +157,17 @@ ADDON_PACKAGE_PARENT: dict[str, str] = {
         "amazonviaplaysport",
         "amazoncuriositystreamstandard",
         "amazonhbomax",
+        "amazonskyshowtime",
         "amazonlionsgateplus",
         "amazoncjenmselects",
         "amazonfear",
         "amazondocubay",
     )
 }
+
+ADDON_PROVIDER_SLUGS = frozenset(
+    PACKAGE_TO_PROVIDER_SLUG[technical_name] for technical_name in ADDON_PACKAGE_PARENT
+)
 
 #: Technical names that are an *alias* of a mapped provider rather than a
 #: separate service: JustWatch lists them as their own package, but they grant
