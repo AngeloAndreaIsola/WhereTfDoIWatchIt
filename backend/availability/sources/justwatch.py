@@ -64,7 +64,7 @@ from copy import copy
 from datetime import date
 from typing import Optional
 
-from ..domain.enums import ContentType, SourceType, SyncMode
+from ..domain.enums import ContentType, OfferType, SourceType, SyncMode
 from ..domain.models import DiscoveredContent, ProviderOffer
 from ..services.normalize import (
     normalize_country,
@@ -86,6 +86,7 @@ from .justwatch_client import (
 )
 from .justwatch_providers import (
     country_package_map,
+    is_addon_package,
     mapped_countries_for,
     provider_slug_for_package,
 )
@@ -112,6 +113,14 @@ OBJECT_TYPE_CONTENT_TYPES = {
 #: types we have no domain slot for; they are dropped with a log line rather
 #: than guessed into the nearest canonical type.
 IGNORED_OBJECT_TYPES = frozenset({"SHOW_SEASON_AND_EPISODE", "OTHER"})
+
+
+def justwatch_offer_type(offer):
+    """Classify monetization in the context of the reported package."""
+    offer_type = normalize_justwatch_offer_type(offer.monetization_type)
+    if offer_type == OfferType.SUBSCRIPTION and is_addon_package(offer.package):
+        return OfferType.ADDON
+    return offer_type
 
 
 def justwatch_offer_variant(offer, price):
@@ -613,7 +622,7 @@ class JustWatchSource:
             tmdb_id=tmdb_id,
             season_number=node.season_number if content_type == ContentType.SEASON else None,
             episode_number=node.episode_number if content_type == ContentType.EPISODE else None,
-            offer_type=normalize_justwatch_offer_type(offer.monetization_type),
+            offer_type=justwatch_offer_type(offer),
             provider_url=offer.url or "",
             quality=normalize_justwatch_quality(offer.presentation_type),
             audio_languages=normalize_languages(offer.audio_languages),

@@ -13,11 +13,11 @@ from availability.services.experiment_runner import (
     manifest_digest,
     validate_search_payload,
 )
-from availability.services.normalize import normalize_justwatch_offer_type, normalize_price
+from availability.services.normalize import normalize_price
 from availability.services.offer_variant_projection import public_offer_variant
-from availability.sources.justwatch import JustWatchSource, justwatch_offer_variant
+from availability.sources.justwatch import JustWatchSource, justwatch_offer_type, justwatch_offer_variant
 from availability.sources.justwatch_client import GRAPHQL_URL, SEASONS_QUERY, JustWatchClient, JustWatchError
-from availability.sources.justwatch_providers import is_addon_package, provider_slug_for_package
+from availability.sources.justwatch_providers import provider_slug_for_package
 
 # These two cohort labels differ from the reviewed TMDb identity manifest.
 # The typed identity and canonical year remain the manifest's.
@@ -153,9 +153,7 @@ def replay_scope(scope, search_response, *, seasons_response=None):
         presence = {}
         for offer in node.offers:
             provider = provider_slug_for_package(offer.package)
-            offer_class = normalize_justwatch_offer_type(offer.monetization_type)
-            if offer_class == OfferType.SUBSCRIPTION and is_addon_package(offer.package):
-                offer_class = OfferType.ADDON
+            offer_class = justwatch_offer_type(offer)
             observation = {
                 "tmdb_id": scope["tmdb_id"], "media_type": scope["media_type"],
                 "country": scope["country"], "season_number": season_number,
