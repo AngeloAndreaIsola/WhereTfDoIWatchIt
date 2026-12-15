@@ -48,6 +48,7 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
   });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [markWatchedError, setMarkWatchedError] = useState<string | null>(null);
   const [unofficialOffers, setUnofficialOffers] = useState<UnofficialMovieOffer[]>([]);
   const [unofficialLoading, setUnofficialLoading] = useState(false);
   const [unofficialError, setUnofficialError] = useState(false);
@@ -57,6 +58,10 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const [showEditModal, setShowEditModal] = useState(false);
+
+  useEffect(() => {
+    setMarkWatchedError(null);
+  }, [tmdbId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -289,6 +294,7 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
   };
 
   const handleMarkWatched = async () => {
+    setMarkWatchedError(null);
     try {
       const result = await markMovieWatched(tmdbId, {
         watched_date: new Date().toISOString().split('T')[0],
@@ -297,8 +303,10 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
       reloadMovie();
       invalidateCatalogCache();
       invalidateWatchlistCache();
-    } catch (err) {
-      console.error("Failed to mark as watched:", err);
+    } catch {
+      setMarkWatchedError(data?.movie.id == null
+        ? "Could not mark as watched. Search for this title again and retry."
+        : "Could not mark as watched. Try again.");
     }
   };
 
@@ -512,6 +520,9 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
                   </button>
                 )}
               </div>
+              {markWatchedError && (
+                <p role="alert" className="mt-2 text-sm text-red-700 dark:text-red-300">{markWatchedError}</p>
+              )}
 
                 {/* Review if present */}
                 {data.user_data?.review && (

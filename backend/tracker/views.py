@@ -3634,9 +3634,10 @@ def watched_list(request):
 
 @api_view(["POST"])
 def mark_movie_watched(request, tmdb_id: int):
-    """POST /api/watched/<int:tmdb_id>/ — mark a movie as watched.
+    """POST /api/watched/<int:tmdb_id>/ — mark a title as watched.
 
     Use content_type=movie|series to identify the title when IDs collide.
+    A title known only from recent search requires an explicit content type.
 
     Request body (optional):
         watched_date (str, optional): ISO date string (e.g., "2024-01-15")
@@ -3644,10 +3645,17 @@ def mark_movie_watched(request, tmdb_id: int):
         review (str, optional): review text
         rewatch (bool, optional): whether this is a rewatch (default false)
     """
-    movie, error = _resolve_movie_typed(tmdb_id, request.query_params.get("content_type"))
+    content_type = request.query_params.get("content_type")
+    movie, error = _resolve_movie_typed(tmdb_id, content_type)
+    metadata = None
     if error is not None:
-        return error
+        if error.status_code != 404 or content_type not in ("movie", "series"):
+            return error
+        metadata = searched_title_metadata(tmdb_id, content_type)
+        if metadata is None:
+            return error
 
+    user = viewer_id(request)
     data = request.data if isinstance(request.data, dict) else {}
     watched_date = data.get("watched_date")
     rating = data.get("rating")
@@ -3670,9 +3678,27 @@ def mark_movie_watched(request, tmdb_id: int):
 
     try:
         with transaction.atomic():
+            if metadata is not None:
+                # The watch action, its events and the new local title commit together.
+                title = metadata["title"][:255]
+                movie, _ = Movie.objects.select_for_update().get_or_create(
+                    tmdb_id=tmdb_id,
+                    content_type=content_type,
+                    defaults={
+                        "title": title,
+                        "canonical_title": title,
+                        "year": metadata["year"],
+                        "poster_path": metadata["poster_path"][:255],
+                        "overview": metadata["overview"],
+                    },
+                )
+                # Cover a quarantined row inserted while the search cache was read.
+                if movie.is_quarantined:
+                    return error
+
             # Get or create UserMovieData
             user_data, created = UserMovieData.objects.get_or_create(
-                user_id=1,
+                user_id=user,
                 movie=movie,
                 defaults={
                     "is_watched": True,
@@ -3698,7 +3724,7 @@ def mark_movie_watched(request, tmdb_id: int):
 
             # Create watch event
             watch_event_data = {
-                "user_id": 1,
+                "user_id": user,
                 "movie": movie,
                 "rating": rating,
                 "review": review or "",
@@ -3711,7 +3737,7 @@ def mark_movie_watched(request, tmdb_id: int):
                 watch_event_data["letterboxd_uri"] = user_data.letterboxd_uri
 
             MovieWatchEvent.objects.update_or_create(
-                user_id=1,
+                user_id=user,
                 movie=movie,
                 watched_date=watch_event_data["watched_date"],
                 letterboxd_uri=watch_event_data.get("letterboxd_uri", ""),
@@ -3755,7 +3781,7 @@ def unmark_movie_watched(request, tmdb_id: int):
     try:
         with transaction.atomic():
             # Get UserMovieData for this movie
-            user_data = UserMovieData.objects.get(user_id=1, movie=movie)
+            user_data = UserMovieData.objects.get(user_id=viewer_id(request), movie=movie)
 
             # Update the watched status
             user_data.is_watched = False

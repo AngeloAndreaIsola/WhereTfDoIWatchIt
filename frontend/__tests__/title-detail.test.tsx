@@ -65,6 +65,53 @@ describe.each([
     expect(fetchMock).not.toHaveBeenCalledWith(metadataPath);
   });
 
+  it("marks a search-only title as watched directly and keeps it watched after reload", async () => {
+    let watched = false;
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      const { pathname } = new URL(url, "http://localhost");
+      if (pathname === offersPath) {
+        return response({
+          [kind]: { ...entry, id: watched ? 7 : null, overview },
+          user_data: watched ? { is_watched: true } : null,
+          is_in_watchlist: false,
+          availability: { state: "unknown" },
+          offers: [],
+        });
+      }
+      if (url === `/api/watched/${id}/?content_type=${kind}` && init?.method === "POST") {
+        watched = true;
+        return response({ user_data: { is_watched: true } });
+      }
+      return response({ offers: [] });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const detail = render(<Page params={{ tmdb_id: String(id) }} />);
+    fireEvent.click(await screen.findByRole("button", { name: /mark as watched/i }));
+    expect(await screen.findByRole("button", { name: /click to unmark/i })).toBeVisible();
+    expect(fetchMock).toHaveBeenCalledWith(
+      `/api/watched/${id}/?content_type=${kind}`,
+      expect.objectContaining({ method: "POST" }),
+    );
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: /add to watchlist/i })).toBeVisible();
+
+    detail.unmount();
+    render(<Page params={{ tmdb_id: String(id) }} />);
+    expect(await screen.findByRole("button", { name: /click to unmark/i })).toBeVisible();
+  });
+
+  it("keeps the mark action available and explains how to retry if the summary expired", async () => {
+    const fetchMock = mockDetail(response({ ...metadata, offers: [], availability: { state: "unknown" } }));
+    const fetchDetail = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((url) => new URL(url, "http://localhost").pathname === `/api/watched/${id}/`
+      ? Promise.resolve(response({ error: "movie not found" }, 404))
+      : fetchDetail(url));
+    render(<Page params={{ tmdb_id: String(id) }} />);
+    fireEvent.click(await screen.findByRole("button", { name: /mark as watched/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Search for this title again and retry.");
+    expect(screen.getByRole("button", { name: /mark as watched/i })).toBeVisible();
+  });
+
   it("renders checked availability with no offers distinctly", async () => {
     mockDetail(response({ [kind]: { ...entry, id: 7, overview }, offers: [], availability: unavailable }));
     render(<Page params={{ tmdb_id: String(id) }} />);

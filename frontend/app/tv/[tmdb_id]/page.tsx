@@ -59,6 +59,7 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
     parseSeason(rawSeason)
   );
   const [error, setError] = useState<string | null>(null);
+  const [markWatchedError, setMarkWatchedError] = useState<string | null>(null);
   const [unofficialOffers, setUnofficialOffers] = useState<UnofficialMovieOffer[]>([]);
   const [unofficialLoading, setUnofficialLoading] = useState(false);
   const [unofficialError, setUnofficialError] = useState(false);
@@ -70,6 +71,10 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
   // Which series the offers currently on screen belong to, so a season change
   // refines the view instead of blanking it.
   const loadedSeriesRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setMarkWatchedError(null);
+  }, [tmdbId]);
 
   // Deep links and back/forward keep the selection and the URL in step.
   useEffect(() => {
@@ -320,6 +325,7 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
   };
 
   const handleMarkWatched = async () => {
+    setMarkWatchedError(null);
     try {
       const result = await markMovieWatched(tmdbId, {
         watched_date: new Date().toISOString().split('T')[0],
@@ -328,8 +334,10 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
       reloadSeries();
       invalidateCatalogCache();
       invalidateWatchlistCache();
-    } catch (err) {
-      console.error("Failed to mark as watched:", err);
+    } catch {
+      setMarkWatchedError(data?.series.id == null
+        ? "Could not mark as watched. Search for this title again and retry."
+        : "Could not mark as watched. Try again.");
     }
   };
 
@@ -539,6 +547,9 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
                     </button>
                   )}
                 </div>
+                {markWatchedError && (
+                  <p role="alert" className="mt-2 text-sm text-red-700 dark:text-red-300">{markWatchedError}</p>
+                )}
 
                 {/* Review if present */}
                 {data.user_data?.review && (

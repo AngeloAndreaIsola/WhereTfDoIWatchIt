@@ -4,6 +4,9 @@ Configuration comes from environment variables (see .env.example at repo root).
 """
 import os
 from pathlib import Path
+from tempfile import gettempdir
+
+from django.utils.crypto import salted_hmac
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -146,6 +149,20 @@ STORAGES = {
     },
     "staticfiles": {
         "BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage",
+    },
+}
+
+CACHES = {
+    "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"},
+    # Gunicorn workers in the backend container share this writable directory.
+    # Scope the private directory to this checkout and deployment secret.
+    "search_titles": {
+        "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
+        "LOCATION": Path(gettempdir()) / (
+            "wtdwi-search-titles-" + salted_hmac("search_titles", str(BASE_DIR), secret=SECRET_KEY).hexdigest()
+        ),
+        "TIMEOUT": 60 * 60,
+        "OPTIONS": {"MAX_ENTRIES": 1000},
     },
 }
 

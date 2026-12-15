@@ -1,39 +1,58 @@
 """Keep homepage search metadata available to local-only detail reads."""
 
-from tracker.models import Movie, SearchedTitle
+import logging
+
+from django.core.cache import caches
+
+from tracker.models import Movie
+
+logger = logging.getLogger(__name__)
+
+
+def _cache_key(tmdb_id, content_type):
+    return f"{content_type}:{tmdb_id}"
 
 
 def remember_search_titles(results):
-    titles = {}
-    for result in results:
-        content_type = result.content_type or "movie"
-        titles[(result.tmdb_id, content_type)] = SearchedTitle(
-            tmdb_id=result.tmdb_id,
-            content_type=content_type,
-            title=result.title,
-            year=result.year,
-            poster_path=result.poster_path or "",
-            overview=result.overview or "",
+    if not results:
+        return
+    try:
+        tracked = set(
+            Movie.objects.filter(tmdb_id__in=[result.tmdb_id for result in results])
+            .values_list("tmdb_id", "content_type")
         )
-    SearchedTitle.objects.bulk_create(
-        sorted(titles.values(), key=lambda title: (title.tmdb_id, title.content_type)),
-        update_conflicts=True,
-        unique_fields=["tmdb_id", "content_type"],
-        update_fields=["title", "year", "poster_path", "overview"],
-    )
+        titles = {}
+        for result in results:
+            content_type = result.content_type or "movie"
+            if (result.tmdb_id, content_type) in tracked:
+                continue
+            titles[_cache_key(result.tmdb_id, content_type)] = {
+                "id": None,
+                "tmdb_id": result.tmdb_id,
+                "content_type": content_type,
+                "title": result.title,
+                "year": result.year,
+                "poster_path": result.poster_path or "",
+                "overview": result.overview or "",
+            }
+        if titles:
+            caches["search_titles"].set_many(titles)
+    except Exception:
+        logger.exception("Could not cache search title metadata")
 
 
 def searched_title_metadata(tmdb_id, content_type):
-    identity = {"tmdb_id": tmdb_id, "content_type": content_type}
+    try:
+        title = caches["search_titles"].get(_cache_key(tmdb_id, content_type))
+    except Exception:
+        logger.exception("Could not read cached search title metadata")
+        return None
     # Cached search results must not make a quarantined title visible again.
-    if Movie.objects.filter(**identity, is_quarantined=True).exists():
+    if title is not None and Movie.objects.filter(
+        tmdb_id=tmdb_id, content_type=content_type, is_quarantined=True,
+    ).exists():
         return None
-    title = SearchedTitle.objects.filter(**identity).values(
-        "tmdb_id", "content_type", "title", "year", "poster_path", "overview",
-    ).first()
-    if title is None:
-        return None
-    return {"id": None, **title}
+    return title
 
 
 def unchecked_availability():
