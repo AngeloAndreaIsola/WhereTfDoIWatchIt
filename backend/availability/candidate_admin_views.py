@@ -250,11 +250,17 @@ def provider_content_candidates_list(request):
 
     Collection endpoint for candidates across provider content entries.
     Supports:
-    - pagination (page, page_size)
+    - integer pagination (page, page_size)
     - filters: provider (slug), status (review_state), content_type
     - search: title query
     - returns unresolved counts and summary metrics.
     """
+    try:
+        page_number = int(request.GET.get("page", 1))
+        page_size = min(100, max(1, int(request.GET.get("page_size", 25))))
+    except ValueError:
+        return JsonResponse({"error": "page and page_size must be integers"}, status=400)
+
     qs = ProviderContent.objects.select_related("provider", "source").order_by("-updated_at", "id")
 
     provider_slug = request.GET.get("provider")
@@ -284,9 +290,6 @@ def provider_content_candidates_list(request):
         .distinct()
         .count()
     )
-
-    page_number = int(request.GET.get("page", 1))
-    page_size = min(100, max(1, int(request.GET.get("page_size", 25))))
 
     paginator = Paginator(qs.distinct(), page_size)
     page_obj = paginator.get_page(page_number)

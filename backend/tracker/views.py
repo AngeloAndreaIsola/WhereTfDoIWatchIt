@@ -2170,12 +2170,12 @@ def watchlist_refresh_status(request):
     since_raw = request.GET.get("since")
     try:
         since_ts = float(since_raw)
-    except (TypeError, ValueError):
+        since = datetime.fromtimestamp(since_ts, tz=dt_timezone.utc)
+    except (TypeError, ValueError, OverflowError, OSError):
         return Response(
             {"error": "since must be an epoch timestamp"},
             status=status.HTTP_400_BAD_REQUEST,
         )
-    since = datetime.fromtimestamp(since_ts, tz=dt_timezone.utc)
 
     batch_raw = request.GET.get("batch")
     batch_id = None
@@ -2402,16 +2402,25 @@ def availability_report(request):
     is never implicit: the user can see which ladder is active and what
     switching it would cost before switching it.
     """
-    movie_ids = _watchlist_movie_ids()
     batch_raw = request.GET.get("batch")
-    batch = batch_raw or None
+    batch_id = None
+    if batch_raw:
+        try:
+            batch_id = uuid.UUID(batch_raw)
+        except ValueError:
+            return Response(
+                {"error": "batch must be a UUID"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+    movie_ids = _watchlist_movie_ids()
     country = (
         request.GET.get("current_country")
         or request.GET.get("country")
         or resolve_preferences(user_id=1).get("current_country")
         or None
     )
-    summary = build_run_summary(movie_ids, batch=batch, country=country)
+    summary = build_run_summary(movie_ids, batch=batch_id, country=country)
     counterfactual = source_policy.counterfactual(
         summary.pop("_states"), summary.pop("_resolved_sources")
     )
@@ -3618,7 +3627,14 @@ def mark_movie_watched(request, tmdb_id: int):
     rewatch = data.get("rewatch", False)
     if isinstance(watched_date, str):
         from datetime import date
-        watched_date_value = date.fromisoformat(watched_date)
+
+        try:
+            watched_date_value = date.fromisoformat(watched_date)
+        except ValueError:
+            return Response(
+                {"error": "watched_date must be an ISO date"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
     elif watched_date:
         watched_date_value = watched_date
     else:
