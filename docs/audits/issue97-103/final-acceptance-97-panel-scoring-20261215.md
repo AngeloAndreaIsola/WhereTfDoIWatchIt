@@ -1,0 +1,25 @@
+# GitHub Issue #97 — Panel Evidence Scoring (post-NL-switch, Dec-14/15)
+**Subject evidence:** `restricted/issue97-verification-20261214/panel-results-20261215.md` (ego-browser Andrea profile, NL VPN; independent checks 2026-12-14 ~21:00–23:53Z + follow-up 2026-12-15T08:55Z), custody `results.json` sha b613dc2c…, JW custody `issue97-cohort-reuse18-20261214/evidence.json` + canary/BB files. The earlier JP-egress automated run (55 UNVERIFIABLE / 7 MANUAL_PENDING) is superseded for these 7 rows by the NL panel; it is NOT the basis of any row below. Historical November Stage-E pairs are out of scope here.
+
+## Windows (owner-corrected, panel header)
+24h earliest expiry Dec-15 18:08Z; 72h earliest Dec-17 18:08Z. Per-record JW obs: canary 18:08:53Z, cohort 18:59–19:03Z, BB 19:13Z (all 2026-12-14). Dec-14 evening checks = within BOTH windows; Dec-15 08:55Z follow-ups also within 24h for canary/cohort obs. (At scoring time, Dec-15 noon CET, all seven rows remain inside the 72h window; fast-churn 24h closes Dec-15 ~18:08–19:03Z.)
+
+## The seven matches, scored
+| # | Typed identity | Provider / offer class judged | Market | JW obs (UTC) | Independent obs (UTC) | In window? | Provenance | Eligibility decision |
+|---|---|---|---|---|---|---|---|---|
+| C02 | Inception tmdb 27205 / JW tm92641 / MOVIE 2010 | amazonhbomax ADDON (+ amazon rent leg) | NL | 2026-12-14T18:08:53Z (canary_recorded_at) | 2026-12-14 ~21:00–23:53Z (Prime NL detail) | Yes both (age ~3–6h) | ego-browser official Prime NL page; WWW advertised only | **ELIGIBLE** — clean match both legs (subscribe + rent €2.99 / buy €4.99) |
+| C03 | Dune tmdb 438631 / JW tm305113 / MOVIE 2021 | amazonhbomax ADDON (+ amazon rent leg) | NL | 2026-12-14T18:08:53Z | 2026-12-14 ~21:00–23:53Z | Yes both | ego-browser official Prime NL page | **ELIGIBLE** — clean match (subscribe; rent €2.99 / buy €7.99) |
+| C04 | The Matrix tmdb 603 / JW tm10 / MOVIE 1999 | amazonhbomax ADDON; contrast leg amazonprimevideo included | NL | 2026-12-14T18:59–19:03Z (cohort) | 2026-12-14 ~21:00–23:53Z | Yes both | ego-browser official Prime NL page | **ELIGIBLE (addon leg)**; included leg = advertised class only (signed-out page does not prove owner inclusion) — excluded from included denominator, counted in addon |
+| C05 | Paddington tmdb 116149 / JW tm140389 / tt1109624 | amazonhbomax ADDON | NL | 2026-12-14T18:59–19:03Z | 2026-12-14 ~21:00–23:53Z | Yes temporally | ego-browser official Prime NL page (year label 2015 vs JW/TMDB 2014; cast/synopsis match) | **REJECTED from clean denominator** — identity year variance (2014↔2015) unresolved; MATCH-WITH-VARIANCE recorded separately, not a mismatch, not counted clean |
+| C06 | The Wire tmdb 1438 / JW ts22047 / SERIES 2002 | amazonhbomax ADDON | NL | 2026-12-14T18:59–19:03Z | 2026-12-14 ~21:00–23:53Z (S1 detail revisit) | Yes both | ego-browser official Prime NL page | **ELIGIBLE** — clean match (channel subscribe €5.99/mo); direct-Max leg separate/unjudged |
+| C07 | The Godfather tmdb 238 / JW tm155580 / MOVIE 1972 | amazonskyshowtime ADDON | NL | 2026-12-14T18:59–19:03Z | 2026-12-14 ~21:00–23:53Z | Yes both | ego-browser official Prime NL page | **ELIGIBLE** — clean match (subscribe; rent €3.99) |
+| C08 | The Office tmdb 2316 / JW ts22138 / SERIES 2005 | amazonskyshowtime ADDON | NL | 2026-12-14T18:59–19:03Z | 2026-12-14 ~21:00–23:53Z | Yes both | ego-browser official Prime NL page | **ELIGIBLE** — clean match (subscribe; buy ep €2.99) |
+
+## Aggregate (advertised-offer scope only)
+- Judged clean-eligible matches: **6** (C02, C03, C04-addon, C06, C07, C08). Rejected-from-clean: **1** (C05 Paddington, identity variance — exact reason: Prime NL year label 2015 ≠ JW/TMDB 2014 for tt1109624; needs owner/coordinator adjudication before counting).
+- Reported "seven clean" in adjudication = 6 clean + C05 counted at panel time pending variance adjudication. Corrected denominator after strict identity rule: 6 eligible, all MATCH, 0 MISMATCH in this panel subset.
+- Distinct-object discipline: these are **advertised-offer** verifications (official NL catalog pages, signed-out). They are NOT personal entitlement (Prime-included leg explicitly advertised-only) and NOT playback. No entitlement/playback claim is made from any row.
+- Coverage honesty: 6 eligible advertised pairs establish a denominator for THIS channel-add-on subset only. They do NOT establish cohort-wide accuracy (15-title cohort; Netflix/Rakuten/direct legs unjudged here), do NOT retroactively cure the November temporal-ineligibility, and do NOT supply precision/recall beyond this subset (0 mismatches observed ≠ cohort accuracy proven).
+
+## Verdict
+**ISSUE_97_BLOCKED** (narrowly) — eligible advertised evidence now exists and is reused (no recollection), but the bounded first-party legs on the two priority identities remain unjudged: Dune/Rakuten rent and Inception/Netflix subscription (both login-walled/manual in the JP run; not present in the NL panel's clean set — panel proved Prime addon/rent legs only). One eligible pair per priority leg is the minimum remainder; Paddington variance adjudication is a paperwork decision, not a capture.
