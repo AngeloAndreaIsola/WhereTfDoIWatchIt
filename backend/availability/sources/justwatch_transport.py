@@ -263,7 +263,17 @@ class NotteFunctionTransport(AvailabilityTransport):
             raise SourceFetchStopped(
                 "notte client unavailable; Notte transport is mandatory for egress"
             ) from exc
-        client = NotteClient(api_key=os.environ.get("NOTTE_API_KEY"))
+        try:
+            client = NotteClient(api_key=os.environ.get("NOTTE_API_KEY"))
+        except ImportError as exc:
+            from .base import SourceFetchStopped
+            raise SourceFetchStopped(
+                "notte client unavailable; Notte transport is mandatory for egress"
+            ) from exc
+        except Exception as exc:
+            logger.error("NotteFunctionTransport client construction failed")
+            from .base import SourceFetchStopped
+            raise SourceFetchStopped("JustWatch Notte transport configuration failed") from exc
         try:
             run = client.Function(function_id).run(
                 query=query, variables=variables, version=function_version,
