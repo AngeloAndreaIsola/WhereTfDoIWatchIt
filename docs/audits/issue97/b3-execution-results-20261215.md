@@ -21,7 +21,7 @@
 - **Observation Window & Age**: 72-hour window (expires `2026-12-17T18:08:58Z`). Current age: ~17 hours 42 minutes (well within the 24h/72h validation window).
 - **Verdict**: **MANUAL_ATTESTATION_PENDING**
 - **Exact Reason**: Rakuten TV presented an anti-bot/proxy access denial wall (`Je hebt geen toegang tot Rakuten TV via een anonieme VPN/Proxy`) upon navigation to the NL storefront and movie page. Per protocol when encountering geo/proxy blocks without manual user intervention, the row cannot be automatically judged and is recorded as MANUAL_ATTESTATION_PENDING.
-- **Sanitized Evidence JSON**: `~/.orca/bots/quota-scout/restricted/issue97-paired-20261215/row1_dune_rakuten.json`
+- **Sanitized Evidence JSON**: restricted custody `issue97-paired-20261215/row1_dune_rakuten.json`
 - **SHA-256 Checksum**: `ca3f8801507d90de48ba75abf16c618acab84950e44d80be338dbc318c0e1d33`
 
 ---
@@ -37,7 +37,7 @@
 - **Observation Window & Age**: 72-hour window (expires `2026-12-17T18:08:53Z`). Current age: ~17 hours 45 minutes (well within the validation window).
 - **Verdict**: **MATCH**
 - **Exact Reason**: Successful NL market resolution (`Inception kijken | Netflix`, URL ending in `/nl/title/70131314`), correct typed identity (Inception, synopsis matching heist thriller premise, verified cast), and subscription offering class advertised on the NL storefront page.
-- **Sanitized Evidence JSON**: `~/.orca/bots/quota-scout/restricted/issue97-paired-20261215/row2_inception_netflix.json`
+- **Sanitized Evidence JSON**: restricted custody `issue97-paired-20261215/row2_inception_netflix.json`
 - **SHA-256 Checksum**: `ea9a24da3675b34b0fb110b908e31a1c71e0399565caa79773917448fa949c93`
 
 ---

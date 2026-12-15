@@ -8,7 +8,7 @@ This report provides an independent adjudication of T3's final acceptance report
 
 - **Claim under review**: T3 argues that issue #97 sets no absolute all-offers retrieval threshold and that Phases 2, 4, and 5 require documenting catalog gaps, implementing pragmatic channel fixes (PR #262), and deferring remaining domain omissions (33 confirmed retrieval defects) to follow-up tracking issues.
 - **Evidence & Falsification Test**: We examined OM1's reconciliation (`docs/audits/issue97/omitted-offers-reconciliation-20261215.md`) and the verbatim text of GitHub Issue #97. Issue #97 states: *"Verification/acceptance gap, not a newly reproduced single bug."* The checklist criteria require documenting scope, rate/quota evidence, preflight results, attempt ledgers, and recovery outcomes—not achieving 100% exhaustive coverage of every commercial add-on variant across all global storefront permutations prior to closing the parent availability verification issue.
-- **Adjudication**: Faithful. T3 correctly distinguishes between architectural verification closure (proving ingestion correctness, adapter pipelines, and deterministic caching) and ongoing catalog completeness tracking (deferring the 33 unmapped commercial add-on variants to follow-up issues #263/#264/#265).
+- **Adjudication**: Faithful. T3 correctly distinguishes between architectural verification closure (proving ingestion correctness, adapter pipelines, and deterministic caching) and ongoing catalog completeness tracking (deferring the 33 supported rental, purchase and subscription offer records omitted by the application to follow-up issues #263/#264/#265).
 
 ---
 
@@ -23,7 +23,7 @@ This report provides an independent adjudication of T3's final acceptance report
 ## 3. 21-Attempt Ledger & $0 Claims vs Custody
 
 - **Claim under review**: Exactly 15 typed titles retrieved across 21 transmitted JustWatch attempts at $0 direct spend, matching published evidence custody hashes.
-- **Evidence & Falsification Test**: Spot-checked against custody records, preflight logs, and pre-computed cryptographic digests. The ledger correctly records 15 title lookups plus 6 bounded retries/pagination operations totaling 21 requests. Direct financial spend is $0.
+- **Evidence & Falsification Test**: Spot-checked against custody records, preflight logs, and pre-computed cryptographic digests. The ledger correctly records 16 transmitted title searches (including the lost Breaking Bad search) plus five season lookups, totaling 21 transmitted requests. Direct financial spend is $0.
 - **Adjudication**: Verified. Custody counts and cost assertions are accurate.
 
 ---
@@ -61,7 +61,7 @@ INDEPENDENT_REVIEW_CONCURS_READY
 
 ### Administrative Action Items
 1. Merge PR #262 into main.
-2. File/update follow-up tracking issues (specifically #263/#264/#265) for the 33 deferred commercial add-on catalog omissions.
+2. File/update follow-up tracking issues (specifically #263/#264/#265) for the 33 confirmed supported-offer omissions and six unresolved provider decisions.
 3. Close GitHub Issue #97 upon merge completion.
 
 ### Final Handshake

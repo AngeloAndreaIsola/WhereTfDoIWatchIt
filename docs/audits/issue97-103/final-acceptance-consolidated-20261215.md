@@ -1,5 +1,7 @@
 # Consolidated Final Acceptance & Verdict Report: Issues #97 and #103
 
+> Historical offline-only assessment, superseded by the [December final acceptance report](../issue97/final-acceptance-report-20261215.md). Both #97 and #103 were subsequently closed as completed; the blocked verdicts below describe the earlier review only.
+
 - **Date:** 2026-12-15
 - **Task:** Item-36 Consolidated Final Offline Acceptance & Verdict Report
 - **Base Commit:** `0f25c5ffa4b4882af5cf9c5324db2a291927e656` (`origin/master`, PRs #252 / #253 / #261 merged)
@@ -32,14 +34,14 @@
 
 | Worker / Report ID | Report Location & Base Commit | What It Proved | Recorded Test Counts & Runner |
 |---|---|---|---|
-| **V97** (Adversarial Verification) | `../qs97103-v97/docs/audits/issue97/final-acceptance-97-verification-20261215.md` @ `0f25c5f` | Independent adversarial verification of Batch-1 #97 claims; custody integrity confirmed. | `python3 scripts/test_issue97_verification.py` → **PASS** (8 tests passed, run by V97 worker) |
-| **A5** (Replay & Verification) | `../qs97103-a5/docs/audits/issue97/final-acceptance-97-replay-20261215.md` @ `0f25c5f` | Replay of sanitized #97 evidence through WTDW pipeline on disposable Postgres. | 88 tests OK disposable across 4 test modules (`availability.tests.test_issue97_stage_e_app_replay`, `tracker.tests.test_issue97_availability_contract`, etc., run by A5 worker) |
-| **A1/A2** (Draft Acceptance Audit) | `../qs97103-a12r/docs/audits/issue97/final-acceptance-97-draft-20261215.md` @ `0f25c5f` | Consolidated acceptance audit draft; custodian verification (336,717 bytes across 20 artifacts at `~/.hermes/private/issue97-canary-ff15058/`). | Manifest SHA-256: `124b50d9c46c32f739bf7484cf62b63819ebf30282f90ce4e246ed13f3f8aa36` (byte-identical to Git blob) |
-| **A3** (Evidence Reconciliation) | `../qs97103-a3r2/docs/audits/issue97/final-acceptance-97-reconciliation-20261215.md` @ `0f25c5f` | Reconciliation of request accounting, identity provisioning, market attribution (NL), and offer classification. | `./scripts/test-backend-isolated.sh tracker availability -v 2` → **Ran 4259 tests in 226.553s. OK** (run by A3 worker) |
-| **V103** (Adversarial Issue #103) | `../qs97103-v103/docs/audits/issue103/final-acceptance-103-verification-20261215.md` @ `0f25c5f` | Independent adversarial verification of Issue #103 architecture, PR #261 normalization, and migrations. | `./scripts/test-backend-isolated.sh` → **2206 backend tests OK** in 114.175s (run by V103 worker) |
-| **B4/B5** (Issue #103 Tests) | `../qs97103-b45/docs/audits/issue103/final-acceptance-103-tests-20261215.md` @ `0f25c5f` | Verification of 5 core Issue #103 criteria and additive migration 0065 reversion/isolation. | 91 targeted tests OK across access mode and offer classification modules (run by B4/B5 worker) |
-| **B1** (Architecture Audit) | `../qs97103-b1r/docs/audits/issue103/final-acceptance-103-architecture-audit-20261215.md` @ `0f25c5f` | Architecture audit of entitlement data models, subscription access modes, and API normalization. | `./scripts/test-backend-isolated.sh tracker -v 2` → **Ran 2206 tests in 149s, OK** (run by B1 worker) |
-| **C** (External-Evidence Gap Analysis) | `../qs97103-c/docs/audits/issue97-103/external-evidence-gaps-20261215.md` @ `0f25c5f` | Gap analysis, panel sufficiency assessment, and owner action checklist. | N/A (Analytical gap report and owner checklist) |
+| **V97** (Adversarial Verification) | local audit report `final-acceptance-97-verification-20261215.md` (not published) @ `0f25c5f` | Independent adversarial verification of Batch-1 #97 claims; custody integrity confirmed. | `python3 scripts/test_issue97_verification.py` → **PASS** (8 tests passed, run by V97 worker) |
+| **A5** (Replay & Verification) | local audit report `final-acceptance-97-replay-20261215.md` (not published) @ `0f25c5f` | Replay of sanitized #97 evidence through WTDW pipeline on disposable Postgres. | 88 tests OK disposable across 4 test modules (`availability.tests.test_issue97_stage_e_app_replay`, `tracker.tests.test_issue97_availability_contract`, etc., run by A5 worker) |
+| **A1/A2** (Draft Acceptance Audit) | local audit report `final-acceptance-97-draft-20261215.md` (not published) @ `0f25c5f` | Consolidated acceptance audit draft; custodian verification (336,717 bytes across 20 artifacts at restricted custody `issue97-canary-ff15058/`). | Manifest SHA-256: `124b50d9c46c32f739bf7484cf62b63819ebf30282f90ce4e246ed13f3f8aa36` (byte-identical to Git blob) |
+| **A3** (Evidence Reconciliation) | local audit report `final-acceptance-97-reconciliation-20261215.md` (not published) @ `0f25c5f` | Reconciliation of request accounting, identity provisioning, market attribution (NL), and offer classification. | `./scripts/test-backend-isolated.sh tracker availability -v 2` → **Ran 4259 tests in 226.553s. OK** (run by A3 worker) |
+| **V103** (Adversarial Issue #103) | local audit report `final-acceptance-103-verification-20261215.md` (not published) @ `0f25c5f` | Independent adversarial verification of Issue #103 architecture, PR #261 normalization, and migrations. | `./scripts/test-backend-isolated.sh` → **2206 backend tests OK** in 114.175s (run by V103 worker) |
+| **B4/B5** (Issue #103 Tests) | local audit report `final-acceptance-103-tests-20261215.md` (not published) @ `0f25c5f` | Verification of 5 core Issue #103 criteria and additive migration 0065 reversion/isolation. | 91 targeted tests OK across access mode and offer classification modules (run by B4/B5 worker) |
+| **B1** (Architecture Audit) | local audit report `final-acceptance-103-architecture-audit-20261215.md` (not published) @ `0f25c5f` | Architecture audit of entitlement data models, subscription access modes, and API normalization. | `./scripts/test-backend-isolated.sh tracker -v 2` → **Ran 2206 tests in 149s, OK** (run by B1 worker) |
+| **C** (External-Evidence Gap Analysis) | local audit report `external-evidence-gaps-20261215.md` (not published) @ `0f25c5f` | Gap analysis, panel sufficiency assessment, and owner action checklist. | N/A (Analytical gap report and owner checklist) |
 
 ---
 
@@ -49,7 +51,7 @@
 1. **JustWatch Scope, Rate/Quota, Preflight & Ledger:** **PARTIAL / BLOCKED** (Mocked accounting and preflight scripts verified offline; live quota receipts and preflight execution pending live coordinator approval).
 2. **Fresh 15-Title Collection & Snapshot:** **BLOCKED** (0/15 fresh collection executed; historical canary covered 2 titles, but fresh panel requires live authorization).
 3. **Adjudication & Accuracy Metrics:** **BLOCKED** (Precision/recall/accuracy metrics UNDEFINED; $N_{\text{fresh\_adjudicated}} = 0$).
-4. **Evidence Custody & Provenance:** **CONFIRMED** (336,717 bytes across 20 artifacts securely stored at `~/.hermes/private/issue97-canary-ff15058/` pinned to commit `ff150586319e89b8ce4f8dfde9403a33eceea1d1`).
+4. **Evidence Custody & Provenance:** **CONFIRMED** (336,717 bytes across 20 artifacts securely stored at restricted custody `issue97-canary-ff15058/` pinned to commit `ff150586319e89b8ce4f8dfde9403a33eceea1d1`).
 
 ### Issue #103 Criteria (5 Core Criteria)
 1. **Tier/Add-on Selection & Entitlement Meanings:** **PASS** (API endpoints and UI settings support subscription access modes: `included`, `addon`, `free`, `rent_buy`, `none`). Verified by `test_access_modes_api.py`, `test_issue103_api.py`.

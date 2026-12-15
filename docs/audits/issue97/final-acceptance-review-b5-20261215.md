@@ -29,7 +29,7 @@
 
 ## 3. Spot-Checks (B5 Independent Verification)
 
-- **Custody Timestamps (C02 / C05):** Verified 20 preserved artifacts in restricted storage (`~/.hermes/private/issue97-canary-ff15058/`), mode 0700/0600, SHA-256 matches 20/20 against manifest and Git blobs. Call 02 (`call-02-dune.json`) and probe/batch artifacts record timestamps consistent with the November 24, 2026 collection run (`v20261124_135310` to `v20261124_150434`).
+- **Custody Timestamps (C02 / C05):** Verified 20 preserved artifacts in restricted storage (custody record `issue97-canary-ff15058/`), mode 0700/0600, SHA-256 matches 20/20 against manifest and Git blobs. Call 02 (`call-02-dune.json`) and probe/batch artifacts record timestamps consistent with the November 24, 2026 collection run (`v20261124_135310` to `v20261124_150434`).
 - **Window Arithmetic:** B3 legs evaluated under coordinator correction. At evaluation time (Dec-15 ~12:20Z), age is ~18.3 hours. The 24-hour window extends to Dec-15T18:08Z and the 72-hour window extends to Dec-17T18:08Z. B3's prior "Expired" labeling was incorrect; using coordinator stamps, both windows are open and active.
 - **Denominator Accounting:** B4 denominator table counts (62 total = 55 NL-run + 7 superseded / specific cohort entries) reconcile perfectly with `results.json` and stage E reconciliation manifests.
 
@@ -55,7 +55,7 @@ ISSUE_97_READY_FOR_CLOSURE_REVIEW
 
 ## 6. Limitations & Caveats
 
-- **Restricted Custody:** Raw provider responses and unredacted payloads remain in restricted local user storage (`~/.hermes/private/issue97-canary-ff15058/`) and are not committed to public Git history.
+- **Restricted Custody:** Raw provider responses and unredacted payloads remain in restricted local user storage (custody record `issue97-canary-ff15058/`) and are not committed to public Git history.
 - **Offline / Zero-Cost Constraint:** All verifications relied on offline test runners, synthetic/sanitized fixtures, and read-only custody checks without executing live API calls or incurring spend.
 
 ---
