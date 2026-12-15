@@ -850,8 +850,7 @@ class JustWatchRegressionCoverageTests(TestCase):
     # -------------------------------------------------------------------------
     # 6. Relevant country and access type examples (NL, IT, JP) fixture data.
     # -------------------------------------------------------------------------
-    def test_disabled_provider_offers_are_skipped(self):
-        """When a provider is disabled (such as apple_tv_store by default), its offers are skipped."""
+    def test_disabled_provider_without_a_catalogue_mapping_is_skipped(self):
         self.assertFalse(self.apple_store.is_enabled)
         movie = Movie.objects.create(
             tmdb_id=80001, title="Global Cinema Showcase", year=2024, content_type="movie"
@@ -862,10 +861,12 @@ class JustWatchRegressionCoverageTests(TestCase):
         source = source_with(post)
         service = AvailabilityRefreshService(source=source)
 
-        service.refresh_content(movie, country="NL")
+        result = service.refresh_content(movie, country="NL")
+
+        self.assertEqual(result.skipped_by_reason, {"unsupported_provider": 2})
         self.assertFalse(
             ModelOffer.objects.filter(tmdb_id=80001, provider=self.apple_store).exists(),
-            "Offers for disabled provider must be skipped"
+            "Offers for a disabled provider without a matching mapping must be skipped",
         )
 
     def test_multi_country_and_access_type_normalization_with_enabled_providers(self):
