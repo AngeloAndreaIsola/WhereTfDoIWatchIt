@@ -1306,11 +1306,10 @@ def _drain_one(
             movie.tmdb_id, source, request.last_error,
         )
         return rate_limit_hit
-    except SourceFetchError as exc:
-        # Provider fetch failures are expected per-title outcomes. In
-        # particular, refresh_content_for_revision deliberately lets the
-        # service's exception pass through so the queue can charge the
-        # attempt, record the diagnostic, and continue draining other titles.
+    except (SourceFetchError, TimeoutError) as exc:
+        # Provider failures and timeouts are expected per-title outcomes.
+        # Charge the already reserved attempt, record its diagnostic, and keep
+        # draining other titles within the run budget.
         record_title_completion(check)
         summary.errors += 1
         request.attempts += 1

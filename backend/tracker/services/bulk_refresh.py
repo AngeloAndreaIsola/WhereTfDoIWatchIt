@@ -734,6 +734,15 @@ def _process_watchlist_refresh_locked(
                     "Upstream has no record of tmdb_id=%s source=%s: %s",
                     movie.tmdb_id, slug, exc,
                 )
+            except (SourceFetchError, TimeoutError) as exc:
+                # Provider failures and timeouts consume the reserved attempt
+                # and run budget, but must not stop later watchlist titles.
+                record_title_completion(check)
+                summary.errors += 1
+                logger.error(
+                    "Error refreshing movie tmdb_id=%s source=%s: %s",
+                    movie.tmdb_id, slug, exc, exc_info=True,
+                )
             except Exception as exc:
                 record_title_completion(check)
                 logger.exception(
