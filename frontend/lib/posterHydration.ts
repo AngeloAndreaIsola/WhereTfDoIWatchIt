@@ -1,0 +1,166 @@
+export const POSTER_IMAGE_BASE = "https://image.tmdb.org/t/p/w500";
+
+type ContentType = "movie" | "series";
+type Listener = () => void;
+
+interface PosterRequest {
+  key: string;
+  tmdbId: number;
+  contentType: ContentType;
+  path: string;
+}
+
+interface Lookup {
+  request: PosterRequest;
+  subscribers: number;
+  attempts: number;
+}
+
+const CACHE_LIMIT = 256;
+const SUCCESS_TTL = 15 * 60_000;
+const MISS_TTL = 60_000;
+const BROKEN_IMAGE_TTL = 15 * 60_000;
+const MAX_ATTEMPTS = 3;
+
+const results = new Map<string, { url: string | null; expires: number }>();
+const failedImages = new Map<string, { replacement: boolean; expires: number }>();
+const listeners = new Set<Listener>();
+const queued = new Map<string, Lookup>();
+let running: Lookup | undefined;
+let waitUntil = 0;
+let wakeTimer: ReturnType<typeof setTimeout> | undefined;
+
+export function posterImageUrl(path: string) {
+  const value = path.trim();
+  if (/^\/[a-z0-9_-]+\.(jpg|jpeg|png|webp)$/i.test(value)) return POSTER_IMAGE_BASE + value;
+  try {
+    const url = new URL(value);
+    if (url.protocol === "https:" || url.protocol === "http:") return url.href;
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function posterRequest(tmdbId?: number | null, contentType?: string, path = ""): PosterRequest | null {
+  if (!tmdbId || !Number.isSafeInteger(tmdbId) || tmdbId < 1 ||
+      (contentType !== "movie" && contentType !== "series")) return null;
+  return { tmdbId, contentType, path, key: JSON.stringify([contentType, tmdbId, path]) };
+}
+
+function read<T extends { expires: number }>(cache: Map<string, T>, key: string) {
+  const entry = cache.get(key);
+  return entry && entry.expires > Date.now() ? entry : undefined;
+}
+
+function remember<T>(cache: Map<string, T>, key: string, value: T) {
+  cache.delete(key);
+  cache.set(key, value);
+  if (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value!);
+}
+
+function failedImage(request: PosterRequest, url: string) {
+  return read(failedImages, JSON.stringify([request.contentType, request.tmdbId, url]));
+}
+
+export function reportPosterFailure(request: PosterRequest, url: string, replacement: boolean) {
+  remember(failedImages, JSON.stringify([request.contentType, request.tmdbId, url]), {
+    replacement: replacement || !!failedImage(request, url)?.replacement,
+    expires: Date.now() + BROKEN_IMAGE_TTL,
+  });
+  listeners.forEach((listener) => listener());
+}
+
+export function displayedPoster(request: PosterRequest, original: string | null) {
+  if (original && !failedImage(request, original)) return original;
+  const replacement = read(results, request.key)?.url;
+  return replacement && !failedImage(request, replacement) ? replacement : null;
+}
+
+export function subscribeToPosters(listener: Listener) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+function postpone() {
+  clearTimeout(wakeTimer);
+  wakeTimer = undefined;
+  if (running || queued.size === 0) return;
+  if (waitUntil > Date.now()) {
+    wakeTimer = setTimeout(postpone, waitUntil - Date.now());
+    return;
+  }
+  const next = queued.values().next().value as Lookup;
+  queued.delete(next.request.key);
+  running = next;
+  void lookupPoster(next);
+}
+
+function retryDelay(header: string | null) {
+  const seconds = header && /^\d+$/.test(header)
+    ? Number(header)
+    : (Date.parse(header ?? "") - Date.now()) / 1000;
+  return Math.min(86_400, Math.max(1, Number.isNaN(seconds) ? 60 : seconds)) * 1000;
+}
+
+async function lookupPoster(job: Lookup) {
+  const { request } = job;
+  let url: string | null = null;
+  let retry = false;
+  try {
+    job.attempts++;
+    const response = await fetch(`/api/movie/${request.tmdbId}/poster/`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(10_000),
+      body: JSON.stringify({ content_type: request.contentType, poster_path: request.path }),
+    });
+    const retryAfter = response.headers?.get("Retry-After");
+    if (response.status === 429 || (response.status === 503 && retryAfter === "1")) {
+      const delay = response.status === 429 ? retryDelay(retryAfter ?? null) : job.attempts * 1000;
+      waitUntil = Date.now() + delay;
+      retry = job.subscribers > 0 && job.attempts < MAX_ATTEMPTS;
+    } else if (response.ok) {
+      const { poster_path: path } = await response.json();
+      const candidate = typeof path === "string" ? posterImageUrl(path) : null;
+      if (candidate && candidate !== posterImageUrl(request.path) && !failedImage(request, candidate)) {
+        url = candidate;
+      }
+    }
+  } catch {
+    // Transport and response failures use the same short-lived fallback.
+  } finally {
+    running = undefined;
+    if (retry) {
+      queued.set(request.key, job);
+    } else {
+      const expires = Math.max(waitUntil, Date.now() + (url ? SUCCESS_TTL : MISS_TTL));
+      remember(results, request.key, { url, expires });
+      listeners.forEach((listener) => listener());
+    }
+    postpone();
+  }
+}
+
+export function schedulePoster(request: PosterRequest) {
+  const original = posterImageUrl(request.path);
+  if (read(results, request.key) || (original && failedImage(request, original)?.replacement)) {
+    return;
+  }
+
+  const active = running?.request.key === request.key ? running : queued.get(request.key);
+  const job = active ?? { request, subscribers: 0, attempts: 0 };
+  job.subscribers++;
+  if (!active) {
+    queued.set(request.key, job);
+    // Let all inventory effects and their preceding cleanups settle first.
+    queueMicrotask(postpone);
+  }
+  return () => {
+    job.subscribers--;
+    if (job.subscribers === 0 && queued.get(request.key) === job) {
+      queued.delete(request.key);
+      if (queued.size === 0) clearTimeout(wakeTimer);
+    }
+  };
+}
