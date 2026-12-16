@@ -13,7 +13,7 @@ from availability.models import (
 from tracker.models import Movie, MovieIdentityAudit, RefreshRequestStatus
 
 # The observed local fingerprint is (TMDb ID, display title, year), all in the
-# movie namespace. See docs/audits/remediation_113_plan.md for upstream evidence.
+# movie namespace. See docs/audits/remediation_113_disposition.md for dispositions.
 OBSERVED = {
     814: (999901, "X", 2020),
     818: (33, "BehindA404", 2000),
@@ -34,6 +34,7 @@ INVENTORY_ONLY = {
     825: "preserve genuine Evacuation metadata for separate identity review",
     827: "upstream identity unverified after a 502",
 }
+CONFIRMED_SYNTHETIC = {818}
 BLOCKING_RELATIONS = (
     "watchlist_items", "user_data", "watch_events", "availabilities",
     "language_infos", "scraped_mappings", "bootstrap_evidence",
@@ -95,6 +96,9 @@ def refusal(movie, before, *, restore, alias):
                 return "no matching issue #113 quarantine audit"
         return None
 
+    if movie.pk not in CONFIRMED_SYNTHETIC:
+        return "synthetic origin is unconfirmed for this local row"
+
     protected = (*BLOCKING_RELATIONS, *TYPED_RELATIONS, "verified_candidate_audits")
     if any(before["references"][name] for name in protected):
         return "legitimate user state, availability or identity evidence is present"
@@ -106,7 +110,7 @@ def refusal(movie, before, *, restore, alias):
 
 
 class Command(BaseCommand):
-    help = "Inventory #113 movies, or apply/reverse an exact allowlisted quarantine."
+    help = "Inventory #113 movies, quarantine confirmed fixtures, or reverse an audited quarantine."
 
     def add_arguments(self, parser):
         parser.add_argument("--movie-id", type=int, action="append", required=True)

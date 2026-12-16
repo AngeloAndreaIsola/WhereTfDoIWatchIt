@@ -11,7 +11,7 @@ from django.test import SimpleTestCase, TestCase, TransactionTestCase
 
 from availability.services.legacy_ingest import ingest_scraped_mapping
 from config.test_database import require_disposable_database
-from tracker.models import Movie, MovieIdentityAudit, Provider, RefreshRequest, Region, ScrapedContentMapping, UserMovieData, WatchlistItem
+from tracker.models import BlockedReason, Movie, MovieIdentityAudit, Provider, RefreshRequest, Region, ScrapedContentMapping, UserMovieData, WatchlistItem
 from tracker.services.enrichment import enrich_movie_from_tmdb, resolve_or_create_movie, sync_movie_fields
 from tracker.services.letterboxd import LetterboxdRow, import_rows
 from tracker.services.tmdb import TMDbItem
@@ -133,6 +133,70 @@ class QuarantineCommandTests(TransactionTestCase):
         with self.assertRaisesMessage(CommandError, "batch refused"):
             self.run_command(818, apply=True)
         self.assertFalse(MovieIdentityAudit.objects.exists())
+
+    def test_retained_inventory_only_plans_the_confirmed_fixture(self):
+        # Reconstruct the historical report's fingerprints and refresh counts.
+        rows = [
+            (814, 999901, "X", 2020, 0, 0),
+            (818, 33, "BehindA404", 2000, 1, 0),
+            (819, 9001, "AllFail", 2020, 0, 0),
+            (820, 99001, "Trace", 2000, 1, 0),
+            (821, 99002, "T2", 2000, 0, 0),
+            (822, 99003, "T3", 2000, 0, 0),
+            (823, 99004, "T4", 2000, 1, 0),
+            (824, 875001, "Neg", 2020, 4, 4),
+            (825, 875002, "Neg", 2021, 8, 4),
+            (826, 875003, "Neg", 2020, 4, 4),
+            (827, 875004, "Neg", 2020, 3, 4),
+            (828, 876001, "Neg", 2020, 3, 4),
+            (829, 877001, "Case", 2020, 1, 4),
+        ]
+        self.refresh.delete()
+        for pk, tmdb_id, title, year, done, blocked in rows:
+            if pk != self.movie.pk:
+                Movie.objects.create(
+                    pk=pk, tmdb_id=tmdb_id, title=title, year=year,
+                    overview="Evacuation" if pk == 825 else "",
+                )
+            for status, count, reason in (("done", done, ""), ("blocked", blocked, BlockedReason.QUOTA_EXHAUSTED)):
+                for _ in range(count):
+                    RefreshRequest.objects.create(movie_id=pk, status=status, blocked_reason=reason)
+
+        ids = [row[0] for row in rows]
+        history = list(RefreshRequest.objects.order_by("pk").values())
+        self.assertEqual(len(history), 50)
+        report = self.run_command(*ids)
+        self.assertEqual(
+            {row["id"]: row["status"] for row in report["movies"]},
+            {pk: "planned" if pk == 818 else "refused" for pk in ids},
+        )
+        for result, (pk, _, _, _, done, blocked) in zip(report["movies"], rows):
+            with self.subTest(pk=pk):
+                counts = result["before"]["references"]["refresh_requests"]
+                self.assertEqual(counts, {"done": done, "blocked": blocked, "failed": 0, "pending": 0})
+
+        with self.assertRaisesMessage(CommandError, "batch refused"):
+            self.run_command(818, 821, apply=True)
+        self.assertFalse(Movie.objects.filter(is_quarantined=True).exists())
+        self.assertFalse(MovieIdentityAudit.objects.exists())
+        self.run_command(818, apply=True)
+        self.assertEqual(list(Movie.objects.filter(is_quarantined=True).values_list("pk", flat=True)), [818])
+        self.run_command(818, restore=True, apply=True)
+        self.assertFalse(Movie.objects.filter(is_quarantined=True).exists())
+        self.assertEqual(list(RefreshRequest.objects.order_by("pk").values()), history)
+
+    def test_withheld_historical_candidate_can_only_reverse_audited_quarantine(self):
+        movie = Movie.objects.create(pk=819, tmdb_id=9001, title="AllFail", year=2020, is_quarantined=True)
+        with self.assertRaisesMessage(CommandError, "batch refused"):
+            self.run_command(movie.pk, apply=True, restore=True)
+        MovieIdentityAudit.objects.create(
+            movie=movie, movie_pk=movie.pk, operation="quarantine", provenance="issue_113",
+        )
+        self.assertEqual(self.run_command(movie.pk, apply=True, restore=True)["movies"][0]["status"], "applied")
+        with self.assertRaisesMessage(CommandError, "batch refused"):
+            self.run_command(movie.pk, apply=True)
+        movie.refresh_from_db()
+        self.assertFalse(movie.is_quarantined)
 
     def test_quarantine_and_reversal_are_idempotent_and_keep_references(self):
         self.assertEqual(self.run_command(818, apply=True)["movies"][0]["status"], "applied")

@@ -1,5 +1,9 @@
 # Issue #113 fixture isolation and historical quarantine
 
+The candidate labels and clone results below describe the historical
+rehearsal. See the [per-record disposition](remediation_113_disposition.md) for
+the current evidence review and forward eligibility.
+
 ## Provenance and inventory
 
 The serving stack is Compose project `wheretfdoiwatchit`. The read-only snapshot
@@ -63,8 +67,8 @@ application may reuse that ID. Review PK 825 as its own correction with its
 
 Run these examples from the approved application image with its intended
 database settings. The full inventory requires tracker `0061`. The first
-command is read-only. It reports refusals for inventory-only rows and prints a
-before and projected after snapshot for each candidate.
+command is read-only. It reports refusals for withheld rows and prints the
+before and projected after snapshot for the confirmed fixture.
 
 ```sh
 python manage.py quarantine_fixture_movies \
