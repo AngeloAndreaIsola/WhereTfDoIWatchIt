@@ -25,6 +25,7 @@ from .models import (
     AvailabilityRefreshStatus,
     AvailabilityRefreshType,
     AvailabilityResolutionReason,
+    BlockedReason,
     ExternalProviderMapping,
     LanguageEntry,
     LanguageInfo,
@@ -3318,13 +3319,41 @@ def link_tmdb(request, pk: int):
                 status=409,
             )
 
+    from .services.identity_revisions import capture_current_revision, retire_current_revision
+
     with transaction.atomic():
+        # Serialize relinks with title-result publication. A worker that owns
+        # this row first completes under the old identity; otherwise its
+        # publication guard will discard the stale result.
+        movie = Movie.objects.select_for_update().get(pk=pk)
+        conflict = Movie.objects.filter(
+            tmdb_id=details.tmdb_id, content_type=new_type,
+        ).exclude(pk=movie.pk).first()
+        if conflict is not None:
+            return Response(
+                {
+                    "error": "target identity already exists on another record",
+                    "existing_movie_id": conflict.pk,
+                    "tmdb_id": details.tmdb_id,
+                    "content_type": new_type,
+                },
+                status=409,
+            )
         old_identity = {
             "tmdb_id": movie.tmdb_id,
             "content_type": movie.content_type,
             "title": movie.title,
             "year": movie.year,
         }
+        typed_identity_changed = (
+            old_identity["tmdb_id"] != details.tmdb_id
+            or old_identity["content_type"] != new_type
+        )
+        old_revision = (
+            retire_current_revision(movie)
+            if typed_identity_changed and old_identity["tmdb_id"] > 0
+            else None
+        )
         movie.tmdb_id = details.tmdb_id
         movie.title = new_title
         movie.title_is_override = bool(override_title)
@@ -3335,6 +3364,20 @@ def link_tmdb(request, pk: int):
         movie.save(update_fields=[
             "tmdb_id", "content_type", "title", "title_is_override", "canonical_title", "year",
         ])
+        if typed_identity_changed:
+            capture_current_revision(movie)
+            # Keep each row as an auditable request for its original identity,
+            # but free the pending scope so the new revision can be enqueued.
+            if old_revision is not None:
+                RefreshRequest.objects.filter(
+                    movie=movie, identity_revision=old_revision,
+                    status=RefreshRequestStatus.PENDING,
+                ).update(
+                    status=RefreshRequestStatus.BLOCKED,
+                    blocked_reason=BlockedReason.SUPERSEDED,
+                    completed_at=timezone.now(),
+                    last_error="Movie identity changed before refresh execution",
+                )
 
         changes = {}
         for field, old in old_identity.items():
@@ -3352,7 +3395,7 @@ def link_tmdb(request, pk: int):
         )
 
         # Invalidate cached availability for the old tmdb_id if it differs
-        if old_identity["tmdb_id"] != details.tmdb_id:
+        if typed_identity_changed:
             Availability.objects.filter(movie=movie).delete()
             # The canonical offers now key on a TMDb id that has likely never
             # been fetched — request a refresh (local insert, async drain).

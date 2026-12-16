@@ -105,8 +105,13 @@ class RevisionMigrationTests(TransactionTestCase):
                          .values_list("pk", flat=True).get(), pending.pk)
         self.assertEqual(snapshot(RefreshRequest, request_fields), original_requests)
         self.assertEqual(snapshot(TitleAvailabilityCheck, check_fields), original_checks)
-        self.assertEqual(coverage(), legacy)
-        self.assertEqual(eligible_enqueue_scopes(), [])
+        # Unknown history remains auditable but is not evidence for the current
+        # typed identity's cooldown or freshness state.
+        self.assertEqual(coverage(), ([False, False], [True, True], True))
+        self.assertEqual(
+            eligible_enqueue_scopes(),
+            [(DEFAULT_SOURCE_SLUG, "NL"), (DEFAULT_SOURCE_SLUG, "US"), ("justwatch", "NL")],
+        )
         self.assertEqual(_latest_request_evidence([movie.pk], batch=batch, country="NL"), report)
 
         baseline = MovieIdentityRevision.objects.get(movie_id=movie.pk, origin="baseline")
@@ -135,7 +140,7 @@ class RevisionMigrationTests(TransactionTestCase):
         self.assertEqual(snapshot(Request, request_fields), original_requests)
         self.assertEqual(snapshot(Check, check_fields), original_checks)
         migrate(BACKFILLED)
-        self.assertEqual(coverage(), legacy)
+        self.assertEqual(coverage(), ([False, False], [True, True], True))
         self.assertEqual(MovieIdentityRevision.objects.get(movie_id=series.pk, origin="baseline").content_type, "series")
 
 
@@ -192,11 +197,9 @@ class RevisionConstraintsTests(TestCase):
         unknown = MovieIdentityRevision.objects.create(movie=self.movie, origin="unknown")
         scope = dict(movie=self.movie, source="justwatch", country="NL")
         pending = RefreshRequest.objects.create(**scope, identity_revision=unknown, batch=uuid.uuid4())
-        with self.assertRaises(IntegrityError), transaction.atomic():
-            RefreshRequest.objects.create(**scope, identity_revision=self.original)
-        pending.settle("blocked", blocked_reason="superseded")
         replacement = RefreshRequest.objects.create(**scope, identity_revision=self.original)
         self.assertNotEqual(pending.pk, replacement.pk)
+        self.assertTrue(pending.is_terminal is False)
         self.assertEqual(unknown.refresh_requests.get().batch, pending.batch)
 
     def test_cross_movie_and_cross_type_attribution_rejected(self):
@@ -234,9 +237,10 @@ class RevisionConstraintsTests(TestCase):
 
     def test_colliding_legacy_alias_preserves_history_in_callers_transaction(self):
         batch = uuid.uuid4()
-        alias = RefreshRequest.objects.create(movie=self.movie, country="", batch=batch,
+        alias = RefreshRequest.objects.create(movie=self.movie, identity_revision=self.original, country="", batch=batch,
                                               attempts=2, last_error="retry detail")
-        winner = RefreshRequest.objects.create(movie=self.movie, source=DEFAULT_SOURCE_SLUG, country="NL")
+        winner = RefreshRequest.objects.create(movie=self.movie, identity_revision=self.original,
+                                              source=DEFAULT_SOURCE_SLUG, country="NL")
         with transaction.atomic():
             selected = request_availability_refresh(self.movie, source=DEFAULT_SOURCE_SLUG, country="NL",
                                                     source_configuration={}, if_stale=False)

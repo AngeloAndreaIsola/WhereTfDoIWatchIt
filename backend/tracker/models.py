@@ -1042,7 +1042,7 @@ class RefreshRequest(models.Model):
         ordering = ["priority", "requested_at"]
         constraints = [
             models.UniqueConstraint(
-                fields=["movie", "source", "country"],
+                fields=["movie", "identity_revision", "source", "country"],
                 condition=models.Q(status="pending"),
                 name="uniq_refreshrequest_pending_movie_source_country",
             ),
@@ -1064,6 +1064,18 @@ class RefreshRequest(models.Model):
                 name="refreshrequest_drain_order",
             ),
         ]
+
+    def save(self, *args, **kwargs):
+        # New requests created by older call sites and integrations still need
+        # typed ownership. Historical rows are assigned by migration 0067.
+        if self._state.adding and self.identity_revision_id is None and self.movie_id:
+            from tracker.services.identity_revisions import current_revision
+            from django.db import transaction
+
+            with transaction.atomic():
+                self.identity_revision = current_revision(self.movie, lock=True)
+                return super().save(*args, **kwargs)
+        return super().save(*args, **kwargs)
 
     def __str__(self):
         scope = self.source or "default"
@@ -1132,7 +1144,7 @@ class TitleAvailabilityCheck(models.Model):
     class Meta:
         constraints = [
             models.UniqueConstraint(
-                fields=["movie", "tmdb_id", "content_type", "country", "source"],
+                fields=["movie", "identity_revision", "tmdb_id", "content_type", "country", "source"],
                 name="uniq_title_availability_check_scope",
             ),
         ]

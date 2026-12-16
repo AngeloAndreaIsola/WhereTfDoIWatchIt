@@ -7,12 +7,19 @@ validation, and durable identity audits. Offline fixtures only.
 """
 
 from unittest.mock import patch
+from types import SimpleNamespace
 
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from tracker.models import Availability, Movie, MovieIdentityAudit, Region, WatchlistItem
+from tracker.models import (
+    Availability, Movie, MovieIdentityAudit, MovieIdentityRevision, RefreshRequest,
+    RefreshRequestStatus, Region, WatchlistItem,
+)
 from tracker.services.enrichment import resolve_or_create_movie, sync_movie_fields
+from tracker.services.identity_revisions import current_revision
+from tracker.services.refresh_requests import request_availability_refresh
+from availability.services.refresh import AvailabilityRefreshService, RefreshIdentityChanged
 from tracker.services.tmdb import TMDbItem
 from availability.services.candidate_acceptance import safe_enrich_or_create_movie
 
@@ -196,6 +203,59 @@ class LinkTmdbGuardTests(TestCase):
         self.assertEqual(audit.operation, "link")
         self.assertEqual(audit.changes["tmdb_id"], {"old": 999, "new": 164})
         self.assertEqual(audit.changes["title"]["new"], "My Alias")
+
+    def test_relink_preserves_old_refresh_attribution_and_opens_new_scope(self):
+        movie = Movie.objects.create(tmdb_id=999, title="Placeholder", year=None)
+        old_revision = current_revision(movie)
+        old_request = request_availability_refresh(
+            movie, source="justwatch", country="NL", if_stale=False,
+            source_configuration={},
+        )
+
+        with patch("tracker.views.TMDbClient") as mock_cls:
+            mock_cls.return_value.details.return_value = _details(164, "Breakfast at Tiffany's", 1961)
+            response = self.client.post(
+                f"/api/movie/{movie.pk}/link-tmdb/", data={"tmdb_id": 164},
+                content_type="application/json",
+            )
+
+        self.assertEqual(response.status_code, 200, response.content)
+        old_request.refresh_from_db()
+        movie.refresh_from_db()
+        self.assertEqual(old_request.identity_revision_id, old_revision.pk)
+        self.assertEqual(old_request.identity_revision.tmdb_id, 999)
+        self.assertEqual(old_request.status, RefreshRequestStatus.BLOCKED)
+        self.assertEqual(old_request.blocked_reason, "superseded")
+        new_revision = MovieIdentityRevision.objects.get(movie=movie, retired_at__isnull=True)
+        self.assertNotEqual(new_revision.pk, old_revision.pk)
+        self.assertEqual((new_revision.tmdb_id, new_revision.content_type), (164, "movie"))
+        self.assertTrue(RefreshRequest.objects.filter(
+            movie=movie, identity_revision=new_revision,
+            status=RefreshRequestStatus.PENDING,
+        ).exists())
+
+    def test_inflight_old_identity_result_is_discarded_at_publication(self):
+        movie = Movie.objects.create(tmdb_id=999, title="Placeholder", year=None)
+        old_revision = current_revision(movie)
+        old_id = movie.tmdb_id
+
+        # Simulate the relink winning the row lock after fetch and before the
+        # availability writer enters its publication transaction.
+        old_revision.retired_at = old_revision.recorded_at
+        old_revision.save(update_fields=["retired_at"])
+        movie.tmdb_id = 164
+        movie.save(update_fields=["tmdb_id"])
+        current_revision(movie)
+
+        service = AvailabilityRefreshService(source=SimpleNamespace(slug="justwatch"))
+        with patch.object(service, "_persist_locked") as publish:
+            with self.assertRaises(RefreshIdentityChanged):
+                service._persist(
+                    object(), tmdb_id=old_id,
+                    identity_revision_id=old_revision.pk,
+                    movie_id=movie.pk, content_type="movie",
+                )
+        publish.assert_not_called()
 
     def test_relink_without_override_uses_canonical_title_and_clears_flag(self):
         movie = Movie.objects.create(tmdb_id=999, title="Old Alias", title_is_override=True)

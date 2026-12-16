@@ -62,7 +62,7 @@ from django.utils import timezone
 from availability.domain.enums import ContentType
 from availability.freshness import TITLE_AGGREGATORS, source_configuration_snapshot
 from availability.models import Offer
-from availability.services.refresh import AvailabilityRefreshService
+from availability.services.refresh import AvailabilityRefreshService, RefreshIdentityChanged
 from availability.services.source_permissions import title_source_is_authorized
 from availability.sources import DEFAULT_SOURCE_SLUG, source_registry
 from availability.sources.base import SourceFetchStopped, SourceQuotaExceeded
@@ -108,6 +108,10 @@ from .title_availability_cache import (
     title_departures,
 )
 from .watchability import RefreshState
+from .identity_revisions import (
+    compatible_revision_ids, current_revision, refresh_content_for_revision,
+    same_current_revision,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -168,13 +172,19 @@ def recently_attempted(movie, source: str = "", country: str = "") -> bool:
     """
     scope = source or DEFAULT_SOURCE_SLUG
     scopes = {scope, ""} if scope == DEFAULT_SOURCE_SLUG else {scope}
-    return RefreshRequest.objects.filter(
+    revision = current_revision(movie)
+    queryset = RefreshRequest.objects.filter(
         movie=movie,
         source__in=scopes,
         country=(country or "").strip().upper(),
         status__in=[RefreshRequestStatus.DONE, RefreshRequestStatus.FAILED],
         completed_at__gte=timezone.now() - RECENT_ATTEMPT_WINDOW,
-    ).exists()
+    )
+    if revision is not None and any(
+        field.name == "identity_revision" for field in RefreshRequest._meta.fields
+    ):
+        queryset = queryset.filter(identity_revision_id__in=compatible_revision_ids(revision))
+    return queryset.exists()
 
 
 def request_availability_refresh(
@@ -238,9 +248,13 @@ def request_availability_refresh(
             # Old requests have no typed attempt timestamp. Keep their
             # cooldown until this scope has a cache record. From then on the
             # typed cache owns the cooldown, including after a TMDb relink.
-            if freshness_source not in TITLE_AGGREGATORS or not TitleAvailabilityCheck.objects.filter(
+            revision = current_revision(movie)
+            checks = TitleAvailabilityCheck.objects.filter(
                 movie=movie, source=freshness_source, country=country,
-            ).exists():
+            )
+            if revision is not None:
+                checks = checks.filter(identity_revision_id__in=compatible_revision_ids(revision))
+            if freshness_source not in TITLE_AGGREGATORS or not checks.exists():
                 return None
 
         effective_priority = priority
@@ -251,6 +265,8 @@ def request_availability_refresh(
             effective_priority = min(priority, RefreshPriority.NEW)
 
         with transaction.atomic():
+            revision = current_revision(movie, lock=True)
+            movie.tmdb_id, movie.content_type = revision.tmdb_id, revision.content_type
             # Empty source is a legacy alias for the default source. Let the
             # partial unique constraint arbitrate concurrent adoption safely.
             if source == DEFAULT_SOURCE_SLUG:
@@ -259,6 +275,7 @@ def request_availability_refresh(
                     source="",
                     country__in=[country, ""],
                     status=RefreshRequestStatus.PENDING,
+                    identity_revision=revision,
                 )
                 # Keep an explicit-market alias first if both it and a
                 # countryless alias exist. Preserve every losing batch row.
@@ -288,13 +305,16 @@ def request_availability_refresh(
                     source=source,
                     country=country,
                     status=RefreshRequestStatus.PENDING,
-                    defaults={"priority": effective_priority, "batch": batch, "manual": manual},
+                    identity_revision=revision,
+                    defaults={"priority": effective_priority, "batch": batch, "manual": manual,
+                              "identity_revision": revision},
                 )
             except IntegrityError:
                 # Concurrent event won the partial unique constraint; the row we
                 # want already exists — fall through to the upgrade check below.
                 request, created = RefreshRequest.objects.get(
-                    movie=movie, source=source, country=country, status=RefreshRequestStatus.PENDING
+                    movie=movie, source=source, country=country, status=RefreshRequestStatus.PENDING,
+                    identity_revision=revision,
                 ), False
 
             if not created:
@@ -926,6 +946,21 @@ def _drain_one(
     skips its acquire.
     """
     movie = request.movie
+    # Stage 1's backfill attributes pre-existing requests. Any newly created
+    # row without attribution is adopted only while it is still pending.
+    if request.identity_revision_id is None:
+        request.identity_revision = current_revision(movie)
+        request.save(update_fields=["identity_revision"])
+    if not same_current_revision(
+        movie.pk, request.identity_revision_id, movie.tmdb_id, movie.content_type,
+    ):
+        request.settle(
+            RefreshRequestStatus.BLOCKED,
+            blocked_reason=BlockedReason.SUPERSEDED,
+            error="Movie identity changed before refresh execution",
+        )
+        summary.requests_drained += 1
+        return rate_limit_hit
     source = resolve_request_source(request)
     scope_limiter = _limiter_for_scope(source, limiter, limiter_overrides)
 
@@ -947,6 +982,7 @@ def _drain_one(
 
     if (source in TITLE_AGGREGATORS or request.manual) and TitleAvailabilityCheck.objects.filter(
         movie=movie, tmdb_id=movie.tmdb_id, content_type=movie.content_type,
+        identity_revision=request.identity_revision,
         country=country, source=source, in_progress=True,
     ).exists():
         request.settle(
@@ -1155,12 +1191,26 @@ def _drain_one(
             # Charge attempts only after local source capacity is reserved.
             # source_budget already owns the quota ledger; do not reserve twice.
             summary.remaining_budget -= 1
-            check = record_title_attempt(movie, source, country)
+            check = record_title_attempt(
+                movie, source, country, identity_revision=request.identity_revision,
+            )
             # The user's selected market travels with the request. Sources that
             # answer per country (JustWatch) cannot be called without it, and
             # ones that answer globally (Streaming Availability) ignore it.
             source_scope = "" if request.manual and source == DEFAULT_SOURCE_SLUG else request.source
-            result = _service_for_scope(source_scope, service).refresh_content(movie, country=country or None)
+            result = refresh_content_for_revision(
+                _service_for_scope(source_scope, service), movie,
+                country=country or None, revision=request.identity_revision,
+            )
+    except RefreshIdentityChanged:
+        record_title_completion(check)
+        request.settle(
+            RefreshRequestStatus.BLOCKED,
+            blocked_reason=BlockedReason.SUPERSEDED,
+            error="Movie identity changed during refresh; fetched result discarded",
+        )
+        summary.requests_drained += 1
+        return rate_limit_hit
     except RateLimitExceeded:
         record_title_completion(check)
         summary.note_rate_limited_source(source)

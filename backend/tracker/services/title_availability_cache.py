@@ -111,23 +111,29 @@ def title_check_is_due(source, configuration, observed_at, check, departures, no
 
 
 def title_attempted_recently(movie, country, *, sources=TRACKED_SOURCES):
-    return set(TitleAvailabilityCheck.objects.filter(
+    from .identity_revisions import compatible_revision_ids, current_revision
+    revision = current_revision(movie)
+    queryset = TitleAvailabilityCheck.objects.filter(
         movie=movie, tmdb_id=movie.tmdb_id, content_type=movie.content_type,
         country=country or "", source__in=sources,
-    ).filter(
+    )
+    if revision is not None:
+        queryset = queryset.filter(identity_revision_id__in=compatible_revision_ids(revision))
+    return set(queryset.filter(
         Q(in_progress=True) | Q(last_attempted_at__gt=timezone.now() - ATTEMPT_COOLDOWN)
     ).values_list("source", flat=True))
 
 
-def record_title_attempt(movie, source, country):
+def record_title_attempt(movie, source, country, *, identity_revision=None):
     """Claim an attempt under the caller's drain lock and source budget."""
     if source not in TRACKED_SOURCES:
         return None
     now = timezone.now()
     check, _ = TitleAvailabilityCheck.objects.update_or_create(
         movie=movie, tmdb_id=movie.tmdb_id, content_type=movie.content_type,
-        source=source, country=country or "",
-        defaults={"last_attempted_at": now, "in_progress": True},
+        source=source, country=country or "", identity_revision=identity_revision,
+        defaults={"last_attempted_at": now, "in_progress": True,
+                  "identity_revision": identity_revision},
     )
     return check
 

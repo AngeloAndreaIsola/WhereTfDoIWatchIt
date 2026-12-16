@@ -137,6 +137,10 @@ from .write_barrier import writer_barrier
 
 logger = logging.getLogger(__name__)
 
+
+class RefreshIdentityChanged(RuntimeError):
+    """The title identity changed while a title targeted fetch was in flight."""
+
 #: Confidence for a mapping a source stated outright (it reported the TMDb id
 #: itself). Below a title/year match on purpose: an exact external id is the
 #: strongest *automated* evidence available, but it is still a source's claim,
@@ -262,7 +266,7 @@ class AvailabilityRefreshService:
         self.contents = content_repository or ProviderContentRepository()
         self.prices = price_repository or OfferPriceRepository()
 
-    def refresh_content(self, movie, *, country=None) -> RefreshResult:
+    def refresh_content(self, movie, *, country=None, identity_revision_id=None) -> RefreshResult:
         """Title-targeted refresh, optionally scoped to an explicit *country*.
 
         ``country`` is forwarded as a scope hint only. A source that ignores
@@ -283,7 +287,12 @@ class AvailabilityRefreshService:
                 self.source.slug, movie.tmdb_id, exc,
             )
             raise
-        return self._persist(result, tmdb_id=movie.tmdb_id)
+        return self._persist(
+            result, tmdb_id=movie.tmdb_id,
+            identity_revision_id=identity_revision_id,
+            movie_id=movie.pk if identity_revision_id is not None else None,
+            content_type=movie.content_type,
+        )
 
     def refresh_catalogue(self, *, provider=None, country=None, cursor=None,
                           pages: int = 1, priority=None) -> RefreshResult:
@@ -784,7 +793,8 @@ class AvailabilityRefreshService:
             ],
         )
 
-    def _persist(self, result, *, tmdb_id=None, persist_cursor=True) -> RefreshResult:
+    def _persist(self, result, *, tmdb_id=None, persist_cursor=True,
+                 identity_revision_id=None, movie_id=None, content_type=None) -> RefreshResult:
         """Persist one refresh unit behind the shared availability write barrier.
 
         All canonical availability writes (ProviderContent, ContentMapping,
@@ -794,9 +804,27 @@ class AvailabilityRefreshService:
         ``write_barrier`` documents the protocol and its deployment limits.
         """
         with writer_barrier(f"availability refresh for {self.source.slug}"):
-            return self._persist_locked(
-                result, tmdb_id=tmdb_id, persist_cursor=persist_cursor
-            )
+            if identity_revision_id is None:
+                return self._persist_locked(
+                    result, tmdb_id=tmdb_id, persist_cursor=persist_cursor
+                )
+            from tracker.models import Movie, MovieIdentityRevision
+            with transaction.atomic():
+                # The relink path locks this same Movie row. Holding it through
+                # persistence makes the identity check and every write one
+                # indivisible publication decision.
+                live = Movie.objects.select_for_update().get(pk=movie_id)
+                revision_matches = MovieIdentityRevision.objects.filter(
+                    pk=identity_revision_id, movie_id=movie_id,
+                    retired_at__isnull=True, tmdb_id=tmdb_id,
+                    content_type=content_type, movie__tmdb_id=tmdb_id,
+                    movie__content_type=content_type,
+                ).exists()
+                if not revision_matches or (live.tmdb_id, live.content_type) != (tmdb_id, content_type):
+                    raise RefreshIdentityChanged("Movie identity changed during refresh")
+                return self._persist_locked(
+                    result, tmdb_id=tmdb_id, persist_cursor=persist_cursor
+                )
 
     def _persist_locked(
         self, result, *, tmdb_id=None, persist_cursor=True

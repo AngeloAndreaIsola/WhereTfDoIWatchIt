@@ -105,6 +105,10 @@ from .title_availability_cache import (
     title_check_is_due,
     title_departures,
 )
+from .identity_revisions import (
+    compatible_revision_ids, current_revision, current_revision_id,
+    refresh_content_for_revision,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -135,10 +139,14 @@ def is_stale(
         country = country.upper()
         if configuration is None:
             configuration = source_configuration_snapshot([slug]).get(slug, {})
-        check = TitleAvailabilityCheck.objects.filter(
+        checks = TitleAvailabilityCheck.objects.filter(
             movie=movie, tmdb_id=movie.tmdb_id, content_type=movie.content_type,
             source=slug, country=country,
-        ).first()
+        )
+        revision = current_revision(movie)
+        if revision is not None:
+            checks = checks.filter(identity_revision_id__in=compatible_revision_ids(revision))
+        check = checks.first()
         if departures is None:
             departures = title_departures(movie.tmdb_id, movie.content_type, country, moment)
         return title_check_is_due(
@@ -239,12 +247,14 @@ def stale_refresh_scopes(
         refreshable if aggregators is None else aggregators, country, content_type,
         configurations=configurations,
     )
-    checks = {
-        check.source: check for check in TitleAvailabilityCheck.objects.filter(
+    checks_qs = TitleAvailabilityCheck.objects.filter(
             movie_id=movie_id, tmdb_id=tmdb_id, content_type=content_type,
             country=country, source__in=aggregators,
-        )
-    } if movie_id is not None else {}
+        ) if movie_id is not None else TitleAvailabilityCheck.objects.none()
+    revision_id = current_revision_id(movie_id) if movie_id is not None else None
+    if revision_id is not None:
+        checks_qs = checks_qs.filter(identity_revision_id=revision_id)
+    checks = {check.source: check for check in checks_qs}
     if departures is None:
         departures = title_departures(tmdb_id, content_type, country, moment)
     for slug in aggregators:
@@ -652,17 +662,20 @@ def _process_watchlist_refresh_locked(
                 else AvailabilityRefreshService(source=source_registry.get(slug))
             )
             check = None
+            revision = current_revision(movie)
             try:
                 with source_budget(scope_limiter, source=slug):
                     # Acquisition owns the local quota ledger. The run limit
                     # separately bounds attempts, including upstream failures.
                     summary.remaining_budget -= 1
                     requested_at = timezone.now()
-                    check = record_title_attempt(movie, slug, current_country)
+                    check = record_title_attempt(
+                        movie, slug, current_country, identity_revision=revision,
+                    )
                     # Same as the request-drain path: the selected market is
                     # explicit, never inferred.
-                    result = scope_service.refresh_content(
-                        movie, country=current_country
+                    result = refresh_content_for_revision(
+                        scope_service, movie, country=current_country, revision=revision,
                     )
                 record_title_completion(check, result, succeeded=True)
                 summary.refreshed += 1
@@ -698,6 +711,7 @@ def _process_watchlist_refresh_locked(
                 # transient failures never enter this evidence path.
                 RefreshRequest.objects.create(
                     movie=movie,
+                    identity_revision=revision,
                     source=slug,
                     country=current_country,
                     priority=RefreshPriority.BACKGROUND,
