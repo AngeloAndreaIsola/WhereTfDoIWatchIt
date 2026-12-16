@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback, useMemo, useRef, Suspense } from "react";
 import Link from "next/link";
 import TitlePoster from "@/components/TitlePoster";
+import { PosterInventory } from "@/components/PosterInventory";
 import { useSearchParams, useRouter, usePathname } from "next/navigation";
 import { FilterBar, FilterState } from "@/components/FilterBar";
 import { VpnWatchModal } from "@/components/VpnWatchModal";
@@ -130,6 +131,7 @@ function CatalogPageClient() {
     hasPrevious: cachedCatalog?.paginationInfo?.hasPrevious ?? false,
   });
   const [loading, setLoading] = useState(!cachedCatalog);
+  const [loadedPosterPage, setLoadedPosterPage] = useState(cachedCatalog ? initialCatalogCacheKey : null);
 
   const catalogCacheKey = useMemo(
     () => JSON.stringify({ filters, page, country: currentCountry }),
@@ -290,6 +292,7 @@ function CatalogPageClient() {
             hasPrevious: !!data.has_previous,
           };
           setItems(nextItems);
+          setLoadedPosterPage(key);
           setPaginationInfo(nextPagination);
           catalogPageCache.set({
             key,
@@ -518,7 +521,7 @@ function CatalogPageClient() {
           </p>
         </div>
       ) : (
-        <>
+        <PosterInventory titles={items} active={loadedPosterPage === catalogCacheKey}>
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
             {items.map((item) => {
               const watchRes = item.watchability || {};
@@ -684,7 +687,7 @@ function CatalogPageClient() {
             hasPrevious={paginationInfo.hasPrevious}
             onPageChange={setPage}
           />
-        </>
+        </PosterInventory>
       )}
 
       <VpnWatchModal

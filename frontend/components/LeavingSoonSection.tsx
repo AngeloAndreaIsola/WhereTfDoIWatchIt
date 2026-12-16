@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import TitlePoster from "@/components/TitlePoster";
+import { PosterInventory } from "@/components/PosterInventory";
 import { useLocale } from "@/lib/i18n/LocaleProvider";
 import {
   type LeavingSoonResponse,
@@ -170,6 +171,10 @@ export function LeavingSoonSection({
     const asOf = activeData.horizon.as_of;
     return groupLeavingOffers(activeData.items, asOf);
   }, [activeData, normalizedCountry]);
+  const posterTitles = useMemo(
+    () => [...grouped.next_7_days, ...grouped.days_8_14, ...grouped.days_15_30].map(({ movie }) => movie),
+    [grouped],
+  );
 
   if (!normalizedCountry) {
     return null;
@@ -434,6 +439,7 @@ export function LeavingSoonSection({
 
       {/* State 2: Confirmed departures */}
       {!loading && !isOffline && !error && activeData && grouped.totalDepartures > 0 && (
+        <PosterInventory titles={posterTitles}>
         <div data-testid="leaving-soon-departures" className="space-y-6">
           {grouped.next_7_days.length > 0 && (
             <div data-testid="group-next-7-days" className="space-y-2">
@@ -480,6 +486,7 @@ export function LeavingSoonSection({
             <span>{t("leavingSoon.coverageNoticeSparse")}</span>
           </div>
         </div>
+        </PosterInventory>
       )}
     </section>
   );

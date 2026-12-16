@@ -1,58 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import Image from "next/image";
-
-const images = "https://image.tmdb.org/t/p/w500";
-const pending = new Map<string, Promise<string | null>>();
-let queue: Promise<unknown> = Promise.resolve();
-let waitUntil = 0;
-
-function imageUrl(path: string) {
-  const value = path.trim();
-  if (/^\/[a-z0-9_-]+\.(jpg|jpeg|png|webp)$/i.test(value)) return images + value;
-  try {
-    const url = new URL(value);
-    if (url.protocol === "https:" || url.protocol === "http:") return url.href;
-  } catch {
-    return null;
-  }
-  return null;
-}
-
-function lookupPoster(tmdbId: number, contentType: string, posterPath: string) {
-  const key = JSON.stringify([tmdbId, contentType, posterPath]);
-  const existing = pending.get(key);
-  if (existing) return existing;
-
-  const task = queue.then(async () => {
-    if (Date.now() < waitUntil) return null;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const response = await fetch(`/api/movie/${tmdbId}/poster/`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal: AbortSignal.timeout(10000),
-        body: JSON.stringify({ content_type: contentType, poster_path: posterPath }),
-      });
-      if (response.status === 429) {
-        const seconds = Number(response.headers.get("Retry-After")) || 60;
-        waitUntil = Date.now() + Math.min(86400, Math.max(1, seconds)) * 1000;
-        return null;
-      }
-      if (response.status === 503 && response.headers.get("Retry-After") === "1" && attempt < 2) {
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-        continue;
-      }
-      if (!response.ok) return null;
-      const result = await response.json();
-      return typeof result.poster_path === "string" ? imageUrl(result.poster_path) : null;
-    }
-    return null;
-  }).catch(() => null).finally(() => pending.delete(key));
-  queue = task;
-  pending.set(key, task);
-  return task;
-}
+import { PosterInventoryContext } from "./PosterInventory";
+import {
+  displayedPoster, POSTER_IMAGE_BASE, posterImageUrl, posterRequest,
+  reportPosterFailure, schedulePoster, subscribeToPosters,
+} from "@/lib/posterHydration";
 
 interface Props {
   tmdbId?: number | null;
@@ -64,25 +18,19 @@ interface Props {
 
 export default function TitlePoster({ tmdbId, contentType, posterPath, title, optimized }: Props) {
   const path = posterPath ?? "";
-  const key = JSON.stringify([tmdbId, contentType, path]);
-  const original = imageUrl(path);
-  const [failedOriginal, setFailedOriginal] = useState<string>();
-  const [replacement, setReplacement] = useState<{ key: string; url: string }>();
-  const originalUsable = original !== null && failedOriginal !== key;
-  const url = originalUsable ? original : (replacement?.key === key ? replacement.url : null);
-
+  const inventory = useContext(PosterInventoryContext);
+  const request = useMemo(() => posterRequest(tmdbId, contentType, path), [tmdbId, contentType, path]);
+  const original = posterImageUrl(path);
+  const [failedUntypedUrl, setFailedUntypedUrl] = useState<string>();
+  const url = useSyncExternalStore(
+    subscribeToPosters,
+    () => request ? displayedPoster(request, original) : original === failedUntypedUrl ? null : original,
+    () => original,
+  );
+  const needsLookup = original ? url !== original : inventory === "standalone";
   useEffect(() => {
-    if (originalUsable || !tmdbId || (contentType !== "movie" && contentType !== "series")) {
-      return;
-    }
-    let ignore = false;
-    lookupPoster(tmdbId, contentType, path).then((newUrl) => {
-      if (!ignore && newUrl && newUrl !== original) {
-        setReplacement({ key, url: newUrl });
-      }
-    });
-    return () => { ignore = true; };
-  }, [key, tmdbId, contentType, path, original, originalUsable]);
+    if (request && needsLookup && inventory !== "inactive") return schedulePoster(request);
+  }, [request, needsLookup, inventory]);
 
   if (!url && optimized) {
     return (
@@ -101,13 +49,15 @@ export default function TitlePoster({ tmdbId, contentType, posterPath, title, op
   }
 
   function handleError() {
-    if (originalUsable) setFailedOriginal(key);
-    else setReplacement(undefined);
+    if (!url) return;
+    if (request) reportPosterFailure(request, url, url !== original);
+    else setFailedUntypedUrl(url);
   }
 
-  if (optimized && url.startsWith(images)) {
+  if (optimized && url.startsWith(POSTER_IMAGE_BASE + "/")) {
     return (
       <Image
+        key={url}
         src={url}
         alt={title}
         fill
@@ -119,5 +69,5 @@ export default function TitlePoster({ tmdbId, contentType, posterPath, title, op
   }
 
   // eslint-disable-next-line @next/next/no-img-element
-  return <img src={url} alt={title} className="w-full h-full object-cover" onError={handleError} />;
+  return <img key={url} src={url} alt={title} className="w-full h-full object-cover" onError={handleError} />;
 }
