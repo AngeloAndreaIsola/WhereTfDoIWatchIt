@@ -65,7 +65,11 @@ from availability.models import Offer
 from availability.services.refresh import AvailabilityRefreshService, RefreshIdentityChanged
 from availability.services.source_permissions import title_source_is_authorized
 from availability.sources import DEFAULT_SOURCE_SLUG, source_registry
-from availability.sources.base import SourceFetchStopped, SourceQuotaExceeded
+from availability.sources.base import (
+    SourceFetchError,
+    SourceFetchStopped,
+    SourceQuotaExceeded,
+)
 
 from ..models import (
     AvailabilityRefresh,
@@ -1300,6 +1304,33 @@ def _drain_one(
         logger.warning(
             "refresh_request_permanent_failure tmdb_id=%s source=%s error=%s",
             movie.tmdb_id, source, request.last_error,
+        )
+        return rate_limit_hit
+    except SourceFetchError as exc:
+        # Provider fetch failures are expected per-title outcomes. In
+        # particular, refresh_content_for_revision deliberately lets the
+        # service's exception pass through so the queue can charge the
+        # attempt, record the diagnostic, and continue draining other titles.
+        record_title_completion(check)
+        summary.errors += 1
+        request.attempts += 1
+        request.last_error = f"{type(exc).__name__}: {exc}"
+        if (
+            isinstance(exc, SourceFetchStopped)
+            or (request.manual and isinstance(exc, RequestException))
+            or departure_for_source(source, departures)
+            or request.attempts >= MAX_ATTEMPTS
+        ):
+            request.status = RefreshRequestStatus.FAILED
+            request.completed_at = timezone.now()
+        request.save(
+            update_fields=["attempts", "last_error", "status", "completed_at"]
+        )
+        summary.requests_drained += 1
+        logger.error(
+            "refresh_request_failed tmdb_id=%s source=%s attempts=%s error=%s",
+            movie.tmdb_id, source, request.attempts, request.last_error,
+            exc_info=True,
         )
         return rate_limit_hit
     except Exception as exc:  # noqa: BLE001 - one bad title must not stop the run
