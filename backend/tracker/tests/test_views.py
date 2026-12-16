@@ -683,6 +683,7 @@ class WatchEndpointTests(TestCase):
         self.assertEqual(resp.status_code, 201)
         data = resp.json()
         self.assertEqual(data["resolved_count"], 2)
+        self.assertEqual(data["created_count"], 2)
         self.assertEqual(len(data["items"]), 2)
 
         movie = Movie.objects.get(tmdb_id=27205)
@@ -711,9 +712,10 @@ class WatchEndpointTests(TestCase):
             data=payload,
             content_type="application/json",
         )
-        self.assertEqual(resp.status_code, 201)
+        self.assertEqual(resp.status_code, 200)
         data = resp.json()
         self.assertEqual(data["resolved_count"], 1)
+        self.assertEqual(data["created_count"], 0)
         self.assertEqual(len(data["items"]), 1)
         self.assertEqual(data["items"][0]["id"], existing_item.id)
         self.assertEqual(Movie.objects.get(tmdb_id=27205).title, "Inception")

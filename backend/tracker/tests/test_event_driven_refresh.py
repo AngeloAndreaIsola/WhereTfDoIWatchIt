@@ -333,7 +333,7 @@ class WatchlistResolveEndpointTests(TestCase):
             "/api/watchlist/resolve/", data=payload, content_type="application/json"
         )
         self.assertEqual(first.status_code, 201)
-        self.assertEqual(second.status_code, 201)
+        self.assertEqual(second.status_code, 200)
         self.assertEqual(RefreshRequest.objects.filter(status="pending").count(), 1)
 
 
