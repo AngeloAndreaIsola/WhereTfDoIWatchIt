@@ -3,8 +3,6 @@ from __future__ import annotations
 
 import inspect
 
-import inspect
-
 from django.db import connection
 from django.utils import timezone
 
@@ -79,18 +77,6 @@ def same_current_revision(movie_id, revision_id, tmdb_id, content_type) -> bool:
         tmdb_id=tmdb_id, content_type=content_type,
         movie__tmdb_id=tmdb_id, movie__content_type=content_type,
     ).exists()
-
-
-def refresh_content_for_revision(service, movie, *, country, revision):
-    """Pass the fence token to publication-aware services, keep legacy test adapters compatible."""
-    kwargs = {"country": country}
-    try:
-        parameters = inspect.signature(service.refresh_content).parameters
-    except (TypeError, ValueError):
-        parameters = {}
-    if "identity_revision_id" in parameters:
-        kwargs["identity_revision_id"] = revision.pk if revision is not None else None
-    return service.refresh_content(movie, **kwargs)
 
 
 def refresh_content_for_revision(service, movie, *, country, revision):
