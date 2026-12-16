@@ -49,7 +49,7 @@ function AmbiguousClient() {
   // Store the candidate position so a movie and series can share a TMDb ID.
   const [selections, setSelections] = useState<Record<number, number | null>>({});
   const [submitting, setSubmitting] = useState(false);
-  const [submitError, setSubmitError] = useState("");
+  const [submitMessage, setSubmitMessage] = useState("");
 
   const handleRadioChange = (itemIndex: number, candidateIndex: number | null) => {
     setSelections((prev) => ({ ...prev, [itemIndex]: candidateIndex }));
@@ -58,7 +58,7 @@ function AmbiguousClient() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitting(true);
-    setSubmitError("");
+    setSubmitMessage("");
 
     // Build payload of selected items
     const selectedPayload = items
@@ -84,7 +84,7 @@ function AmbiguousClient() {
       });
 
       if (res.status === 404) {
-        setSubmitError(
+        setSubmitMessage(
           "Resolving matches is not available yet. The backend resolve endpoint has not been implemented."
         );
         return;
@@ -92,7 +92,7 @@ function AmbiguousClient() {
 
       if (res.status === 429) {
         const body = await res.json().catch(() => ({}));
-        setSubmitError(body.error ?? "Rate limited — try again later.");
+        setSubmitMessage(body.error ?? "Rate limited — try again later.");
         return;
       }
 
@@ -101,10 +101,42 @@ function AmbiguousClient() {
         throw new Error(body.error ?? `Failed to resolve items (${res.status})`);
       }
 
-      // On success, redirect to watchlist
+      const { created_count: created, resolved_count: resolved } = await res.json();
+      // The endpoint deduplicates by TMDb identity before skipping quarantined titles.
+      const requested = new Set(
+        selectedPayload.map(
+          ({ tmdb_id, content_type }) => `${content_type ?? "movie"}:${tmdb_id}`
+        )
+      ).size;
+      if (
+        !Number.isInteger(created) ||
+        !Number.isInteger(resolved) ||
+        created < 0 ||
+        created > resolved ||
+        resolved > requested
+      ) {
+        throw new Error("Unable to confirm the watchlist resolution result.");
+      }
+
+      const skipped = requested - resolved;
+      if (skipped > 0) {
+        const reused = resolved - created;
+        setSubmitMessage(
+          resolved === 0
+            ? `No titles were resolved. Skipped ${skipped}.`
+            : `Added ${created} to your watchlist. ${reused} already on your watchlist. Skipped ${skipped}.`
+        );
+        return;
+      }
+
+      if (resolved === 0) {
+        setSubmitMessage("No titles were resolved.");
+        return;
+      }
+
       router.push("/watchlist");
     } catch (err: unknown) {
-      setSubmitError(
+      setSubmitMessage(
         err instanceof Error ? err.message : "Failed to resolve items."
       );
     } finally {
@@ -146,9 +178,9 @@ function AmbiguousClient() {
 
   return (
     <form onSubmit={handleSubmit} className="space-y-6">
-      {submitError && (
-        <div className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-800 dark:border-amber-700 dark:bg-amber-900/30 dark:text-amber-400">
-          {submitError}
+      {submitMessage && (
+        <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-800 dark:border-amber-700 dark:bg-amber-900/30 dark:text-amber-400">
+          {submitMessage}
         </div>
       )}
 
@@ -221,7 +253,7 @@ function AmbiguousClient() {
           href="/watchlist"
           className="text-sm text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200"
         >
-          Cancel & Return
+          Back to Watchlist
         </Link>
         <button
           type="submit"

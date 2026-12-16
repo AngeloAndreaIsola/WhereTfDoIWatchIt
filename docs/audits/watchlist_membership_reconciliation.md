@@ -28,6 +28,22 @@ The serving snapshot used for the November 20 verification contained 195
 memberships, zero duplicate user and movie groups, and no Django auth
 accounts. Recheck the intended database immediately before any schema work.
 
+On an approved isolated PostgreSQL restore, run
+`python manage.py audit_watchlist_memberships` using an account with read
+access to memberships, referencing tables, and watched records. The command
+prints JSON from a single repeatable-read, read-only transaction and fails if
+row-level security would filter the results.
+
+The manifest lists duplicate groups across historical owners, each
+membership's ID, source and timestamp, the lowest-PK survivor proposal, and
+the group's watched data and events. It reports direct inbound foreign-key
+constraints and matching rows, including composite keys. For referencing
+tables without a primary key, matching entries include the foreign-key
+values. Store the manifest with the controlled backup and review evidence.
+Review logical references in jobs, archives and external systems separately.
+
+The following SQL gives a duplicate-group summary:
+
 ```sql
 SELECT user_id, movie_id, count(*) AS memberships,
        array_agg(id ORDER BY id) AS member_ids,
