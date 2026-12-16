@@ -48,7 +48,7 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
   });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [markWatchedError, setMarkWatchedError] = useState<string | null>(null);
+  const [mutationError, setMutationError] = useState<string | null>(null);
   const [unofficialOffers, setUnofficialOffers] = useState<UnofficialMovieOffer[]>([]);
   const [unofficialLoading, setUnofficialLoading] = useState(false);
   const [unofficialError, setUnofficialError] = useState(false);
@@ -60,7 +60,7 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
   const [showEditModal, setShowEditModal] = useState(false);
 
   useEffect(() => {
-    setMarkWatchedError(null);
+    setMutationError(null);
   }, [tmdbId]);
 
   useEffect(() => {
@@ -279,6 +279,7 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
     refreshing || (!!data?.refresh_pending && !pollTimedOut);
 
   const handleAddToWatchlist = async () => {
+    setMutationError(null);
     try {
       await addToWatchlist(
         tmdbId,
@@ -288,13 +289,13 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
       reloadMovie();
       invalidateCatalogCache();
       invalidateWatchlistCache();
-    } catch (err) {
-      console.error("Failed to add to watchlist:", err);
+    } catch {
+      setMutationError("Could not add to watchlist. Try again.");
     }
   };
 
   const handleMarkWatched = async () => {
-    setMarkWatchedError(null);
+    setMutationError(null);
     try {
       const result = await markMovieWatched(tmdbId, {
         watched_date: new Date().toISOString().split('T')[0],
@@ -304,33 +305,35 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
       invalidateCatalogCache();
       invalidateWatchlistCache();
     } catch {
-      setMarkWatchedError(data?.movie.id == null
+      setMutationError(data?.movie.id == null
         ? "Could not mark as watched. Search for this title again and retry."
         : "Could not mark as watched. Try again.");
     }
   };
 
   const handleUnmarkWatched = async () => {
+    setMutationError(null);
     try {
       const result = await unmarkMovieWatched(tmdbId, "movie");
       setData((prev) => prev ? { ...prev, user_data: result.user_data ?? { ...(prev.user_data ?? {}), is_watched: false } } : prev);
       reloadMovie();
       invalidateCatalogCache();
       invalidateWatchlistCache();
-    } catch (err) {
-      console.error("Failed to unmark as watched:", err);
+    } catch {
+      setMutationError("Could not unmark as watched. Try again.");
     }
   };
 
   const handleRemoveFromWatchlist = async () => {
+    setMutationError(null);
     try {
       await removeWatchlistItem(tmdbId, "movie");
       setData((prev) => prev ? { ...prev, is_in_watchlist: false } : prev);
       reloadMovie();
       invalidateCatalogCache();
       invalidateWatchlistCache();
-    } catch (err) {
-      console.error("Failed to remove from watchlist:", err);
+    } catch {
+      setMutationError("Could not remove from watchlist. Try again.");
     }
   };
 
@@ -520,8 +523,8 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
                   </button>
                 )}
               </div>
-              {markWatchedError && (
-                <p role="alert" className="mt-2 text-sm text-red-700 dark:text-red-300">{markWatchedError}</p>
+              {mutationError && (
+                <p role="alert" className="mt-2 text-sm text-red-700 dark:text-red-300">{mutationError}</p>
               )}
 
                 {/* Review if present */}

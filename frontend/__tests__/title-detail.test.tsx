@@ -112,6 +112,63 @@ describe.each([
     expect(screen.getByRole("button", { name: /mark as watched/i })).toBeVisible();
   });
 
+  it.each([
+    {
+      action: "add to watchlist",
+      button: /add to watchlist/i,
+      endpoint: "/api/watchlist/add/",
+      inWatchlist: false,
+      watched: false,
+    },
+    {
+      action: "remove from watchlist",
+      button: /remove from watchlist/i,
+      endpoint: `/api/watchlist/remove/${id}/`,
+      inWatchlist: true,
+      watched: false,
+    },
+    {
+      action: "mark as watched",
+      button: /mark as watched/i,
+      endpoint: `/api/watched/${id}/`,
+      inWatchlist: false,
+      watched: false,
+    },
+    {
+      action: "unmark as watched",
+      button: /click to unmark/i,
+      endpoint: `/api/unwatched/${id}/`,
+      inWatchlist: false,
+      watched: true,
+    },
+  ])("shows an error when it cannot $action and clears it on retry", async ({
+    action, button, endpoint, inWatchlist, watched,
+  }) => {
+    const fetchMock = mockDetail(response({
+      [kind]: { ...entry, id: 7, overview },
+      is_in_watchlist: inWatchlist,
+      user_data: { is_watched: watched },
+      availability: { state: "unknown" },
+      offers: [],
+    }));
+    const fetchDetail = fetchMock.getMockImplementation()!;
+    const mutation = vi.fn(async () => response({}, 500));
+    fetchMock.mockImplementation((url) => new URL(url, "http://localhost").pathname === endpoint
+      ? mutation()
+      : fetchDetail(url));
+
+    render(<Page params={{ tmdb_id: String(id) }} />);
+    fireEvent.click(await screen.findByRole("button", { name: button }));
+    const message = `Could not ${action}. Try again.`;
+    expect(await screen.findByRole("alert")).toHaveTextContent(message);
+    expect(screen.getByRole("button", { name: button })).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: button }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent(message);
+    expect(mutation).toHaveBeenCalledTimes(2);
+  });
+
   it("renders checked availability with no offers distinctly", async () => {
     mockDetail(response({ [kind]: { ...entry, id: 7, overview }, offers: [], availability: unavailable }));
     render(<Page params={{ tmdb_id: String(id) }} />);
