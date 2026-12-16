@@ -18,6 +18,7 @@ from tracker.models import (
 from tracker.services import availability_report as ar
 from tracker.services import refresh_requests as rr, source_policy
 from tracker.services.bulk_refresh import BulkRefreshSummary
+from tracker.services.identity_revisions import current_revision
 from tracker.tests.availability_factories import local_offer
 from tracker.tests.test_refresh_source_policy_drain import unlimited
 
@@ -319,14 +320,17 @@ class NegativeEvidencePrecedenceDbTests(TestCase):
     def test_worker_query_growth_for_1_100_200_titles(self):
         self.assertEqual(connection.vendor, "postgresql")
         movies = [make_movie(2000 + i) for i in range(200)]
+        revisions = {movie.pk: current_revision(movie) for movie in movies}
         RefreshRequest.objects.bulk_create([
-            RefreshRequest(movie=movie, source="streaming_availability", country="NL",
+            RefreshRequest(movie=movie, identity_revision=revisions[movie.pk],
+                source="streaming_availability", country="NL",
                 status=RefreshRequestStatus.DONE, outcome=RefreshRequestOutcome.TITLE_NOT_FOUND)
             for movie in movies
         ])
         for size in (1, 100, 200):
             RefreshRequest.objects.bulk_create([
-                RefreshRequest(movie=movie, source="streaming_availability", country="NL", priority=RefreshPriority.STALE)
+                RefreshRequest(movie=movie, identity_revision=revisions[movie.pk],
+                    source="streaming_availability", country="NL", priority=RefreshPriority.STALE)
                 for movie in movies[:size]
             ])
             service = MagicMock()

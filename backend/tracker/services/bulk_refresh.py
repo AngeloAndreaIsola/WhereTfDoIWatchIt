@@ -570,6 +570,12 @@ def _process_watchlist_refresh_locked(
     # older permanent miss. Scope the snapshot to this sweep's market and key
     # by Movie identity, using exactly the report/worker's history policy.
     from .availability_report import _permanent_miss_sources
+    from ..models import MovieIdentityRevision
+
+    current_revision_ids = dict(MovieIdentityRevision.objects.filter(
+        movie_id__in=movies_by_id, retired_at__isnull=True,
+    ).exclude(origin=MovieIdentityRevision.Origin.UNKNOWN).values_list("movie_id", "pk"))
+    revision_scope = {movie_id: current_revision_ids.get(movie_id) for movie_id in movies_by_id}
 
     aggregators = eligible_aggregator_sources(refreshable_source_slugs(), current_country)
     moment = timezone.now()
@@ -581,7 +587,9 @@ def _process_watchlist_refresh_locked(
         if (movie.tmdb_id, movie.content_type) in departures
     }
     pairs.sort(key=lambda pair: pair[0] not in departure_movie_ids)
-    permanent_misses = _permanent_miss_sources(list(movies_by_id), country=current_country)
+    permanent_misses = _permanent_miss_sources(
+        list(movies_by_id), country=current_country, identity_revision_ids=revision_scope,
+    )
 
     for movie_id, tmdb_id in pairs:
         movie = movies_by_id.get(movie_id)

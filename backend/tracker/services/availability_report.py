@@ -330,7 +330,10 @@ def _terminal_status_by_source(
     return by_source
 
 
-def _permanent_miss_sources(movie_ids: list[int], country: str | None = None) -> dict[int, set[str]]:
+def _permanent_miss_sources(
+    movie_ids: list[int], country: str | None = None, *,
+    identity_revision_ids: dict[int, int | None] | None = None,
+) -> dict[int, set[str]]:
     """``{movie_id: {source}}`` where a title is a *permanent* upstream 404.
 
     ``UpstreamTitleNotFound`` is the one terminal error that must never be
@@ -343,6 +346,15 @@ def _permanent_miss_sources(movie_ids: list[int], country: str | None = None) ->
     # Collect permanent-miss candidates with their ordering key.
     candidates: list[tuple[int, str, object, int, str | None]] = []
     qs = RefreshRequest.objects.filter(movie_id__in=movie_ids)
+    if identity_revision_ids is not None:
+        scoped_ids = {pk for pk in identity_revision_ids.values() if pk is not None}
+        no_revision = set(identity_revision_ids) - {
+            movie_id for movie_id, pk in identity_revision_ids.items() if pk is not None
+        }
+        qs = qs.filter(
+            Q(movie_id__in=no_revision)
+            | Q(movie_id__in=identity_revision_ids, identity_revision_id__in=scoped_ids)
+        )
     if country is not None:
         qs = qs.filter(country=country.upper())
     for movie_id, src, status, outcome, last_error, requested_at, pk, row_country in qs.values_list(
@@ -362,6 +374,15 @@ def _permanent_miss_sources(movie_ids: list[int], country: str | None = None) ->
     # Build max (requested_at, pk) among DONE rows per (movie, source, country).
     done_max: dict[tuple[int, str, str | None], tuple] = {}
     qs2 = RefreshRequest.objects.filter(movie_id__in=movie_ids, status=RefreshRequestStatus.DONE)
+    if identity_revision_ids is not None:
+        scoped_ids = {pk for pk in identity_revision_ids.values() if pk is not None}
+        no_revision = set(identity_revision_ids) - {
+            movie_id for movie_id, pk in identity_revision_ids.items() if pk is not None
+        }
+        qs2 = qs2.filter(
+            Q(movie_id__in=no_revision)
+            | Q(movie_id__in=identity_revision_ids, identity_revision_id__in=scoped_ids)
+        )
     if country is not None:
         qs2 = qs2.filter(country=country.upper())
     for movie_id, src, outcome, requested_at, pk, row_country in qs2.values_list(

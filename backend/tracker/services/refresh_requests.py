@@ -110,7 +110,6 @@ from .title_availability_cache import (
 from .watchability import RefreshState
 from .identity_revisions import (
     compatible_revision_ids, current_revision, refresh_content_for_revision,
-    same_current_revision,
 )
 
 logger = logging.getLogger(__name__)
@@ -873,7 +872,13 @@ def _permanent_negative_scopes(requests) -> set[tuple[int, str, str]]:
     return {
         (movie_id, source, country)
         for country, movie_ids in movie_ids_by_country.items()
-        for movie_id, sources in _permanent_miss_sources(list(movie_ids), country=country).items()
+        for movie_id, sources in _permanent_miss_sources(
+            list(movie_ids), country=country,
+            identity_revision_ids={
+                request.movie_id: request.identity_revision_id for request in requests
+                if request.movie_id in movie_ids and request.identity_revision_id is not None
+            } or None,
+        ).items()
         for source in sources
     }
 
@@ -891,7 +896,13 @@ def _has_reusable_permanent_negative(
         return False
     if permanent_negative_scopes is not None:
         return (request.movie_id, source, request.country.upper()) in permanent_negative_scopes
-    misses = _permanent_miss_sources([request.movie_id], country=request.country)
+    misses = _permanent_miss_sources(
+        [request.movie_id], country=request.country,
+        identity_revision_ids=(
+            {request.movie_id: request.identity_revision_id}
+            if request.identity_revision_id is not None else None
+        ),
+    )
     return source in misses.get(request.movie_id, set())
 
 
@@ -951,8 +962,10 @@ def _drain_one(
     if request.identity_revision_id is None:
         request.identity_revision = current_revision(movie)
         request.save(update_fields=["identity_revision"])
-    if not same_current_revision(
-        movie.pk, request.identity_revision_id, movie.tmdb_id, movie.content_type,
+    revision = request.identity_revision
+    if (
+        revision is None or revision.retired_at is not None
+        or (revision.tmdb_id, revision.content_type) != (movie.tmdb_id, movie.content_type)
     ):
         request.settle(
             RefreshRequestStatus.BLOCKED,
@@ -1373,7 +1386,7 @@ def _candidate_batch(
             | Q(priority=priority, requested_at=requested_at, pk__gt=pk)
         )
     return list(
-        queryset.select_related("movie")
+        queryset.select_related("movie", "identity_revision")
         .order_by("priority", "requested_at", "pk")[:CANDIDATE_SCAN_LIMIT]
     )
 

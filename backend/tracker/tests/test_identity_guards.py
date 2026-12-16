@@ -14,7 +14,7 @@ from rest_framework.test import APIClient
 
 from tracker.models import (
     Availability, Movie, MovieIdentityAudit, MovieIdentityRevision, RefreshRequest,
-    RefreshRequestStatus, Region, WatchlistItem,
+    RefreshRequestOutcome, RefreshRequestStatus, Region, WatchlistItem,
 )
 from tracker.services.enrichment import resolve_or_create_movie, sync_movie_fields
 from tracker.services.identity_revisions import current_revision
@@ -211,6 +211,11 @@ class LinkTmdbGuardTests(TestCase):
             movie, source="justwatch", country="NL", if_stale=False,
             source_configuration={},
         )
+        historical_miss = RefreshRequest.objects.create(
+            movie=movie, identity_revision=old_revision, source="justwatch", country="NL",
+            status=RefreshRequestStatus.DONE,
+            outcome=RefreshRequestOutcome.TITLE_NOT_FOUND,
+        )
 
         with patch("tracker.views.TMDbClient") as mock_cls:
             mock_cls.return_value.details.return_value = _details(164, "Breakfast at Tiffany's", 1961)
@@ -226,9 +231,20 @@ class LinkTmdbGuardTests(TestCase):
         self.assertEqual(old_request.identity_revision.tmdb_id, 999)
         self.assertEqual(old_request.status, RefreshRequestStatus.BLOCKED)
         self.assertEqual(old_request.blocked_reason, "superseded")
+        historical_miss.refresh_from_db()
+        self.assertEqual(historical_miss.identity_revision_id, old_revision.pk)
         new_revision = MovieIdentityRevision.objects.get(movie=movie, retired_at__isnull=True)
         self.assertNotEqual(new_revision.pk, old_revision.pk)
         self.assertEqual((new_revision.tmdb_id, new_revision.content_type), (164, "movie"))
+        current_jw_request = request_availability_refresh(
+            movie, source="justwatch", country="NL", if_stale=False,
+            source_configuration={},
+        )
+        from tracker.services.refresh_requests import _permanent_negative_scopes
+        self.assertNotIn(
+            (movie.pk, "justwatch", "NL"),
+            _permanent_negative_scopes([current_jw_request]),
+        )
         self.assertTrue(RefreshRequest.objects.filter(
             movie=movie, identity_revision=new_revision,
             status=RefreshRequestStatus.PENDING,
