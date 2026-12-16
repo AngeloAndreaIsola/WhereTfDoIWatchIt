@@ -3,8 +3,9 @@
 import { useContext, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import Image from "next/image";
 import { PosterInventoryContext } from "./PosterInventory";
+import type { TypedScraperCard } from "@/lib/api";
 import {
-  displayedPoster, POSTER_IMAGE_BASE, posterImageUrl, posterRequest,
+  displayedPoster, POSTER_IMAGE_BASE, posterImageUrl, posterRequest, scraperPosterRequest,
   reportPosterFailure, schedulePoster, subscribeToPosters,
 } from "@/lib/posterHydration";
 
@@ -14,12 +15,18 @@ interface Props {
   posterPath?: string | null;
   title: string;
   optimized?: boolean;
+  scraperCard?: Pick<TypedScraperCard, "source" | "title" | "year" | "content_type">;
 }
 
-export default function TitlePoster({ tmdbId, contentType, posterPath, title, optimized }: Props) {
+export default function TitlePoster({ tmdbId, contentType, posterPath, title, optimized, scraperCard }: Props) {
   const path = posterPath ?? "";
   const inventory = useContext(PosterInventoryContext);
-  const request = useMemo(() => posterRequest(tmdbId, contentType, path), [tmdbId, contentType, path]);
+  const request = useMemo(() => posterRequest(tmdbId, contentType, path)
+    ?? (scraperCard ? scraperPosterRequest({
+      source: scraperCard.source, title: scraperCard.title, year: scraperCard.year,
+      contentType: scraperCard.content_type,
+    }, path) : null),
+  [tmdbId, contentType, path, scraperCard]);
   const original = posterImageUrl(path);
   const [failedUntypedUrl, setFailedUntypedUrl] = useState<string>();
   const url = useSyncExternalStore(

@@ -123,3 +123,58 @@ def hydrate_poster(tmdb_id, content_type, observed):
         return (poster if result == observed else result or None), 200, 0
     finally:
         release_source_lock(POSTER_LOCK)
+
+
+def hydrate_scraper_card_poster(title, year, content_type):
+    """Find a safe poster for a scraper-only card without resolving the title.
+
+    The only accepted result is a unique exact title and year match in the
+    requested movie/series namespace. This returns a display value only: it
+    does not create or update a Movie, mapping, offer, or scraper observation.
+    The candidate gateway owns positive and negative search caching.
+    """
+    if (not isinstance(title, str) or not title.strip() or len(title) > 255
+            or type(year) is not int or not 1870 <= year <= 2100
+            or content_type not in ("movie", "series")):
+        return None, 400, 0
+
+    if not try_source_lock(POSTER_LOCK):
+        return None, 503, 1
+
+    try:
+        gateway = _PosterDetailsGateway(
+            client=TMDbClient(timeout=3), budget=_PosterBudget(1),
+            allow_cache_writes=True,
+        )
+        try:
+            results = gateway.search(
+                title.strip(), year=year, content_type=content_type,
+                authorize_network=TMDbClient.is_configured(),
+            )
+        except RateLimitExceeded:
+            return None, 429, 3600
+        except requests.RequestException as error:
+            if error.response is not None and error.response.status_code == 429:
+                seconds = gateway._parse_retry_after(error.response.headers.get("Retry-After"))
+                return None, 429, 60 if seconds is None else ceil(min(86400, max(1, seconds)))
+            return None, 200, 0
+
+        normalized = TMDbCandidateGateway._normalize_query
+        exact = [
+            item for item in results
+            if isinstance(item, dict)
+            and item.get("content_type") == content_type
+            and item.get("year") == year
+            and not item.get("search_truncated")
+            and normalized(title) in {
+                normalized(item.get("title") or ""),
+                normalized(item.get("original_title") or ""),
+            }
+            and isinstance(item.get("poster_path"), str)
+            and POSTER_PATH.fullmatch(item["poster_path"])
+        ]
+        if len(exact) != 1:
+            return None, 200, 0
+        return exact[0]["poster_path"], 200, 0
+    finally:
+        release_source_lock(POSTER_LOCK)

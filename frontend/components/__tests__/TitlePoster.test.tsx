@@ -49,6 +49,22 @@ describe("TitlePoster", () => {
     expect(fetcher.mock.calls.map(([, options]) => JSON.parse(options.body).content_type)).toEqual(["movie", "series"]);
   });
 
+  it("caps pending poster work while keeping one request in flight", async () => {
+    let finishFirst: (response: Response) => void = () => {};
+    const fetcher = vi.fn()
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => { finishFirst = resolve; }))
+      .mockResolvedValue(image(null));
+    vi.stubGlobal("fetch", fetcher);
+    render(<>{Array.from({ length: 70 }, (_, index) => (
+      <TitlePoster key={index} tmdbId={50_000 + index} contentType="movie" title={`Queued ${index}`} />
+    ))}</>);
+    await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1));
+    finishFirst(image(null));
+    await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(65));
+    await act(async () => {});
+    expect(fetcher).toHaveBeenCalledTimes(65);
+  });
+
   it("leaves a valid poster alone and gives a broken saved poster one fallback attempt", async () => {
     const fetcher = vi.fn().mockResolvedValue(image("/replacement.jpg"));
     vi.stubGlobal("fetch", fetcher);
@@ -133,6 +149,41 @@ describe("TitlePoster", () => {
     render(cards);
     await act(async () => {});
     expect(screen.getAllByText("No Poster")).toHaveLength(2);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it("hydrates typed scraper-only cards through the bounded shared queue", async () => {
+    const fetcher = vi.fn().mockResolvedValue(image("/scraper-poster.jpg"));
+    vi.stubGlobal("fetch", fetcher);
+    const scraperCard = {
+      source: "scraper" as const, title: "A Scraped Film", year: 2004, contentType: "movie",
+    };
+    render(
+      <>
+        <TitlePoster title="A Scraped Film" contentType="movie" scraperCard={scraperCard} />
+        <TitlePoster title="A Scraped Film" contentType="movie" scraperCard={scraperCard} />
+      </>,
+    );
+    await screen.findAllByAltText("A Scraped Film");
+    await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1));
+    expect(fetcher.mock.calls[0][0]).toBe("/api/scrapers/poster/");
+    expect(JSON.parse(fetcher.mock.calls[0][1].body)).toEqual({
+      source: "scraper", title: "A Scraped Film", year: 2004, content_type: "movie",
+    });
+  });
+
+  it("negative-caches scraper-only poster misses", async () => {
+    const fetcher = vi.fn().mockResolvedValue(image(null));
+    vi.stubGlobal("fetch", fetcher);
+    const scraperCard = {
+      source: "scraper" as const, title: "No Poster Scraper Film", year: 1997, contentType: "series",
+    };
+    const card = <TitlePoster title={scraperCard.title} contentType="series" scraperCard={scraperCard} />;
+    const view = render(card);
+    await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1));
+    view.unmount();
+    render(card);
+    await act(async () => {});
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 });

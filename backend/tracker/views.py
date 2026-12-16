@@ -3444,6 +3444,28 @@ def movie_poster(request, tmdb_id: int):
     return Response({"poster_path": poster}, status=status_code, headers=headers)
 
 
+@api_view(["POST"])
+def scraper_poster(request):
+    """Hydrate a typed, unresolved scraper card with a safe display poster."""
+    from tracker.services.posters import hydrate_scraper_card_poster
+
+    params = request.data
+    if not isinstance(params, dict):
+        return Response({"error": "Expected a JSON object"}, status=400)
+    if params.get("source") != "scraper":
+        return Response({"error": "Only scraper cards are supported"}, status=400)
+    title = params.get("title")
+    year = params.get("year")
+    kind = params.get("content_type")
+    if (not isinstance(title, str) or not title.strip() or len(title) > 255
+            or type(year) is not int or not 1870 <= year <= 2100
+            or kind not in ("movie", "series")):
+        return Response({"error": "Invalid typed scraper card"}, status=400)
+    poster, status_code, retry_after = hydrate_scraper_card_poster(title, year, kind)
+    headers = {"Retry-After": str(retry_after)} if retry_after else {}
+    return Response({"poster_path": poster}, status=status_code, headers=headers)
+
+
 @api_view(["PATCH"])
 def update_movie(request, tmdb_id: int):
     """Direct PATCH route (also reachable via movie_detail's PATCH dispatch)."""

@@ -5,9 +5,11 @@ type Listener = () => void;
 
 interface PosterRequest {
   key: string;
-  tmdbId: number;
+  identity: string;
+  tmdbId: number | null;
   contentType: ContentType;
   path: string;
+  scraper?: { source: "scraper"; title: string; year: number; contentType: ContentType };
 }
 
 interface Lookup {
@@ -17,6 +19,7 @@ interface Lookup {
 }
 
 const CACHE_LIMIT = 256;
+const MAX_QUEUED = 64;
 const SUCCESS_TTL = 15 * 60_000;
 const MISS_TTL = 60_000;
 const BROKEN_IMAGE_TTL = 15 * 60_000;
@@ -45,7 +48,24 @@ export function posterImageUrl(path: string) {
 export function posterRequest(tmdbId?: number | null, contentType?: string, path = ""): PosterRequest | null {
   if (!tmdbId || !Number.isSafeInteger(tmdbId) || tmdbId < 1 ||
       (contentType !== "movie" && contentType !== "series")) return null;
-  return { tmdbId, contentType, path, key: JSON.stringify([contentType, tmdbId, path]) };
+  const identity = JSON.stringify(["tmdb", contentType, tmdbId]);
+  return { tmdbId, identity, contentType, path, key: JSON.stringify([identity, path]) };
+}
+
+export function scraperPosterRequest(card: {
+  source: "scraper"; title: string; year: number | null; contentType: string;
+}, path = ""): PosterRequest | null {
+  const title = card.title.trim();
+  if (!title || title.length > 255 || !Number.isInteger(card.year) ||
+      card.year! < 1870 || card.year! > 2100 ||
+      (card.contentType !== "movie" && card.contentType !== "series")) return null;
+  const normalizedTitle = title.normalize("NFKC").toLocaleLowerCase().replace(/\s+/g, " ");
+  const identity = JSON.stringify(["scraper", card.contentType, normalizedTitle, card.year]);
+  return {
+    tmdbId: null, identity, contentType: card.contentType, path,
+    scraper: { source: "scraper", title, year: card.year!, contentType: card.contentType },
+    key: JSON.stringify([identity, path]),
+  };
 }
 
 function read<T extends { expires: number }>(cache: Map<string, T>, key: string) {
@@ -60,11 +80,11 @@ function remember<T>(cache: Map<string, T>, key: string, value: T) {
 }
 
 function failedImage(request: PosterRequest, url: string) {
-  return read(failedImages, JSON.stringify([request.contentType, request.tmdbId, url]));
+  return read(failedImages, JSON.stringify([request.identity, url]));
 }
 
 export function reportPosterFailure(request: PosterRequest, url: string, replacement: boolean) {
-  remember(failedImages, JSON.stringify([request.contentType, request.tmdbId, url]), {
+  remember(failedImages, JSON.stringify([request.identity, url]), {
     replacement: replacement || !!failedImage(request, url)?.replacement,
     expires: Date.now() + BROKEN_IMAGE_TTL,
   });
@@ -109,11 +129,17 @@ async function lookupPoster(job: Lookup) {
   let retry = false;
   try {
     job.attempts++;
-    const response = await fetch(`/api/movie/${request.tmdbId}/poster/`, {
+    const urlPath = request.scraper
+      ? "/api/scrapers/poster/"
+      : `/api/movie/${request.tmdbId}/poster/`;
+    const body = request.scraper
+      ? { source: "scraper", title: request.scraper.title, year: request.scraper.year, content_type: request.contentType }
+      : { content_type: request.contentType, poster_path: request.path };
+    const response = await fetch(urlPath, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: AbortSignal.timeout(10_000),
-      body: JSON.stringify({ content_type: request.contentType, poster_path: request.path }),
+      body: JSON.stringify(body),
     });
     const retryAfter = response.headers?.get("Retry-After");
     if (response.status === 429 || (response.status === 503 && retryAfter === "1")) {
@@ -149,6 +175,7 @@ export function schedulePoster(request: PosterRequest) {
   }
 
   const active = running?.request.key === request.key ? running : queued.get(request.key);
+  if (!active && queued.size >= MAX_QUEUED) return;
   const job = active ?? { request, subscribers: 0, attempts: 0 };
   job.subscribers++;
   if (!active) {
