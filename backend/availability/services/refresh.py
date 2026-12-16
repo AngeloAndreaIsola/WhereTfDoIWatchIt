@@ -103,7 +103,7 @@ distinguishable from a fetch that succeeds with zero offers.
 from __future__ import annotations
 
 import logging
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 
 from django.db import transaction
@@ -115,7 +115,11 @@ from ..domain.enums import ContentType, MatchMethod, SyncMode
 from ..domain.models import offer_variant_key
 from .identity_policy import mapping_is_trusted, reviewed_provider_series_tmdb_id
 from ..models import ContentMapping, Country, Source, build_offer_identity
-from ..sources.justwatch_providers import ADDON_PROVIDER_SLUGS, provider_slug_for_package
+from ..sources.justwatch_providers import (
+    ADDON_PROVIDER_SLUGS,
+    provider_slug_for_package,
+    technical_names_for,
+)
 from ..persistence.repositories import (
     PROVIDER_CONTENT_ID_MAX_LENGTH,
     CursorRepository,
@@ -155,6 +159,7 @@ class RefreshResult:
     # (Offer.tmdb_id is non-null). Reporting them here keeps summaries honest
     # about the offer gap.
     unresolved: int = 0
+    skipped_by_reason: dict[str, int] = field(default_factory=dict)
 
 
 def _content_row_key(provider, content, content_type) -> tuple:
@@ -536,13 +541,13 @@ class AvailabilityRefreshService:
                         content.provider_content_id,
                     )
                     continue
-                provider = self._provider(content.provider_id)
+                provider = self._provider(content.provider_id, country=content.country)
                 if provider is None:
                     logger.warning(
                         "availability_content_skipped source=%s provider=%s "
-                        "content=%s reason=unsupported_provider",
+                        "country=%s content=%s reason=unsupported_provider",
                         self.source.slug, content.provider_id,
-                        content.provider_content_id,
+                        content.country, content.provider_content_id,
                     )
                     continue
                 key = _content_row_key(provider, content, content_type)
@@ -644,7 +649,7 @@ class AvailabilityRefreshService:
                     tmdb_id = exact.get(key)
                     if tmdb_id is None:
                         continue
-                    provider = self._provider(content.provider_id)
+                    provider = self._provider(content.provider_id, country=content.country)
                     if provider is None:
                         continue
                     content_type = normalize_content_type(content.content_type)
@@ -680,7 +685,7 @@ class AvailabilityRefreshService:
                 key = (content.provider_id, content.provider_content_id)
                 if key not in unresolved:
                     continue
-                provider = self._provider(content.provider_id)
+                provider = self._provider(content.provider_id, country=content.country)
                 if provider is None:
                     logger.warning(
                         "availability_mapping_skipped source=%s provider=%s "
@@ -844,14 +849,14 @@ class AvailabilityRefreshService:
             )
 
         grouped = defaultdict(list)
-        skipped = 0
+        skipped_by_reason = Counter()
         for normalized in result.offers:
             if normalized.tmdb_id is None:
                 logger.warning(
                     "availability_offer_skipped source=%s tmdb_id=%s reason=missing_tmdb",
                     self.source.slug, tmdb_id,
                 )
-                skipped += 1
+                skipped_by_reason["missing_tmdb"] += 1
                 continue
             if (
                 capabilities.supported_content_types is not None
@@ -862,7 +867,7 @@ class AvailabilityRefreshService:
                     "tmdb_id=%s reason=unsupported_content_type",
                     self.source.slug, normalized.content_type, normalized.tmdb_id,
                 )
-                skipped += 1
+                skipped_by_reason["unsupported_content_type"] += 1
                 continue
             # Country-scoped: an aggregator's provider ids differ per market,
             # so the observed offer's own country drives the resolution.
@@ -871,14 +876,14 @@ class AvailabilityRefreshService:
                 code=normalized.country.upper(), enabled=True
             ).first()
             if provider is None or country is None:
+                reason = "unsupported_provider" if provider is None else "unsupported_country"
                 logger.warning(
                     "availability_offer_skipped source=%s provider=%s country=%s "
                     "tmdb_id=%s reason=%s",
                     self.source.slug, normalized.provider_id, normalized.country,
-                    normalized.tmdb_id,
-                    "unsupported_provider" if provider is None else "unsupported_country",
+                    normalized.tmdb_id, reason,
                 )
-                skipped += 1
+                skipped_by_reason[reason] += 1
                 continue
             grouped[(provider, country)].append(normalized)
 
@@ -992,6 +997,12 @@ class AvailabilityRefreshService:
             )
             raise
 
+        skipped = sum(skipped_by_reason.values())
+        if skipped:
+            logger.info(
+                "availability_refresh_offer_skip_summary source=%s tmdb_id=%s skipped=%s reasons=%s",
+                self.source.slug, tmdb_id, skipped, dict(skipped_by_reason),
+            )
         return RefreshResult(
             sync_runs=[run for run, *_ in runs],
             discovered=len(result.offers),
@@ -1001,6 +1012,7 @@ class AvailabilityRefreshService:
             deactivated=deactivated,
             skipped=skipped,
             unresolved=unresolved,
+            skipped_by_reason=dict(skipped_by_reason),
         )
 
     def persist_targeted_offers(
@@ -1144,7 +1156,9 @@ class AvailabilityRefreshService:
         1. the row for *this* market (``country=<cc>``) — the precise match;
         2. an unscoped row (``country=""``) — the backward-compatible path
            every pre-existing integration still uses;
-        3. the provider slug itself — the seeded Streaming Availability id.
+        3. JustWatch's registered package aliases and channel slugs, or a
+           canonical JustWatch slug backed by a matching in-scope mapping;
+        4. an enabled provider whose slug is the reported id.
 
         A market-specific miss falling through to an unscoped row is the
         intended behavior, not a bug: an integration whose ids are
@@ -1182,5 +1196,16 @@ class AvailabilityRefreshService:
             # observations even when catalogue activation is still disabled.
             if slug or external_id in ADDON_PROVIDER_SLUGS:
                 return Provider.objects.filter(slug=slug or external_id).first()
+            # The adapter emits standalone canonical slugs too. Resolve them
+            # through the same provider's JustWatch mapping in this market or
+            # the unscoped slot, using the registry's list of technical names.
+            provider = Provider.objects.filter(
+                slug=external_id,
+                external_mappings__integration_name=integration,
+                external_mappings__country__in=(country_code, ""),
+                external_mappings__external_id__in=technical_names_for(external_id),
+            ).first()
+            if provider is not None:
+                return provider
         # Existing seeded providers use their Streaming Availability id as slug.
         return Provider.objects.filter(slug=external_id, is_enabled=True).first()

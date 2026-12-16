@@ -680,17 +680,15 @@ class JustWatchSource:
             identity_evidence=identity_evidence,
             source_id=self.slug,
             parent_tmdb_id=parent_tmdb_id,
+            country=country,
         )
 
     @staticmethod
     def _dominant_provider_slug(title: JustWatchTitle):
         """Best-effort provider for the provider-native catalogue row.
 
-        ``DiscoveredContent`` carries no country, so it must name a provider
-        with something that resolves without one: the canonical slug of the
-        first *mapped* package on the title. Only providers we track are
-        considered; if none are, the content is skipped by the refresh service
-        rather than attributed to a guess.
+        Use the canonical slug of the first *mapped* package on the title.
+        An empty slug leaves the content without a provider attribution.
         """
         for offer in title.offers:
             slug = provider_slug_for_package(offer.package)
