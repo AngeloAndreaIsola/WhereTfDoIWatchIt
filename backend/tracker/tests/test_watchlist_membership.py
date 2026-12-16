@@ -94,12 +94,36 @@ class AddResolveIdempotencyTests(TestCase):
     def test_manual_then_resolve_keeps_single_membership(self):
         resp = self._add()
         self.assertEqual(resp.status_code, 201, resp.content)
+        original = WatchlistItem.objects.get()
         resp = self._resolve()
-        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.json()["resolved_count"], 1)
         self.assertEqual(resp.json()["created_count"], 0)
+        self.assertEqual([item["id"] for item in resp.json()["items"]], [original.pk])
+        self.assertEqual(resp.json()["items"][0]["source"], "manual")
         self.assertEqual(WatchlistItem.objects.count(), 1)
         self.assertEqual(WatchlistItem.objects.get().source, "manual")
+
+    def test_resolve_creates_missing_membership_and_returns_both_items(self):
+        movie = Movie.objects.create(tmdb_id=680, title="Pulp Fiction")
+        original = WatchlistItem.objects.create(movie=movie, source="manual")
+
+        resp = self.client.post(
+            "/api/watchlist/resolve/",
+            data={"selections": [{"tmdb_id": 680}, {"tmdb_id": 603}]},
+            content_type="application/json",
+        )
+
+        self.assertEqual(resp.status_code, 201, resp.content)
+        data = resp.json()
+        self.assertEqual(data["resolved_count"], 2)
+        self.assertEqual(data["created_count"], 1)
+        created = WatchlistItem.objects.get(movie__tmdb_id=603)
+        self.assertEqual(
+            [(item["id"], item["source"]) for item in data["items"]],
+            [(original.pk, "manual"), (created.pk, "letterboxd_resolved")],
+        )
+        self.assertEqual(WatchlistItem.objects.count(), 2)
 
     def test_resolve_then_manual_keeps_single_membership(self):
         resp = self._resolve()
@@ -120,8 +144,10 @@ class AddResolveIdempotencyTests(TestCase):
 
     def test_repeated_resolve_is_idempotent(self):
         first = self._resolve()
+        self.assertEqual(first.status_code, 201, first.content)
         self.assertEqual(first.json()["created_count"], 1)
         second = self._resolve()
+        self.assertEqual(second.status_code, 200, second.content)
         self.assertEqual(second.json()["created_count"], 0)
         self.assertEqual(second.json()["resolved_count"], 1)
         self.assertEqual(WatchlistItem.objects.count(), 1)
@@ -301,5 +327,5 @@ class ConcurrentMembershipTests(TransactionTestCase):
         for t in threads:
             t.join(timeout=30)
         self.assertEqual(errors, [])
-        self.assertEqual(statuses, [201] * 4)
+        self.assertCountEqual(statuses, [201, 200, 200, 200])
         self.assertEqual(WatchlistItem.objects.count(), 1)

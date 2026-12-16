@@ -72,6 +72,52 @@ class Movie(models.Model):
         return f"{self.title} ({self.year})" if self.year else self.title
 
 
+class MovieIdentityRevision(models.Model):
+    """A local movie's ownership period, or its bucket for unattributed history."""
+
+    class Origin(models.TextChoices):
+        BASELINE = "baseline", "Observed at backfill"
+        CAPTURED = "captured", "Captured by revision-aware writer"
+        UNKNOWN = "unknown", "Unknown historical ownership"
+
+    movie = models.ForeignKey(Movie, on_delete=models.CASCADE, related_name="identity_revisions")
+    origin = models.CharField(max_length=10, choices=Origin.choices)
+    tmdb_id = models.IntegerField(null=True)
+    content_type = models.CharField(max_length=10, choices=Movie.CONTENT_TYPES, null=True)
+    recorded_at = models.DateTimeField(default=timezone.now)
+    retired_at = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(
+                        origin="unknown", tmdb_id__isnull=True,
+                        content_type__isnull=True, retired_at__isnull=True,
+                    )
+                    | models.Q(
+                        origin__in=["baseline", "captured"], tmdb_id__isnull=False, tmdb_id__gt=0,
+                        content_type__isnull=False, content_type__in=["movie", "series"],
+                    )
+                ),
+                name="revision_identity_matches_origin",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(retired_at__isnull=True) | models.Q(retired_at__gte=models.F("recorded_at")),
+                name="revision_retired_after_recorded",
+            ),
+            models.UniqueConstraint(
+                fields=["movie"], condition=models.Q(origin="unknown"), name="one_unknown_movie_revision",
+            ),
+            models.UniqueConstraint(
+                fields=["movie"], condition=models.Q(retired_at__isnull=True) & ~models.Q(origin="unknown"),
+                name="one_current_movie_revision",
+            ),
+            # Referenced by the composite PostgreSQL FKs on requests and checks.
+            models.UniqueConstraint(fields=["id", "movie"], name="revision_key_with_owner"),
+        ]
+
+
 class MovieIdentityAudit(models.Model):
     """Durable trail of identity-changing operations (#112).
 
@@ -939,6 +985,9 @@ class RefreshRequest(models.Model):
     movie = models.ForeignKey(
         Movie, on_delete=models.CASCADE, related_name="refresh_requests"
     )
+    identity_revision = models.ForeignKey(
+        MovieIdentityRevision, null=True, blank=True, on_delete=models.RESTRICT, related_name="refresh_requests",
+    )
     source = models.CharField(max_length=50, blank=True, default="", db_index=True)
     country = models.CharField(max_length=2, blank=True, default="", db_index=True)
     priority = models.IntegerField(
@@ -1067,6 +1116,9 @@ class TitleAvailabilityCheck(models.Model):
     """Operational check timestamps for one typed title, market and source."""
 
     movie = models.ForeignKey(Movie, on_delete=models.CASCADE)
+    identity_revision = models.ForeignKey(
+        MovieIdentityRevision, null=True, blank=True, on_delete=models.RESTRICT, related_name="title_checks",
+    )
     # Linking a Movie to a different TMDb identity must not carry over its cache.
     tmdb_id = models.IntegerField()
     content_type = models.CharField(max_length=10)

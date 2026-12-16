@@ -55,7 +55,7 @@ from requests import RequestException
 from contextlib import contextmanager
 from typing import Optional
 
-from django.db import IntegrityError, connection, connections
+from django.db import IntegrityError, connection, connections, transaction
 from django.db.models import Q
 from django.utils import timezone
 
@@ -250,80 +250,70 @@ def request_availability_refresh(
         ):
             effective_priority = min(priority, RefreshPriority.NEW)
 
-        # Empty source is a legacy alias for the default source. Let the
-        # partial unique constraint arbitrate concurrent adoption safely.
-        if source == DEFAULT_SOURCE_SLUG:
-            legacy_qs = RefreshRequest.objects.filter(
-                movie=movie,
-                source="",
-                country__in=[country, ""],
-                status=RefreshRequestStatus.PENDING,
-            )
-            if legacy_qs.exists():
-                try:
-                    adopted = legacy_qs.update(source=DEFAULT_SOURCE_SLUG, country=country)
-                except IntegrityError:
-                    legacy_qs.delete()
-                    adopted = 0
-                if adopted:
-                    RefreshRequest.objects.filter(
-                        movie=movie,
-                        source=DEFAULT_SOURCE_SLUG,
-                        country=country,
-                        status=RefreshRequestStatus.PENDING,
-                        priority__gt=effective_priority,
-                    ).update(priority=effective_priority)
-                    if manual:
-                        RefreshRequest.objects.filter(
-                            movie=movie, source=DEFAULT_SOURCE_SLUG, country=country,
-                            status=RefreshRequestStatus.PENDING,
-                        ).update(manual=True)
-                    if batch is not None:
-                        RefreshRequest.objects.filter(
-                            movie=movie,
-                            source=DEFAULT_SOURCE_SLUG,
-                            country=country,
-                            status=RefreshRequestStatus.PENDING,
-                        ).update(batch=batch)
-                    return RefreshRequest.objects.get(
-                        movie=movie,
-                        source=DEFAULT_SOURCE_SLUG,
-                        country=country,
-                        status=RefreshRequestStatus.PENDING,
-                    )
+        with transaction.atomic():
+            # Empty source is a legacy alias for the default source. Let the
+            # partial unique constraint arbitrate concurrent adoption safely.
+            if source == DEFAULT_SOURCE_SLUG:
+                legacy_qs = RefreshRequest.objects.filter(
+                    movie=movie,
+                    source="",
+                    country__in=[country, ""],
+                    status=RefreshRequestStatus.PENDING,
+                )
+                # Keep an explicit-market alias first if both it and a
+                # countryless alias exist. Preserve every losing batch row.
+                aliases = legacy_qs.select_for_update().order_by("-country", "pk")
+                for alias in aliases:
+                    try:
+                        with transaction.atomic():
+                            alias.source = source
+                            alias.country = country
+                            alias.save(update_fields=["source", "country"])
+                    except IntegrityError as exc:
+                        if getattr(exc.__cause__, "diag", None) is None or (
+                            exc.__cause__.diag.constraint_name != "uniq_refreshrequest_pending_movie_source_country"
+                        ):
+                            raise
+                        # The unique pending scope already has a winner. Keep
+                        # the original source, market, error and attempt data.
+                        RefreshRequest.objects.filter(pk=alias.pk).update(
+                            status=RefreshRequestStatus.BLOCKED,
+                            blocked_reason=BlockedReason.SUPERSEDED,
+                            completed_at=timezone.now(),
+                        )
 
-        try:
-            request, created = RefreshRequest.objects.get_or_create(
-                movie=movie,
-                source=source,
-                country=country,
-                status=RefreshRequestStatus.PENDING,
-                defaults={"priority": effective_priority, "batch": batch, "manual": manual},
-            )
-        except IntegrityError:
-            # Concurrent event won the partial unique constraint; the row we
-            # want already exists — fall through to the upgrade check below.
-            request, created = RefreshRequest.objects.get(
-                movie=movie, source=source, country=country, status=RefreshRequestStatus.PENDING
-            ), False
+            try:
+                request, created = RefreshRequest.objects.get_or_create(
+                    movie=movie,
+                    source=source,
+                    country=country,
+                    status=RefreshRequestStatus.PENDING,
+                    defaults={"priority": effective_priority, "batch": batch, "manual": manual},
+                )
+            except IntegrityError:
+                # Concurrent event won the partial unique constraint; the row we
+                # want already exists — fall through to the upgrade check below.
+                request, created = RefreshRequest.objects.get(
+                    movie=movie, source=source, country=country, status=RefreshRequestStatus.PENDING
+                ), False
 
-        if not created:
-            # A conditional database update cannot overwrite a concurrent
-            # priority upgrade with the stale value this caller read.
-            RefreshRequest.objects.filter(
-                pk=request.pk,
-                status=RefreshRequestStatus.PENDING,
-                priority__gt=effective_priority,
-            ).update(priority=effective_priority)
-            if manual:
-                RefreshRequest.objects.filter(pk=request.pk, status=RefreshRequestStatus.PENDING).update(manual=True)
-            if batch is not None:
-                # Last bulk click owns progress without touching priority.
+            if not created:
+                # A conditional database update cannot overwrite a concurrent
+                # priority upgrade with the stale value this caller read.
                 RefreshRequest.objects.filter(
-                    pk=request.pk, status=RefreshRequestStatus.PENDING
-                ).update(batch=batch)
-            request.refresh_from_db()
-        return request
+                    pk=request.pk,
+                    status=RefreshRequestStatus.PENDING,
+                    priority__gt=effective_priority,
+                ).update(priority=effective_priority)
+                if manual:
+                    RefreshRequest.objects.filter(pk=request.pk, status=RefreshRequestStatus.PENDING).update(manual=True)
+                if batch is not None:
+                    # Last bulk click owns progress without touching priority.
+                    RefreshRequest.objects.filter(
+                        pk=request.pk, status=RefreshRequestStatus.PENDING
+                    ).update(batch=batch)
+                request.refresh_from_db()
+            return request
     except Exception:  # noqa: BLE001 - enqueue must never break the caller
         logger.exception(
             "refresh_request_enqueue_failed tmdb_id=%s priority=%s",

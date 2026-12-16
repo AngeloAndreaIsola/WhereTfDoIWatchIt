@@ -1,9 +1,10 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import Link from "next/link";
 
 import MovieCard from "@/components/MovieCard";
+import { PosterInventory } from "@/components/PosterInventory";
 import SearchBar from "@/components/SearchBar";
 import type { PopularMovie } from "@/lib/api";
 import { fetchPopularMovies, fetchPopularSeries } from "@/lib/api";
@@ -11,6 +12,10 @@ import { fetchPopularMovies, fetchPopularSeries } from "@/lib/api";
 export default function HomePage() {
   const [movies, setMovies] = useState<PopularMovie[]>([]);
   const [series, setSeries] = useState<PopularMovie[]>([]);
+  const posterTitles = useMemo(
+    () => [...movies, ...series].map((title) => ({ ...title, content_type: title.content_type || "movie" })),
+    [movies, series],
+  );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -92,7 +97,7 @@ export default function HomePage() {
       )}
 
       {!loading && !error && (
-        <>
+        <PosterInventory titles={posterTitles}>
           {/* Popular Movies section */}
           <section className="space-y-4">
             <div>
@@ -138,7 +143,7 @@ export default function HomePage() {
               </p>
             )}
           </section>
-        </>
+        </PosterInventory>
       )}
     </main>
   );

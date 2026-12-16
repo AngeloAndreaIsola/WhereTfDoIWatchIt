@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import TitlePoster from "@/components/TitlePoster";
+import { PosterInventory } from "@/components/PosterInventory";
 import { useSearchParams, useRouter } from "next/navigation";
 import { FilterBar, FilterState } from "@/components/FilterBar";
 import { useCurrentLocation } from "@/components/CurrentLocationProvider";
@@ -149,6 +150,9 @@ export default function WatchlistPage() {
     hasPrevious: cachedWatchlist?.paginationInfo?.hasPrevious ?? false,
   });
   const [loading, setLoading] = useState(!cachedWatchlist);
+  const [loadedPosterPage, setLoadedPosterPage] = useState(cachedWatchlist ? watchlistCacheKey : null);
+  const posterTitles = useMemo(() => items.map((row) => row.movie), [items]);
+  const activePageKey = JSON.stringify({ filters, page, country: currentCountry });
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [pendingWatched, setPendingWatched] = useState<string | null>(null);
@@ -215,7 +219,7 @@ export default function WatchlistPage() {
       return;
     }
 
-    const key = JSON.stringify({ filters, page, country: currentCountry });
+    const key = activePageKey;
 
     abortRef.current?.abort();
     const controller = new AbortController();
@@ -286,6 +290,7 @@ export default function WatchlistPage() {
           return;
         }
         setItems(reportList);
+        setLoadedPosterPage(key);
         setPaginationInfo({
           totalPages,
           hasNext: !!p.has_next,
@@ -326,7 +331,7 @@ export default function WatchlistPage() {
         }
       });
     return () => controller.abort();
-  }, [page, filters, currentCountry, refreshKey]);
+  }, [activePageKey, page, filters, currentCountry, refreshKey]);
 
   // Restore scroll position when a cached page is rendered immediately.
   useEffect(() => {
@@ -538,7 +543,7 @@ export default function WatchlistPage() {
           </p>
         </div>
       ) : (
-        <>
+        <PosterInventory titles={posterTitles} active={loadedPosterPage === activePageKey}>
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
             {items.map((row, idx) => {
               const movie = row.movie || {};
@@ -729,7 +734,7 @@ export default function WatchlistPage() {
             hasPrevious={paginationInfo.hasPrevious}
             onPageChange={setPage}
           />
-        </>
+        </PosterInventory>
       )}
 
       <VpnWatchModal

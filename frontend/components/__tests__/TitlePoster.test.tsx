@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import TitlePoster from "../TitlePoster";
@@ -10,7 +10,10 @@ function image(path: string | null, status = 200) {
   return Response.json({ poster_path: path }, { status });
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 describe("TitlePoster", () => {
   it("updates a missing poster on initial load and when the page changes", async () => {
@@ -28,27 +31,30 @@ describe("TitlePoster", () => {
     expect(fetcher.mock.calls.map(([url]) => url)).toEqual(["/api/movie/3176/poster/", "/api/movie/11013/poster/"]);
   });
 
-  it("deduplicates multiple mounted cards and serializes different title lookups", async () => {
+  it("deduplicates duplicate cards and serializes distinct movie and series identities", async () => {
     let resolveFirst: (response: Response) => void = () => {};
+    const movie = { tmdbId: 10, contentType: "movie", title: "Movie" };
+    const series = { tmdbId: 10, contentType: "series", title: "Series" };
     const fetcher = vi.fn()
       .mockImplementationOnce(() => new Promise<Response>((resolve) => { resolveFirst = resolve; }))
       .mockResolvedValueOnce(image("/secretary.jpg"));
     vi.stubGlobal("fetch", fetcher);
 
-    render(<><TitlePoster {...battleRoyale} /><TitlePoster {...battleRoyale} /><TitlePoster {...secretary} /></>);
+    render(<><TitlePoster {...movie} /><TitlePoster {...movie} /><TitlePoster {...series} /></>);
     await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1));
     resolveFirst(image("/battle.jpg"));
 
-    expect(await screen.findAllByAltText("Battle Royale")).toHaveLength(2);
-    await screen.findByAltText("Secretary");
-    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(await screen.findAllByAltText("Movie")).toHaveLength(2);
+    await screen.findByAltText("Series");
+    expect(fetcher.mock.calls.map(([, options]) => JSON.parse(options.body).content_type)).toEqual(["movie", "series"]);
   });
 
   it("leaves a valid poster alone and gives a broken saved poster one fallback attempt", async () => {
     const fetcher = vi.fn().mockResolvedValue(image("/replacement.jpg"));
     vi.stubGlobal("fetch", fetcher);
 
-    render(<TitlePoster tmdbId={25538} contentType="movie" title="Yi Yi" posterPath="/saved.jpg" />);
+    const yiYi = { tmdbId: 25538, contentType: "movie", title: "Yi Yi" };
+    const view = render(<TitlePoster {...yiYi} posterPath="/saved.jpg" />);
     const saved = screen.getByAltText("Yi Yi");
     expect(saved).toHaveAttribute("src", expect.stringContaining("/saved.jpg"));
     expect(fetcher).not.toHaveBeenCalled();
@@ -57,15 +63,76 @@ describe("TitlePoster", () => {
     await waitFor(() => expect(screen.getByAltText("Yi Yi")).toHaveAttribute("src", expect.stringContaining("/replacement.jpg")));
     fireEvent.error(screen.getByAltText("Yi Yi"));
     expect(screen.getByText("No Poster")).toBeInTheDocument();
+
+    view.unmount();
+    const restored = render(<TitlePoster {...yiYi} posterPath="/saved.jpg" />);
+    expect(screen.getByText("No Poster")).toBeInTheDocument();
+    restored.rerender(<TitlePoster {...yiYi} posterPath="/replacement.jpg" />);
+    expect(screen.getByText("No Poster")).toBeInTheDocument();
+    await act(async () => {});
     expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects a response pointing to the same broken image and negatively caches it", async () => {
+    const fetcher = vi.fn().mockResolvedValue(image("/same.jpg"));
+    vi.stubGlobal("fetch", fetcher);
+    const poster = {
+      tmdbId: 11,
+      contentType: "movie",
+      title: "Broken poster",
+      posterPath: "https://image.tmdb.org/t/p/w500/same.jpg",
+    };
+    const view = render(<TitlePoster {...poster} />);
+    fireEvent.error(screen.getByAltText(poster.title));
+    await act(async () => {});
+    expect(screen.getByText("No Poster")).toBeInTheDocument();
+    view.unmount();
+    render(<TitlePoster {...poster} />);
+    await act(async () => {});
+    expect(screen.getByText("No Poster")).toBeInTheDocument();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it("honors cross-title Retry-After and resumes active work with bounded retries", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    const rateLimited = () => new Response(null, {
+      status: 429, headers: { "Retry-After": new Date(Date.now() + 2_000).toUTCString() },
+    });
+    const fetcher = vi.fn()
+      .mockImplementationOnce(rateLimited)
+      .mockResolvedValueOnce(image("/after-cooldown.jpg"))
+      .mockImplementation(rateLimited);
+    vi.stubGlobal("fetch", fetcher);
+    render(
+      <>
+        <TitlePoster tmdbId={12} contentType="movie" title="Rate limited" />
+        <TitlePoster tmdbId={13} contentType="movie" title="Waiting" />
+      </>,
+    );
+    await act(async () => {});
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(screen.getByAltText("Waiting")).toBeInTheDocument();
+    expect(screen.getByText("No Poster")).toBeInTheDocument();
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
+      "/api/movie/12/poster/", "/api/movie/13/poster/", "/api/movie/12/poster/", "/api/movie/12/poster/",
+    ]);
   });
 
   it("keeps the fallback for unusable paths and never sends an unresolved title", async () => {
     const fetcher = vi.fn().mockResolvedValue(image(null));
     vi.stubGlobal("fetch", fetcher);
 
-    render(<><TitlePoster {...battleRoyale} posterPath="invalid" /><TitlePoster title="Unknown" /></>);
+    const cards = <><TitlePoster {...battleRoyale} posterPath="invalid" /><TitlePoster title="Unknown" /></>;
+    const view = render(cards);
     await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1));
+    view.unmount();
+    render(cards);
+    await act(async () => {});
     expect(screen.getAllByText("No Poster")).toHaveLength(2);
+    expect(fetcher).toHaveBeenCalledTimes(1);
   });
 });
