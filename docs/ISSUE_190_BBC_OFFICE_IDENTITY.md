@@ -57,6 +57,51 @@ both directions. A real BBC programme for the US edition is **Not proven**.
 The raw repositories and provider catalogue inventory remain useful for
 inspecting stored claims, including the old association.
 
+## Rehearse the stored mapping correction
+
+The [historical refresh path](https://github.com/AngeloAndreaIsola/WhereTfDoIWatchIt/blob/a50305e097fbeab356c79de6bdcfb2f90428949c/backend/availability/services/refresh.py#L643-L719)
+looked up a brand once, recorded the sole title match or reused the stored
+mapping, then copied its TMDb ID onto every unkeyed offer for that brand.
+An episode's own PID went into its URL and source record ID. The mapping
+lookup still used the parent brand. An offline replay of this revision with
+synthetic brand pages and only the 2005 homonym present created a 0.7
+`title_year` mapping to 2316 and projected all 15 slots below to it. Adding
+the 2001 homonym and refreshing again retained the original mapping for all
+15. The historical writer and its actual local catalogue are unknown.
+
+| Historical offer IDs | GB free scope under series 2316 | Evidence |
+| --- | --- | --- |
+| 3504 | Series | November clone replay and legacy repair plan |
+| 3505 and 3512 | Seasons 1 and 2, respectively | Legacy repair plan |
+| 3506–3511 | Season 1, episodes 1–6 in order | Legacy repair plan |
+| 3513–3518 | Season 2, episodes 1–6 in order | Legacy repair plan |
+
+The command below runs only against the dedicated disposable PostgreSQL
+environment. Preview it on a fixture with the historical mapping and parent
+offer. Its JSON lists the current provider catalogue rows, raw offers with
+scope and URL, evidence and prices. Review those rows and the before/after
+mapping, then supply the preview digest to rehearse the write on that fixture.
+
+```sh
+python manage.py rehearse_bbc_office_correction
+python manage.py rehearse_bbc_office_correction --apply '<digest from the reviewed fixture preview>'
+```
+
+Apply takes the availability maintenance lock, locks mapping 399 and
+revalidates the preview against the database. It records a manual mapping to
+series 2996 at confidence 1.0, increments the revision, and saves the previous
+mapping, digest and evidence reference in `match_evidence`. Repeating a
+completed correction leaves the revision unchanged. Historical observations
+keep their original identity and timestamps. The existing display filter
+continues to quarantine them, and a subsequent BBC observation can produce
+independently keyed UK offers. Discarding the fixture reverses the rehearsal.
+
+The regression builds all 15 historical offer slots and adds synthetic
+episode evidence and price rows to exercise preservation and drift detection.
+Current serving row counts, attached evidence, prices and review status remain
+unknown. Run the fixture regression with
+`./scripts/test-backend-isolated.sh availability.tests.test_rehearse_bbc_office_correction`.
+
 ## Separately gated serving-data follow-up
 
 1. On an authorized read-only clone, inventory `(bbc_iplayer, b00jd68z)` and
