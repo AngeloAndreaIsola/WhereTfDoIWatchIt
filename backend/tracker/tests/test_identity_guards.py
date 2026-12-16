@@ -11,7 +11,7 @@ from unittest.mock import patch
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from tracker.models import Availability, Movie, MovieIdentityAudit, Region, WatchlistItem
+from tracker.models import Availability, Movie, MovieIdentityAudit, RefreshRequest, Region, WatchlistItem
 from tracker.services.enrichment import resolve_or_create_movie, sync_movie_fields
 from tracker.services.tmdb import TMDbItem
 from availability.services.candidate_acceptance import safe_enrich_or_create_movie
@@ -311,7 +311,7 @@ class LinkTmdbGuardTests(TestCase):
     def test_type_flip_with_availability_evidence_requires_confirmation(self):
         movie = Movie.objects.create(tmdb_id=164, title="Breakfast at Tiffany's", year=1961)
         region = Region.objects.create(provider="netflix", country="US")
-        Availability.objects.create(movie=movie, region=region, offer_type="subscription")
+        availability = Availability.objects.create(movie=movie, region=region, offer_type="subscription")
         with patch("tracker.views.TMDbClient") as mock_cls:
             mock_cls.return_value.details.return_value = _details(164, "Some Series", 2020, content_type="series")
             resp = self.client.post(
@@ -321,6 +321,8 @@ class LinkTmdbGuardTests(TestCase):
             self.assertEqual(resp.status_code, 409)
             movie.refresh_from_db()
             self.assertEqual(movie.content_type, "movie")
+            self.assertTrue(Availability.objects.filter(pk=availability.pk).exists())
+            self.assertFalse(RefreshRequest.objects.filter(movie=movie).exists())
             resp = self.client.post(
                 f"/api/movie/{movie.pk}/link-tmdb/",
                 data={"tmdb_id": 164, "content_type": "series", "confirm_type_change": True},
@@ -328,9 +330,30 @@ class LinkTmdbGuardTests(TestCase):
             )
             self.assertEqual(resp.status_code, 200, resp.content)
         movie.refresh_from_db()
+        self.assertEqual(movie.tmdb_id, 164)
         self.assertEqual(movie.content_type, "series")
+        self.assertFalse(Availability.objects.filter(movie=movie).exists())
+        self.assertTrue(RefreshRequest.objects.filter(movie=movie).exists())
         audit = MovieIdentityAudit.objects.get(movie=movie)
         self.assertEqual(audit.changes["content_type"], {"old": "movie", "new": "series"})
+
+    @patch("tracker.views.TMDbClient")
+    def test_same_type_and_id_relink_preserves_availability(self, mock_cls):
+        movie = Movie.objects.create(tmdb_id=164, title="Breakfast at Tiffany's", year=1961)
+        region = Region.objects.create(provider="netflix", country="US")
+        availability = Availability.objects.create(movie=movie, region=region, offer_type="subscription")
+        mock_cls.return_value.details.return_value = _details(164, "Breakfast at Tiffany's", 1961)
+
+        response = self.client.post(
+            f"/api/movie/{movie.pk}/link-tmdb/",
+            {"tmdb_id": 164, "content_type": "movie", "title": "My Tiffany's"}, format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.content)
+        movie.refresh_from_db()
+        self.assertEqual(movie.title, "My Tiffany's")
+        self.assertTrue(Availability.objects.filter(pk=availability.pk, movie=movie).exists())
+        self.assertFalse(RefreshRequest.objects.filter(movie=movie).exists())
 
 
 class RemoveWatchlistTypedTests(TestCase):

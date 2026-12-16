@@ -3345,11 +3345,9 @@ def link_tmdb(request, pk: int):
             provenance="manual_link",
         )
 
-        # Invalidate cached availability for the old tmdb_id if it differs
-        if old_tmdb_id != details.tmdb_id:
+        # Legacy availability is attached to the local row and belongs to the old identity.
+        if identity_changed:
             Availability.objects.filter(movie=movie).delete()
-            # The canonical offers now key on a TMDb id that has likely never
-            # been fetched — request a refresh (local insert, async drain).
             request_availability_refresh(movie, priority=RefreshPriority.EXPLICIT, country=_active_country(request))
 
     return Response({
