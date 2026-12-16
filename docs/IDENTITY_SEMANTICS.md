@@ -21,7 +21,9 @@ otherwise); guessing is forbidden.
    while its display title remains “Natural Born Killers” pending repair.
 2. A manual title edit sets the override flag and changes only display fields.
    An explicit relink without an override selects the linked TMDb title and
-   clears the flag.
+   clears the flag. A relink to a different typed identity replaces stored
+   work metadata with the target details, clearing fields missing from the
+   response.
 3. Historical corrections use the guarded repair command after review and
    approval. The command refuses a confirmed override.
 
@@ -43,8 +45,10 @@ otherwise); guessing is forbidden.
 
 `MovieIdentityAudit` records `{field: {old, new}}`, provenance, timestamp,
 and the original local `movie_pk` for manual edits, relinks, and guarded
-repairs. Deleting a movie clears the live foreign key and preserves the audit
-entry and its original `movie_pk`. Verified candidate acceptance records
+repairs. The relink audit records metadata changes and additions or removals
+of the override flag in the same transaction as the relink. Deleting a movie
+clears the live foreign key and preserves the audit entry and its original
+`movie_pk`. Verified candidate acceptance records
 `canonical_title` evidence and keeps its own `CandidateReviewAudit` trail.
 
 ## Historical data
