@@ -1443,6 +1443,7 @@ def watchlist_resolve(request):
 
     Membership is idempotent per (user, movie) (#106): a selection that already
     has a watchlist row (any source) reuses it and preserves its provenance.
+    Return 201 when at least one membership is created, or 200 otherwise.
     """
     selections = request.data.get("selections") if isinstance(request.data, dict) else None
     if not selections or not isinstance(selections, list):
@@ -1517,7 +1518,7 @@ def watchlist_resolve(request):
             "created_count": created_count,
             "items": WatchlistItemSerializer(watchlist_items, many=True).data,
         },
-        status=status.HTTP_201_CREATED,
+        status=status.HTTP_201_CREATED if created_count else status.HTTP_200_OK,
     )
 
 

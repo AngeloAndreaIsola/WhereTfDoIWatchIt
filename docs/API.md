@@ -276,11 +276,15 @@ This document provides the complete API contract specification for the **WhereTf
     ]
   }
   ```
-- **Response**: `201 Created`
-  - Example Response: [`docs/examples/api/watchlist_resolve_response.json`](examples/api/watchlist_resolve_response.json)
+- Returns `201 Created` when the request creates at least one watchlist membership, including batches that also reuse existing memberships. Returns `200 OK` when it creates zero memberships, including when every selection reuses an existing membership.
+- Both statuses return the same fields. `items` contains the new and reused memberships in selection order, deduplicated by TMDb ID and content type. Quarantined titles are skipped. Reused memberships keep their existing ID and source.
+- `resolved_count` is the number of items returned. `created_count` counts newly created watchlist memberships.
+- Example response for a mixed batch. [`docs/examples/api/watchlist_resolve_response.json`](examples/api/watchlist_resolve_response.json)
+- Example `200 OK` response for an already-listed title.
   ```json
   {
     "resolved_count": 1,
+    "created_count": 0,
     "items": [
       {
         "id": 3,
@@ -290,7 +294,7 @@ This document provides the complete API contract specification for the **WhereTf
           "title": "Dune",
           "year": 1984
         },
-        "source": "letterboxd_resolved",
+        "source": "manual",
         "added_at": "2025-01-15T12:05:00Z"
       }
     ]

@@ -433,7 +433,9 @@ describe("typed import review", () => {
         ],
       }]),
     }).toString();
-    const fetchMock = mockRoutes([["/api/watchlist/resolve/", { body: { resolved_count: 1 } }]]);
+    const fetchMock = mockRoutes([
+      ["/api/watchlist/resolve/", { body: { resolved_count: 1, created_count: 1 } }],
+    ]);
     const user = userEvent.setup();
 
     render(<AmbiguousPage />);
@@ -449,5 +451,68 @@ describe("typed import review", () => {
         }),
       }),
     ));
+  });
+});
+
+describe("ambiguous resolution feedback", () => {
+  beforeEach(() => {
+    routerPush.mockReset();
+  });
+
+  it.each([
+    {
+      name: "all selections skipped",
+      ids: [100, 101],
+      resolved: 0,
+      created: 0,
+      message: "No titles were resolved. Skipped 2.",
+    },
+    {
+      name: "a title added, a membership reused, and a title skipped",
+      ids: [100, 101, 102],
+      resolved: 2,
+      created: 1,
+      message: "Added 1 to your watchlist. 1 already on your watchlist. Skipped 1.",
+    },
+    {
+      name: "both a new and an existing membership returned",
+      ids: [100, 101],
+      resolved: 2,
+      created: 1,
+    },
+    {
+      name: "an existing membership returned for duplicate selections",
+      ids: [100, 100],
+      resolved: 1,
+      created: 0,
+    },
+  ])("handles $name", async ({ ids, resolved, created, message }) => {
+    const items = ids.map((tmdb_id, index) => ({
+      title: `Imported title ${index}`,
+      year: null,
+      candidates: [{ tmdb_id, title: `Candidate ${index}`, year: null }],
+    }));
+    searchParamsString = new URLSearchParams({ items: JSON.stringify(items) }).toString();
+    mockRoutes([
+      ["/api/watchlist/resolve/", {
+        status: created > 0 ? 201 : 200,
+        body: { resolved_count: resolved, created_count: created },
+      }],
+    ]);
+    const user = userEvent.setup();
+    render(<AmbiguousPage />);
+
+    for (const candidate of screen.getAllByRole("radio", { name: /Candidate/ })) {
+      await user.click(candidate);
+    }
+    await user.click(screen.getByRole("button", { name: "Confirm & Save Selections" }));
+
+    if (message) {
+      expect(await screen.findByRole("status")).toHaveTextContent(message);
+      expect(routerPush).not.toHaveBeenCalled();
+    } else {
+      await waitFor(() => expect(routerPush).toHaveBeenCalledWith("/watchlist"));
+      expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    }
   });
 });
