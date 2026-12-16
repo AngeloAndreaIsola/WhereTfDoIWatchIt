@@ -143,7 +143,7 @@ describe("frontend page smoke tests", () => {
       },
     ];
     navigationItemsParam = JSON.stringify(items);
-    const fetchMock = mockFetch([{ body: { resolved: 1 } }]);
+    const fetchMock = mockFetch([{ body: { resolved_count: 1, created_count: 1 } }]);
     const AmbiguousPage = (await import("@/app/watchlist/ambiguous/page")).default;
 
     const user = userEvent.setup();
