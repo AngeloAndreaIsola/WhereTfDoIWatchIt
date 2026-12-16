@@ -64,7 +64,9 @@ export function scraperPosterRequest(card: {
   return {
     tmdbId: null, identity, contentType: card.contentType, path,
     scraper: { source: "scraper", title, year: card.year!, contentType: card.contentType },
-    key: JSON.stringify([identity, path]),
+    // A scraper search is identified by its typed text identity. The scraped
+    // image path is only a display fallback and must not create another lookup.
+    key: identity,
   };
 }
 

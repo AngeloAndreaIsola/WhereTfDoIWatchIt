@@ -60,9 +60,9 @@ describe("TitlePoster", () => {
     ))}</>);
     await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1));
     finishFirst(image(null));
-    await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(65));
+    await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(64));
     await act(async () => {});
-    expect(fetcher).toHaveBeenCalledTimes(65);
+    expect(fetcher).toHaveBeenCalledTimes(64);
   });
 
   it("leaves a valid poster alone and gives a broken saved poster one fallback attempt", async () => {
@@ -156,12 +156,12 @@ describe("TitlePoster", () => {
     const fetcher = vi.fn().mockResolvedValue(image("/scraper-poster.jpg"));
     vi.stubGlobal("fetch", fetcher);
     const scraperCard = {
-      source: "scraper" as const, title: "A Scraped Film", year: 2004, contentType: "movie",
+      source: "scraper" as const, title: "A Scraped Film", year: 2004, content_type: "movie",
     };
     render(
       <>
-        <TitlePoster title="A Scraped Film" contentType="movie" scraperCard={scraperCard} />
-        <TitlePoster title="A Scraped Film" contentType="movie" scraperCard={scraperCard} />
+        <TitlePoster title="A Scraped Film" contentType="movie" posterPath="invalid-one" scraperCard={scraperCard} />
+        <TitlePoster title="a   scraped film" contentType="movie" posterPath="invalid-two" scraperCard={{ ...scraperCard, title: "a   scraped film" }} />
       </>,
     );
     await screen.findAllByAltText("A Scraped Film");
@@ -176,7 +176,7 @@ describe("TitlePoster", () => {
     const fetcher = vi.fn().mockResolvedValue(image(null));
     vi.stubGlobal("fetch", fetcher);
     const scraperCard = {
-      source: "scraper" as const, title: "No Poster Scraper Film", year: 1997, contentType: "series",
+      source: "scraper" as const, title: "No Poster Scraper Film", year: 1997, content_type: "series",
     };
     const card = <TitlePoster title={scraperCard.title} contentType="series" scraperCard={scraperCard} />;
     const view = render(card);
