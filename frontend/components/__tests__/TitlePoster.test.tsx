@@ -164,7 +164,8 @@ describe("TitlePoster", () => {
         <TitlePoster title="a   scraped film" contentType="movie" posterPath="invalid-two" scraperCard={{ ...scraperCard, title: "a   scraped film" }} />
       </>,
     );
-    await screen.findAllByAltText("A Scraped Film");
+    await screen.findByAltText("A Scraped Film");
+    await screen.findByAltText("a scraped film");
     await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1));
     expect(fetcher.mock.calls[0][0]).toBe("/api/scrapers/poster/");
     expect(JSON.parse(fetcher.mock.calls[0][1].body)).toEqual({
