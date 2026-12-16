@@ -54,6 +54,8 @@ class DiscoveredContent:
     #: Series TMDb ID for a season observed under that series. The season's own
     #: TMDb ID, when reported, remains in external_ids.
     parent_tmdb_id: Optional[int] = None
+    #: Market of the observation, when the source needs a scoped provider mapping.
+    country: str = ""
 
 
 @dataclass(frozen=True)
