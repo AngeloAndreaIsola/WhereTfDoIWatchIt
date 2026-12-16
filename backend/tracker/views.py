@@ -3345,9 +3345,12 @@ def link_tmdb(request, pk: int):
             provenance="manual_link",
         )
 
-        # Legacy availability is attached to the local row and belongs to the old identity.
         if identity_changed:
+            # These rows follow the local PK, so clear the old identity's data
+            # before enqueueing. Completed requests can also suppress the new check.
             Availability.objects.filter(movie=movie).delete()
+            LanguageInfo.objects.filter(movie=movie).delete()
+            RefreshRequest.objects.filter(movie=movie).delete()
             request_availability_refresh(movie, priority=RefreshPriority.EXPLICIT, country=_active_country(request))
 
     return Response({

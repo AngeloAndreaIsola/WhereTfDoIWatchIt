@@ -11,7 +11,17 @@ from unittest.mock import patch
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from tracker.models import Availability, Movie, MovieIdentityAudit, RefreshRequest, Region, WatchlistItem
+from tracker.models import (
+    Availability,
+    LanguageEntry,
+    LanguageInfo,
+    Movie,
+    MovieIdentityAudit,
+    RefreshRequest,
+    RefreshRequestStatus,
+    Region,
+    WatchlistItem,
+)
 from tracker.services.enrichment import resolve_or_create_movie, sync_movie_fields
 from tracker.services.tmdb import TMDbItem
 from availability.services.candidate_acceptance import safe_enrich_or_create_movie
@@ -338,14 +348,53 @@ class LinkTmdbGuardTests(TestCase):
         self.assertEqual(audit.changes["content_type"], {"old": "movie", "new": "series"})
 
     @patch("tracker.views.TMDbClient")
-    def test_same_type_and_id_relink_preserves_availability(self, mock_cls):
-        movie = Movie.objects.create(tmdb_id=164, title="Breakfast at Tiffany's", year=1961)
+    def test_type_only_relink_discards_old_languages_and_refresh_requests(self, mock_cls):
+        series = Movie.objects.create(tmdb_id=164, title="Some Series", content_type="series")
         region = Region.objects.create(provider="netflix", country="US")
-        availability = Availability.objects.create(movie=movie, region=region, offer_type="subscription")
+        show_info = LanguageInfo.objects.create(movie=series, region=region)
+        season_info = LanguageInfo.objects.create(movie=series, region=region, season=1)
+        LanguageEntry.objects.create(language_info=show_info, kind="audio", language_code="EN")
+        LanguageEntry.objects.create(language_info=season_info, kind="subtitle", language_code="IT")
+        pending = RefreshRequest.objects.create(movie=series, country="US")
+        other_pending = RefreshRequest.objects.create(movie=series, source="justwatch", country="NL")
+        completed = RefreshRequest.objects.create(
+            movie=series, country="US", status=RefreshRequestStatus.DONE,
+            completed_at=pending.requested_at,
+        )
         mock_cls.return_value.details.return_value = _details(164, "Breakfast at Tiffany's", 1961)
 
         response = self.client.post(
-            f"/api/movie/{movie.pk}/link-tmdb/",
+            f"/api/movie/{series.pk}/link-tmdb/?current_country=US",
+            {"tmdb_id": 164, "content_type": "movie"}, format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.content)
+        series.refresh_from_db()
+        self.assertEqual((series.content_type, series.tmdb_id), ("movie", 164))
+        self.assertFalse(LanguageInfo.objects.filter(movie=series).exists())
+        self.assertFalse(LanguageEntry.objects.filter(language_info__in=[show_info, season_info]).exists())
+        languages = self.client.get("/api/movie/164/language-info/", {"provider": "netflix", "country": "US"})
+        self.assertEqual(languages.status_code, 200, languages.content)
+        self.assertEqual(languages.json()["audio_languages"], [])
+        self.assertEqual(languages.json()["subtitle_languages"], [])
+        self.assertFalse(RefreshRequest.objects.filter(pk__in=[pending.pk, other_pending.pk, completed.pk]).exists())
+        replacement = RefreshRequest.objects.get(movie=series)
+        self.assertEqual(replacement.status, RefreshRequestStatus.PENDING)
+        self.assertEqual((replacement.source, replacement.country), ("", "US"))
+
+    @patch("tracker.views.TMDbClient")
+    def test_same_type_and_id_relink_preserves_availability_languages_and_requests(self, mock_cls):
+        movie = Movie.objects.create(tmdb_id=164, title="Breakfast at Tiffany's", year=1961)
+        region = Region.objects.create(provider="netflix", country="US")
+        availability = Availability.objects.create(movie=movie, region=region, offer_type="subscription")
+        language_info = LanguageInfo.objects.create(movie=movie, region=region)
+        audio = LanguageEntry.objects.create(language_info=language_info, kind="audio", language_code="EN")
+        pending = RefreshRequest.objects.create(movie=movie, country="US")
+        request_before = RefreshRequest.objects.values().get(pk=pending.pk)
+        mock_cls.return_value.details.return_value = _details(164, "Breakfast at Tiffany's", 1961)
+
+        response = self.client.post(
+            f"/api/movie/{movie.pk}/link-tmdb/?current_country=US",
             {"tmdb_id": 164, "content_type": "movie", "title": "My Tiffany's"}, format="json",
         )
 
@@ -353,7 +402,9 @@ class LinkTmdbGuardTests(TestCase):
         movie.refresh_from_db()
         self.assertEqual(movie.title, "My Tiffany's")
         self.assertTrue(Availability.objects.filter(pk=availability.pk, movie=movie).exists())
-        self.assertFalse(RefreshRequest.objects.filter(movie=movie).exists())
+        self.assertEqual(LanguageInfo.objects.get(movie=movie), language_info)
+        self.assertEqual(LanguageEntry.objects.get(language_info=language_info), audio)
+        self.assertEqual(RefreshRequest.objects.values().get(movie=movie), request_before)
 
 
 class RemoveWatchlistTypedTests(TestCase):
