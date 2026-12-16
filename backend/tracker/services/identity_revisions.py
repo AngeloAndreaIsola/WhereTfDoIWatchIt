@@ -84,7 +84,13 @@ def refresh_content_for_revision(service, movie, *, country, revision):
     kwargs = {"country": country}
     try:
         parameters = inspect.signature(service.refresh_content).parameters
-    except (TypeError, ValueError):
+    # Some callable adapters expose a broken ``__signature__`` and can raise
+    # arbitrary exceptions while being inspected. Signature discovery is only
+    # an optimization for the revision-aware keyword, so fall back to the
+    # legacy call shape for every ordinary exception here. In particular,
+    # RuntimeError must not escape before the refresh attempt reaches the
+    # caller's per-title error handling.
+    except Exception:  # noqa: BLE001 - signature inspection is best-effort
         parameters = {}
     if "identity_revision_id" in parameters:
         kwargs["identity_revision_id"] = revision.pk if revision is not None else None

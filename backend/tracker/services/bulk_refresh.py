@@ -743,7 +743,10 @@ def _process_watchlist_refresh_locked(
                     "Error refreshing movie tmdb_id=%s source=%s: %s",
                     movie.tmdb_id, slug, exc, exc_info=True,
                 )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - any source failure must not stop later work
+                # The attempt was already charged above. Treat unexpected
+                # exception types as failed attempts too, then continue with
+                # the remaining source/title pairs under the same budget.
                 record_title_completion(check)
                 logger.exception(
                     "Unexpected error refreshing movie tmdb_id=%s source=%s: %s",
