@@ -205,7 +205,8 @@ class CleanupPreservationTests(TestCase):
         stale = _run(age_minutes=600, finished=False)
 
         with _no_locks():
-            call_command("cleanup_availability_history", "--apply", stdout=StringIO())
+            call_command("cleanup_availability_history", "--apply",
+                         f"--confirm-abandoned-id={stale.pk}", stdout=StringIO())
 
         stale.refresh_from_db()
         self.assertIsNotNone(stale.abandoned_at,
@@ -213,9 +214,10 @@ class CleanupPreservationTests(TestCase):
         self.assertIsNotNone(stale.finished_at)
 
     def test_reconciled_run_is_not_a_current_failure_after_cleanup(self):
-        _run(age_minutes=600, finished=False)
+        stale = _run(age_minutes=600, finished=False)
         with _no_locks():
-            call_command("cleanup_availability_history", "--apply", stdout=StringIO())
+            call_command("cleanup_availability_history", "--apply",
+                         f"--confirm-abandoned-id={stale.pk}", stdout=StringIO())
 
         row = _catalogue_row("abc_iview")
         self.assertNotEqual(row["status"], "failed")
@@ -238,7 +240,8 @@ class CleanupPreservationTests(TestCase):
         stale = _run(age_minutes=600, finished=False)
 
         with _no_locks():
-            call_command("cleanup_availability_history", "--apply", stdout=StringIO())
+            call_command("cleanup_availability_history", "--apply",
+                         f"--confirm-abandoned-id={stale.pk}", stdout=StringIO())
 
         au.refresh_from_db()
         self.assertEqual(au.country.code, "AU")
@@ -249,12 +252,14 @@ class CleanupPreservationTests(TestCase):
     def test_idempotency_still_holds(self):
         stale = _run(age_minutes=600, finished=False)
         with _no_locks():
-            call_command("cleanup_availability_history", "--apply", stdout=StringIO())
+            call_command("cleanup_availability_history", "--apply",
+                         f"--confirm-abandoned-id={stale.pk}", stdout=StringIO())
         first = RefreshRun.objects.get(pk=stale.pk).abandoned_at
 
         out = StringIO()
         with _no_locks():
-            call_command("cleanup_availability_history", "--apply", stdout=out)
+            call_command("cleanup_availability_history", "--apply",
+                         f"--confirm-abandoned-id={stale.pk}", stdout=out)
 
         self.assertEqual(RefreshRun.objects.get(pk=stale.pk).abandoned_at, first)
         self.assertIn("Nothing to reconcile", out.getvalue())
