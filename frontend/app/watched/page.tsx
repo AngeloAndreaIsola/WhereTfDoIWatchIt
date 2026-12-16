@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useMemo, useState, useRef } from "react";
 import Link from "next/link";
 import TitlePoster from "@/components/TitlePoster";
+import { PosterInventory } from "@/components/PosterInventory";
 import { useSearchParams, useRouter } from "next/navigation";
 import { FilterBar, FilterState } from "@/components/FilterBar";
 import { useCurrentLocation } from "@/components/CurrentLocationProvider";
@@ -126,6 +127,9 @@ export default function WatchedPage() {
   });
   const [count, setCount] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [loadedPosterPage, setLoadedPosterPage] = useState<string | null>(null);
+  const posterTitles = useMemo(() => items.map((row) => row.movie), [items]);
+  const activePageKey = JSON.stringify({ filters, page, country: currentCountry });
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [pendingTitle, setPendingTitle] = useState<string | null>(null);
@@ -208,6 +212,7 @@ export default function WatchedPage() {
       .then((data) => {
         if (ac.signal.aborted) return;
         setItems(data.report || []);
+        setLoadedPosterPage(activePageKey);
         const p = data.pagination;
         setPaginationInfo({
           totalPages: p?.total_pages || 1,
@@ -225,7 +230,7 @@ export default function WatchedPage() {
         if (!ac.signal.aborted) setLoading(false);
       });
     return () => ac.abort();
-  }, [page, filters, currentCountry]);
+  }, [activePageKey, page, filters, currentCountry]);
 
   const detailHref = (r: WatchedRow) =>
     r.movie.content_type === "series" ? `/tv/${r.movie.tmdb_id}` : `/movie/${r.movie.tmdb_id}`;
@@ -333,7 +338,7 @@ export default function WatchedPage() {
           )}
         </div>
       ) : (
-        <>
+        <PosterInventory titles={posterTitles} active={loadedPosterPage === activePageKey}>
           <p className="text-xs text-gray-500 dark:text-gray-400">
             {count} watched {count === 1 ? "title" : "titles"}
           </p>
@@ -430,7 +435,7 @@ export default function WatchedPage() {
             hasPrevious={paginationInfo.hasPrevious}
             onPageChange={handlePageChange}
           />
-        </>
+        </PosterInventory>
       )}
     </div>
   );

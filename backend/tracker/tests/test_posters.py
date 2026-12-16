@@ -1,9 +1,12 @@
 import json
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 from unittest.mock import patch
 
 from django.test import TestCase, override_settings
 import requests
 
+from availability.models import TmdbDetailsCache
 from tracker.models import Movie, RefreshRequest, UserMovieData
 from tracker.services import posters
 
@@ -43,6 +46,21 @@ class PosterHydrationTests(TestCase):
         self.assertTrue(UserMovieData.objects.filter(movie=self.movie, is_watched=True, rating=4.0).exists())
         self.assertFalse(RefreshRequest.objects.exists())
 
+    def test_catalogue_reads_hydrated_posters_and_preserves_a_saved_poster(self):
+        Movie.objects.create(tmdb_id=11013, title="Secretary", year=2002)
+        Movie.objects.create(tmdb_id=25538, title="Yi Yi", year=2000, poster_path="/yi-yi.jpg")
+        self.assertEqual(self.hydrate().json()["poster_path"], self.image)
+        self.send.return_value = response(id=11013, release_date="2002-01-01", poster_path="/secretary.jpg")
+        self.assertEqual(self.hydrate(tmdb_id=11013).json()["poster_path"], "/secretary.jpg")
+        self.assertEqual(self.hydrate(tmdb_id=25538).json()["poster_path"], "/yi-yi.jpg")
+
+        result = self.client.get("/api/catalog/unified/?page=1&page_size=24")
+        self.assertEqual(result.status_code, 200)
+        paths = {title["tmdb_id"]: title["poster_path"] for title in result.json()["results"]}
+        self.assertEqual(paths, {3176: self.image, 11013: "/secretary.jpg", 25538: "/yi-yi.jpg"})
+        self.assertEqual(self.send.call_count, 2)
+        self.assertFalse(RefreshRequest.objects.exists())
+
     def test_existing_and_concurrently_edited_paths_take_precedence(self):
         def edit(*args, **kwargs):
             Movie.objects.filter(pk=self.movie.pk).update(poster_path="/manual-poster.jpg")
@@ -68,6 +86,15 @@ class PosterHydrationTests(TestCase):
         for _ in range(2):
             self.assertIsNone(self.hydrate().json()["poster_path"])
         self.send.assert_called_once()
+
+    def test_lookup_never_returns_the_same_failed_path(self):
+        self.movie.poster_path = self.image
+        self.movie.save(update_fields=["poster_path"])
+        for _ in range(2):
+            self.assertIsNone(self.hydrate(self.image).json()["poster_path"])
+        self.send.assert_called_once()
+        self.movie.refresh_from_db()
+        self.assertEqual(self.movie.poster_path, self.image)
 
     def test_wrong_year_or_identity_is_rejected(self):
         self.send.return_value = response(id=3177, release_date="2000-01-01", poster_path=self.image)
@@ -103,6 +130,24 @@ class PosterHydrationTests(TestCase):
             self.assertEqual(result.status_code, 429)
             self.assertGreaterEqual(int(result.headers["Retry-After"]), 89)
         self.send.assert_called_once()
+
+    def test_http_date_backoff_blocks_other_titles_until_it_expires(self):
+        Movie.objects.create(tmdb_id=11013, title="Secretary", year=2002)
+        self.send.return_value = response(429)
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        self.send.return_value.headers["Retry-After"] = format_datetime(now + timedelta(seconds=90), usegmt=True)
+        first = self.hydrate()
+        next_title = self.hydrate(tmdb_id=11013)
+        for result in (first, next_title):
+            self.assertEqual(result.status_code, 429)
+            self.assertGreaterEqual(int(result.headers["Retry-After"]), 87)
+            self.assertLessEqual(int(result.headers["Retry-After"]), 90)
+        self.send.assert_called_once()
+        TmdbDetailsCache.objects.filter(endpoint_version=posters.POSTER_CACHE).update(expires_at=now)
+        self.send.return_value = response(id=11013, release_date="2002-01-01", poster_path="/secretary.jpg")
+        self.assertEqual(self.hydrate(tmdb_id=11013).json()["poster_path"], "/secretary.jpg")
+        self.assertEqual(self.send.call_count, 2)
+        self.assertFalse(RefreshRequest.objects.exists())
 
     def test_shared_daily_cap_and_in_flight_guard(self):
         with patch.object(posters, "try_source_lock", return_value=False):

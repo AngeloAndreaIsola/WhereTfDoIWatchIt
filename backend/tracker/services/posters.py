@@ -33,17 +33,25 @@ class _PosterDetailsGateway(TMDbCandidateGateway):
 
 
 def _lookup(movie):
+    now = timezone.now()
     identity = {
         "tmdb_id": movie.tmdb_id,
         "content_type": movie.content_type,
-        "endpoint_version": POSTER_CACHE,
     }
-    cached = TmdbDetailsCache.objects.filter(**identity, expires_at__gt=timezone.now()).first()
+    poster_cache = TmdbDetailsCache.objects.filter(endpoint_version=POSTER_CACHE, expires_at__gt=now)
+    cached = poster_cache.filter(**identity).first()
     if cached and cached.details.get("movie_year") == movie.year:
-        retry_after = 0
-        if cached.details.get("backoff"):
-            retry_after = max(0, ceil((cached.expires_at - timezone.now()).total_seconds()))
-        return cached.details.get("poster_path") or None, retry_after
+        if not cached.details.get("backoff"):
+            return cached.details.get("poster_path") or None, 0
+
+    # A 429 applies to poster lookups for every title and every web worker.
+    # The poster advisory lock serializes this read with new backoff writes.
+    backoff_until = (
+        poster_cache.filter(is_negative=True, details__backoff=True)
+        .order_by("-expires_at").values_list("expires_at", flat=True).first()
+    )
+    if backoff_until:
+        return None, ceil((backoff_until - now).total_seconds())
 
     gateway = _PosterDetailsGateway(
         client=TMDbClient(timeout=3), budget=_PosterBudget(1), allow_cache_writes=False,
@@ -59,8 +67,8 @@ def _lookup(movie):
     except requests.RequestException as error:
         ttl = timedelta(minutes=15)
         if error.response is not None and error.response.status_code == 429:
-            header = error.response.headers.get("Retry-After", "")
-            retry_after = max(60, min(86400, int(header))) if re.fullmatch(r"[0-9]{1,8}", header) else 60
+            seconds = gateway._parse_retry_after(error.response.headers.get("Retry-After"))
+            retry_after = 60 if seconds is None else ceil(min(86400, max(1, seconds)))
             ttl = timedelta(seconds=retry_after)
     except (KeyError, TypeError, ValueError):
         ttl = timedelta(minutes=15)
@@ -73,7 +81,7 @@ def _lookup(movie):
                 poster, ttl = path, timedelta(days=7)
     if TMDbClient.is_configured() or poster:
         TmdbDetailsCache.objects.update_or_create(
-            **identity, locale="en-US",
+            **identity, locale="en-US", endpoint_version=POSTER_CACHE,
             defaults={
                 "details": {"poster_path": poster, "movie_year": movie.year, "backoff": bool(retry_after)},
                 "is_negative": not poster,
