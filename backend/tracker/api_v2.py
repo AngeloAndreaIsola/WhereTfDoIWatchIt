@@ -34,6 +34,7 @@ from tracker.scrapers.base import ScrapedItem, ContentMatcher
 from tracker.services.preferences import resolve_preferences
 from tracker.services.ranking import rank_offers
 from tracker.services.scraped_offers import BVOD_CATEGORIES, get_scraped_offers
+from tracker.services.search_titles import searched_title_metadata, unchecked_availability
 from tracker.services.streaming_api import service_display_name
 from tracker.serializers import (
     MovieSerializer,
@@ -413,7 +414,12 @@ def unofficial_movie_offers(request, tmdb_id: int):
         movies = movies.filter(content_type=content_type)
     try:
         movie = movies.get()
-    except (Movie.DoesNotExist, Movie.MultipleObjectsReturned):
+    except Movie.DoesNotExist:
+        movie = None
+        metadata = searched_title_metadata(tmdb_id, content_type) if content_type else None
+        if metadata is None:
+            return Response({"error": "movie not tracked yet"}, status=404)
+    except Movie.MultipleObjectsReturned:
         return Response({"error": "movie not tracked yet"}, status=404)
 
     # Scraper rows carry no season signal (same Phase 3 rule as the prime
@@ -421,13 +427,21 @@ def unofficial_movie_offers(request, tmdb_id: int):
     # offers are never returned — the answer degrades to an empty list that
     # echoes the selection, exactly like an unknown season upstream.
     season: Optional[int] = None
-    if movie.content_type == "series":
+    if (movie.content_type if movie is not None else content_type) == "series":
         raw_season = request.GET.get("season")
         if raw_season is not None and raw_season.strip() != "":
             try:
                 season = int(raw_season)
             except (TypeError, ValueError):
                 season = None
+
+    if movie is None:
+        return Response({
+            "movie": {key: metadata[key] for key in ("tmdb_id", "title", "year", "poster_path", "content_type")},
+            "offers": [],
+            "selected_season": season,
+            "availability": unchecked_availability(),
+        })
 
     country = (
         request.GET.get("current_country")

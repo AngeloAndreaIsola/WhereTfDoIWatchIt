@@ -11,28 +11,20 @@ import AvailabilityState from "@/components/AvailabilityState";
 import SourceReportedOffers from "@/components/SourceReportedOffers";
 import LastKnownOffers from "@/components/LastKnownOffers";
 import CastList from "@/components/CastList";
-import type { PrimeOffer, PrimeSeriesResponse } from "@/lib/api";
+import type { PrimeOffer, PrimeSeriesResponse, UnofficialMovieOffer } from "@/lib/api";
 import { invalidateCatalogCache, invalidateWatchlistCache } from "@/lib/navigationCache";
 import { isAccessibleEntitlementOffer } from "@/lib/entitlement";
-import { fetchPrimeSeriesOffers, addToWatchlist, markMovieWatched, unmarkMovieWatched, removeWatchlistItem, requestAvailabilityRefresh } from "@/lib/api";
-
-interface UnofficialOffer {
-  country: string;
-  service: string;
-  service_display: string;
-  source_indicator: string;
-  offer_type: string;
-  quality: string;
-  url?: string;
-  audio: string[];
-  subs: string[];
-  ranking: {
-    audio_rank: number;
-    subtitle_rank: number;
-    quality_rank: number;
-    is_language_match: boolean;
-  };
-}
+import {
+  addToWatchlist,
+  fetchPrimeSeriesOffers,
+  fetchPrimeTitleMetadata,
+  fetchUnofficialMovieOffers,
+  loadTitleDetail,
+  markMovieWatched,
+  removeWatchlistItem,
+  requestAvailabilityRefresh,
+  unmarkMovieWatched,
+} from "@/lib/api";
 
 interface SeriesDetailPageProps {
   params: { tmdb_id: string };
@@ -67,8 +59,10 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
     parseSeason(rawSeason)
   );
   const [error, setError] = useState<string | null>(null);
-  const [unofficialOffers, setUnofficialOffers] = useState<UnofficialOffer[] | null>(null);
+  const [mutationError, setMutationError] = useState<string | null>(null);
+  const [unofficialOffers, setUnofficialOffers] = useState<UnofficialMovieOffer[]>([]);
   const [unofficialLoading, setUnofficialLoading] = useState(false);
+  const [unofficialError, setUnofficialError] = useState(false);
   const [pollTimedOut, setPollTimedOut] = useState(false);
   // Manual "Refresh availability" state: in flight from click until the
   // worker settles the request (or we give up waiting for it).
@@ -77,6 +71,10 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
   // Which series the offers currently on screen belong to, so a season change
   // refines the view instead of blanking it.
   const loadedSeriesRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setMutationError(null);
+  }, [tmdbId]);
 
   // Deep links and back/forward keep the selection and the URL in step.
   useEffect(() => {
@@ -155,10 +153,14 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
     setError(null);
     setPollTimedOut(false);
 
-    fetchPrimeSeriesOffers(tmdbId, currentCountry, selectedSeason)
-      .then((d) => {
+    loadTitleDetail(
+      () => fetchPrimeSeriesOffers(tmdbId, currentCountry, selectedSeason),
+      () => fetchPrimeTitleMetadata(tmdbId, "series"),
+    )
+      .then(({ data, offersError }) => {
         if (!cancelled) {
-          setData(d);
+          setData(data);
+          setError(offersError);
           loadedSeriesRef.current = tmdbId;
           setLoading(false);
           setSeasonLoading(false);
@@ -213,6 +215,7 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
         .then((d) => {
           if (cancelled) return;
           setData(d);
+          setError(null);
           if (!d.refresh_pending && refreshing) {
             // Manual refresh settled: re-enable the button, surfacing a
             // worker-side failure so the user can retry.
@@ -235,15 +238,16 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
   // Fetch scraper offers (Phase C v2 endpoint)
   useEffect(() => {
     let cancelled = false;
+    setUnofficialOffers([]);
     setUnofficialLoading(true);
-    fetch(`/api/v2/unofficial/movie/${tmdbId}/offers/`)
-      .then((r) => (r.ok ? r.json() : null))
+    setUnofficialError(false);
+    fetchUnofficialMovieOffers(tmdbId, "series")
       .then((d) => {
         if (!cancelled && d?.offers) {
           setUnofficialOffers(d.offers);
         }
       })
-      .catch(() => {})
+      .catch(() => !cancelled && setUnofficialError(true))
       .finally(() => !cancelled && setUnofficialLoading(false));
 
     return () => {
@@ -258,7 +262,10 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
   const reloadSeries = useCallback(() => {
     setPollTimedOut(false);
     fetchPrimeSeriesOffers(tmdbId, currentCountry, selectedSeason)
-      .then((d) => setData(d))
+      .then((d) => {
+        setData(d);
+        setError(null);
+      })
       .catch(() => {});
   }, [tmdbId, currentCountry, selectedSeason]);
 
@@ -306,18 +313,20 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
   };
 
   const handleAddToWatchlist = async () => {
+    setMutationError(null);
     try {
       await addToWatchlist(tmdbId, "series");
       setData((prev) => prev ? { ...prev, is_in_watchlist: true } : prev);
       reloadSeries();
       invalidateCatalogCache();
       invalidateWatchlistCache();
-    } catch (err) {
-      console.error("Failed to add to watchlist:", err);
+    } catch {
+      setMutationError("Could not add to watchlist. Try again.");
     }
   };
 
   const handleMarkWatched = async () => {
+    setMutationError(null);
     try {
       const result = await markMovieWatched(tmdbId, {
         watched_date: new Date().toISOString().split('T')[0],
@@ -326,32 +335,36 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
       reloadSeries();
       invalidateCatalogCache();
       invalidateWatchlistCache();
-    } catch (err) {
-      console.error("Failed to mark as watched:", err);
+    } catch {
+      setMutationError(data?.series.id == null
+        ? "Could not mark as watched. Search for this title again and retry."
+        : "Could not mark as watched. Try again.");
     }
   };
 
   const handleUnmarkWatched = async () => {
+    setMutationError(null);
     try {
       const result = await unmarkMovieWatched(tmdbId, "series");
       setData((prev) => prev ? { ...prev, user_data: result.user_data ?? { ...(prev.user_data ?? {}), is_watched: false } } : prev);
       reloadSeries();
       invalidateCatalogCache();
       invalidateWatchlistCache();
-    } catch (err) {
-      console.error("Failed to unmark as watched:", err);
+    } catch {
+      setMutationError("Could not unmark as watched. Try again.");
     }
   };
 
   const handleRemoveFromWatchlist = async () => {
+    setMutationError(null);
     try {
       await removeWatchlistItem(tmdbId, "series");
       setData((prev) => prev ? { ...prev, is_in_watchlist: false } : prev);
       reloadSeries();
       invalidateCatalogCache();
       invalidateWatchlistCache();
-    } catch (err) {
-      console.error("Failed to remove from watchlist:", err);
+    } catch {
+      setMutationError("Could not remove from watchlist. Try again.");
     }
   };
 
@@ -388,14 +401,14 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
       )}
 
       {/* Error */}
-      {error && (
-        <div className="rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-700 dark:bg-red-900/30 dark:text-red-400">
+      {!data && error && (
+        <div role="alert" className="rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-700 dark:bg-red-900/30 dark:text-red-400">
           {error}
         </div>
       )}
 
       {/* Content */}
-      {!loading && !error && data && (
+      {!loading && data && (
         <div className="space-y-8">
           {/* Header Card with Poster, Title, User Data, and Watch Button */}
           <div className="relative flex flex-col gap-6 rounded-2xl border border-gray-200 bg-white p-6 shadow-xs sm:flex-row dark:border-gray-700 dark:bg-gray-800">
@@ -537,6 +550,9 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
                     </button>
                   )}
                 </div>
+                {mutationError && (
+                  <p role="alert" className="mt-2 text-sm text-red-700 dark:text-red-300">{mutationError}</p>
+                )}
 
                 {/* Review if present */}
                 {data.user_data?.review && (
@@ -591,11 +607,13 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
                   </span>
                 ) : null}
 
-                <RefreshAvailabilityButton
-                  inProgress={refreshInProgress}
-                  error={refreshError}
-                  onRefresh={handleRefreshAvailability}
-                />
+                {data.series.id != null && (
+                  <RefreshAvailabilityButton
+                    inProgress={refreshInProgress}
+                    error={refreshError}
+                    onRefresh={handleRefreshAvailability}
+                  />
+                )}
               </div>
             </div>
 
@@ -605,7 +623,7 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
               </div>
             )}
 
-            {data.watchability && (
+            {!error && data.watchability && (
               <div className="mb-4 flex items-start gap-3 rounded-xl border border-gray-200 bg-white p-4 dark:border-gray-800 dark:bg-gray-900">
                 <span className="text-2xl leading-none" aria-hidden="true">
                   {data.watchability.status_symbol || "⚪"}
@@ -625,9 +643,13 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
               </div>
             )}
 
-            <SourceReportedOffers offers={data.source_reported_offers} currentCountry={currentCountry} />
+            {!error && <SourceReportedOffers offers={data.source_reported_offers} currentCountry={currentCountry} />}
 
-            {data.offers.length === 0 ? (
+            {error ? (
+              <p role="alert" className="rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-700 dark:bg-red-900/30 dark:text-red-400">
+                {error}
+              </p>
+            ) : data.offers.length === 0 ? (
               waitingForRefresh && !pollTimedOut ? (
                 <div className="rounded-xl border border-dashed border-blue-300 bg-blue-50/50 p-6 text-center text-sm text-blue-700 dark:border-blue-700 dark:bg-blue-900/20 dark:text-blue-300">
                   <span className="inline-flex items-center gap-2">
@@ -713,19 +735,21 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
                 );
               })()
             )}
-            <LastKnownOffers
-              offers={data.last_known_offers}
-              tmdbId={tmdbId}
-              preferredAudio={preferences.audio_languages}
-              preferredSubtitles={preferences.subtitle_languages}
-              currentCountry={currentCountry}
-            />
+            {!error && (
+              <LastKnownOffers
+                offers={data.last_known_offers}
+                tmdbId={tmdbId}
+                preferredAudio={preferences.audio_languages}
+                preferredSubtitles={preferences.subtitle_languages}
+                currentCountry={currentCountry}
+              />
+            )}
           </section>
 
           {/* Rent / buy: canonical availability that needs an extra payment,
               kept apart from the included offers above. Rendered independently
               of offers so transaction-only series and seasons remain actionable. */}
-          {data.purchase_offers && data.purchase_offers.length > 0 && (
+          {!error && data.purchase_offers && data.purchase_offers.length > 0 && (
             <section>
               <div className="space-y-3">
                 <div>
@@ -759,7 +783,10 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
               Loading scraper sources…
             </div>
           )}
-          {selectedSeason === null && unofficialOffers && unofficialOffers.length > 0 && (
+          {selectedSeason === null && unofficialError && (
+            <p role="alert" className="text-sm text-red-700 dark:text-red-400">Could not load scraper offers.</p>
+          )}
+          {selectedSeason === null && unofficialOffers.length > 0 && (
             <section>
               <h2 className="mb-4 text-lg font-bold text-gray-900 dark:text-gray-100">
                 Scraper Sources ({unofficialOffers.length})
