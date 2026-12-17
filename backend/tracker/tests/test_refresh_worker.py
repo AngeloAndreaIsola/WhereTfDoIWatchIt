@@ -635,7 +635,7 @@ class PrimeDetailPendingFlagTests(TestCase):
         # constraint is satisfied when several scopes settle in one drain.
         calls = {"n": 0}
 
-        def _settle(m, country=None):
+        def _settle(m, *, country, identity_revision_id, attempt_token):
             calls["n"] += 1
             return local_offer(m, provider_content_id=f"settled-{calls['n']}")
 
