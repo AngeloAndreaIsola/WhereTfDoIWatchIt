@@ -37,7 +37,7 @@ describe("Unified catalog page", () => {
 
   function setupFetch(
     unifiedResponse: Record<string, unknown>,
-    options?: { providers?: unknown[]; prefs?: unknown }
+    options?: { providers?: unknown[]; prefs?: unknown; posterPath?: string }
   ) {
     mockFetch.mockImplementation((url: string) => {
       const urlStr = url.toString();
@@ -71,6 +71,9 @@ describe("Unified catalog page", () => {
           status: 200,
           json: async () => unifiedResponse,
         });
+      }
+      if (options?.posterPath && urlStr.endsWith("/poster/")) {
+        return Promise.resolve(Response.json({ poster_path: options.posterPath }));
       }
       return Promise.resolve({
         ok: true,
@@ -193,6 +196,34 @@ describe("Unified catalog page", () => {
     expect(screen.getByText("Official")).toBeInTheDocument();
     expect(screen.getByText("Scraper")).toBeInTheDocument();
     expect(screen.getByText("Watch on KissKH")).toBeInTheDocument();
+  });
+
+  it("hydrates a mapped scraper card through the typed poster endpoint", async () => {
+    setupFetch({
+      count: 1,
+      page: 1,
+      total_pages: 1,
+      results: [{
+        id: "scraper_1",
+        tmdb_id: 8123,
+        source: "scraper",
+        source_indicator: "Scraper",
+        title: "Mapped Series",
+        year: null,
+        poster_path: "",
+        content_type: "series",
+        provider: { slug: "hydra", name: "Hydra", category: "scraper" },
+      }],
+    }, { posterPath: "/series.jpg" });
+
+    const CatalogPage = (await import("@/app/catalog/page")).default;
+    render(React.createElement(CatalogPage));
+
+    expect(await screen.findByAltText("Mapped Series")).toHaveAttribute("src", expect.stringContaining("/series.jpg"));
+    const requests = mockFetch.mock.calls.filter(([url]) => String(url).endsWith("/poster/"));
+    expect(requests).toHaveLength(1);
+    expect(requests[0][0]).toBe("/api/movie/8123/poster/");
+    expect(JSON.parse(requests[0][1].body)).toEqual({ content_type: "series", poster_path: "" });
   });
 
   it("shows scrape panel when clicking Scrape Unofficial Sources", async () => {

@@ -15,6 +15,7 @@ import { extractViewerLanguages, useViewerPreferences } from "@/components/Viewe
 import { catalogPageCache, invalidateCatalogCache, getCatalogCacheEpoch } from "@/lib/navigationCache";
 import { useCurrentLocation } from "@/components/CurrentLocationProvider";
 import type {
+  TypedScraperCard,
   UnifiedCatalogItem,
   UnofficialProvider,
 } from "@/lib/api";
@@ -30,6 +31,10 @@ interface BestOffer {
   service_display?: string;
   url: string;
   is_current_country: boolean;
+}
+
+function isTypedScraperCard(item: UnifiedCatalogItem): item is TypedScraperCard {
+  return item.source === "scraper" && item.tmdb_id === null && item.provider !== null;
 }
 
 function CatalogPageClient() {
@@ -586,6 +591,7 @@ function CatalogPageClient() {
                         contentType={item.content_type}
                         posterPath={item.poster_path}
                         title={item.title}
+                        scraperCard={isTypedScraperCard(item) ? item : undefined}
                       />
                       <div className="absolute top-2 left-2 pointer-events-none z-10">
                         <span className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded-md bg-gray-900/80 text-white backdrop-blur-xs">

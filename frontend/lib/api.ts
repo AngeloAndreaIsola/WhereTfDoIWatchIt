@@ -430,6 +430,13 @@ export interface UnifiedCatalogItem {
   watch_url: string | null;
 }
 
+/** Scraper-only catalogue card; its scraped identity is not a resolved TMDb ID. */
+export interface TypedScraperCard extends UnifiedCatalogItem {
+  source: "scraper";
+  tmdb_id: null;
+  provider: NonNullable<UnifiedCatalogItem["provider"]>;
+}
+
 export interface UnifiedCatalogResponse {
   count: number;
   page: number;
