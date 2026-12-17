@@ -17,7 +17,7 @@ provider.
 from __future__ import annotations
 
 import datetime as dt
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
 from django.test import TestCase
 from django.utils import timezone
@@ -758,7 +758,7 @@ class ExplicitRefreshEndpointTests(TestCase):
 
         self.assertEqual(summary["refreshed"], 1)
         request = RefreshRequest.objects.get()
-        service.refresh_content.assert_called_once_with(movie, country='US')
+        service.refresh_content.assert_called_once_with(movie, country='US', identity_revision_id=ANY, attempt_token=ANY)
         self.assertEqual(request.status, RefreshRequestStatus.DONE)
         self.assertIsNotNone(request.completed_at)
 
@@ -1485,8 +1485,8 @@ class DrainTests(TestCase):
         self.assertEqual(
             service_cls.call_args.kwargs["source"].slug, "tubi"
         )  # provider-vs-source scope intact
-        scoped_service.refresh_content.assert_called_once_with(scoped_movie, country=None)
-        self.refresh_service.refresh_content.assert_called_once_with(default_movie, country=None)
+        scoped_service.refresh_content.assert_called_once_with(scoped_movie, country=None, identity_revision_id=ANY, attempt_token=ANY)
+        self.refresh_service.refresh_content.assert_called_once_with(default_movie, country=None, identity_revision_id=ANY, attempt_token=ANY)
         self.assertEqual(summary["requests_drained"], 2)
 
     @staticmethod

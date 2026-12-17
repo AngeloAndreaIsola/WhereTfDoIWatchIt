@@ -1,7 +1,9 @@
 """Title refresh scheduling. Check timestamps never qualify offer evidence."""
 
+from contextlib import ExitStack, contextmanager
 from datetime import timedelta
 
+from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
@@ -13,7 +15,7 @@ from availability.services.query import AvailabilityQueryService
 from availability.services.source_permissions import title_source_is_authorized
 from availability.sources import DEFAULT_SOURCE_SLUG
 
-from tracker.models import TitleAvailabilityCheck
+from tracker.models import Movie, RefreshRequest, TitleAvailabilityCheck, TitleRefreshAttempt
 
 from .source_policy import SOURCE_ROLES, AvailabilityRole
 
@@ -124,29 +126,74 @@ def title_attempted_recently(movie, country, *, sources=TRACKED_SOURCES):
     ).values_list("source", flat=True))
 
 
-def record_title_attempt(movie, source, country, *, identity_revision=None):
-    """Claim an attempt under the caller's drain lock and source budget."""
-    if source not in TRACKED_SOURCES:
-        return None
+@transaction.atomic
+def record_title_attempt(movie, source, country, *, identity_revision=None, request=None, track_cache=True):
+    """Register exclusive ownership before releasing the Movie lock for I/O."""
+    from availability.services.refresh import RefreshIdentityChanged
+    from .identity_revisions import current_revision
+
+    revision = current_revision(movie, lock=True)
+    if revision is None or (identity_revision is not None and revision.pk != identity_revision.pk):
+        raise RefreshIdentityChanged("Stale revision at claim")
+    if request and not RefreshRequest.objects.filter(
+        pk=request.pk, identity_revision=revision, status="pending",
+    ).exists():
+        raise RefreshIdentityChanged("Request no longer pending")
     now = timezone.now()
-    check, _ = TitleAvailabilityCheck.objects.update_or_create(
-        movie=movie, tmdb_id=movie.tmdb_id, content_type=movie.content_type,
-        source=source, country=country or "", identity_revision=identity_revision,
-        defaults={"last_attempted_at": now, "in_progress": True,
-                  "identity_revision": identity_revision},
+    scope = dict(identity_revision=revision, source=source, country=country or "")
+    live = TitleRefreshAttempt.objects.filter(**scope, settled_at=None)
+    live.filter(expires_at__lte=now).update(settled_at=now)
+    if live.exists():
+        raise RefreshIdentityChanged("Title scope already claimed")
+    check = None
+    if track_cache and source in TRACKED_SOURCES:
+        check, _ = TitleAvailabilityCheck.objects.update_or_create(
+            **scope, movie=movie, tmdb_id=movie.tmdb_id, content_type=movie.content_type,
+            defaults={"last_attempted_at": now, "in_progress": True},
+        )
+    return TitleRefreshAttempt.objects.create(
+        **scope, request=request, title_check=check, last_attempted_at=now, expires_at=now + timedelta(hours=1),
     )
-    return check
 
 
-def record_title_completion(check, result=None, *, succeeded=False):
-    if check is None:
-        return
-    fields = ["in_progress", "successful_run_ids"]
-    check.in_progress = False
-    check.successful_run_ids = []
+@contextmanager
+def reserved_title_attempt(movie, source, country, revision, limiter, *, request=None):
+    """Commit ownership and quota reservation together before entering provider code."""
+    from .rate_limit import source_budget
+
+    with ExitStack() as budget:
+        with transaction.atomic():
+            attempt = record_title_attempt(movie, source, country, identity_revision=revision, request=request)
+            budget.enter_context(source_budget(limiter, source=source))
+        yield attempt
+
+
+def owned_attempts(movie_id, revision_id, token):
+    """Caller holds the Movie row lock through the guarded mutation."""
+    return TitleRefreshAttempt.objects.filter(
+        pk=token, identity_revision_id=revision_id, identity_revision__movie_id=movie_id,
+        identity_revision__retired_at=None, settled_at=None, expires_at__gt=timezone.now(),
+    ).filter(Q(request=None) | Q(request__status="pending", request__identity_revision_id=revision_id))
+
+
+@transaction.atomic
+def record_title_completion(attempt, result=None, *, succeeded=False):
+    if attempt is None:
+        return False
+    movie_id = attempt.identity_revision.movie_id
+    Movie.objects.select_for_update().get(pk=movie_id)
+    now = timezone.now()
+    if not owned_attempts(movie_id, attempt.identity_revision_id, attempt.pk).update(settled_at=now):
+        return False
+    if attempt.title_check_id is None:
+        return True
+    updates = {"in_progress": False, "successful_run_ids": []}
     if succeeded:
-        check.last_succeeded_at = timezone.now()
+        updates["last_succeeded_at"] = now
         runs = getattr(result, "sync_runs", ())
-        check.successful_run_ids = [run.pk for run in runs if run.pk] if isinstance(runs, list) else []
-        fields.append("last_succeeded_at")
-    check.save(update_fields=fields)
+        if isinstance(runs, list):
+            updates["successful_run_ids"] = [run.pk for run in runs if run.pk]
+    TitleAvailabilityCheck.objects.filter(
+        pk=attempt.title_check_id, identity_revision_id=attempt.identity_revision_id,
+    ).update(**updates)
+    return True

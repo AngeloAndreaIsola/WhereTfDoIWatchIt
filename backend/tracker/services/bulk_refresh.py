@@ -43,7 +43,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Optional
 
 from django.conf import settings
-from django.db import connection
+from django.db import connection, transaction
 from django.db.models import Max
 from django.utils import timezone
 
@@ -92,7 +92,6 @@ from .rate_limit import (
     RateLimiter,
     SourceQuotaCircuit,
     rate_limiter_for,
-    source_budget,
 )
 from .refresh_attribution import (attribute_refresh_run, attribute_sync_runs,
                                   refreshes_for_marker)
@@ -100,13 +99,13 @@ from .streaming_api import UpstreamTitleNotFound
 from .title_availability_cache import (
     departures_for_titles,
     eligible_aggregator_sources,
-    record_title_attempt,
+    reserved_title_attempt,
     record_title_completion,
     title_check_is_due,
     title_departures,
 )
 from .identity_revisions import (
-    compatible_revision_ids, current_revision, current_revision_id,
+    compatible_revision_ids, current_evidence, current_revision, current_revision_id, movie_revision_snapshot,
     refresh_content_for_revision,
 )
 
@@ -252,8 +251,7 @@ def stale_refresh_scopes(
             country=country, source__in=aggregators,
         ) if movie_id is not None else TitleAvailabilityCheck.objects.none()
     revision_id = current_revision_id(movie_id) if movie_id is not None else None
-    if revision_id is not None:
-        checks_qs = checks_qs.filter(identity_revision_id=revision_id)
+    checks_qs = checks_qs.filter(identity_revision_id=revision_id) if revision_id else checks_qs.none()
     checks = {check.source: check for check in checks_qs}
     if departures is None:
         departures = title_departures(tmdb_id, content_type, country, moment)
@@ -322,32 +320,11 @@ def _is_spent(limiter) -> bool:
     return False
 
 
-def _candidate_pairs(user_id: int, content_types) -> list[tuple[int, int]]:
-    """(movie_id, tmdb_id) pairs to consider, watchlist first, no duplicates."""
-    items = WatchlistItem.objects.filter(
-        user_id=user_id,
-        movie__content_type__in=list(content_types),
-        movie__is_quarantined=False,
-    ).select_related("movie")
-
-    pairs: list[tuple[int, int]] = []
-    seen: set[int] = set()
-    for movie_id, tmdb_id in items.values_list("movie_id", "movie__tmdb_id"):
-        if movie_id not in seen:
-            seen.add(movie_id)
-            pairs.append((movie_id, tmdb_id))
-
-    if pairs:
-        return pairs
-
-    # Fallback to querying catalog movies and series directly
-    for movie_id, tmdb_id in Movie.objects.visible().filter(
-        content_type__in=list(content_types)
-    ).values_list("id", "tmdb_id"):
-        if movie_id not in seen:
-            seen.add(movie_id)
-            pairs.append((movie_id, tmdb_id))
-    return pairs
+def _candidate_movies(user_id, content_types):
+    titles = Movie.objects.visible().filter(content_type__in=content_types, tmdb_id__gt=0)
+    watchlist = WatchlistItem.objects.filter(user_id=user_id).values("movie_id")
+    watched = movie_revision_snapshot(titles.filter(pk__in=watchlist))
+    return watched or movie_revision_snapshot(titles)
 
 
 def _order_candidates(pairs: list[tuple[int, int]]) -> list[tuple[int, int]]:
@@ -548,6 +525,7 @@ def _process_watchlist_refresh_locked(
     from .refresh_requests import (
         _drain_refresh_requests_locked,
         _metered_source_is_unnecessary,
+        legacy_scheduling_hold,
     )
 
     current_country = resolve_source_country()
@@ -560,22 +538,13 @@ def _process_watchlist_refresh_locked(
         sweep_country=current_country or "",
     )
 
-    pairs = _order_candidates(_candidate_pairs(user_id, content_types))
+    candidates = _candidate_movies(user_id, content_types)
+    pairs = _order_candidates([(pk, movie.tmdb_id) for pk, (movie, _) in candidates.items()])
     summary.attempted = len(pairs)
-    movies_by_id = {
-        m.id: m for m in Movie.objects.visible().filter(id__in=[movie_id for movie_id, _ in pairs])
-    }
-
-    # Read after draining: an explicit answer in this tick can supersede an
-    # older permanent miss. Scope the snapshot to this sweep's market and key
-    # by Movie identity, using exactly the report/worker's history policy.
     from .availability_report import _permanent_miss_sources
-    from ..models import MovieIdentityRevision
-
-    current_revision_ids = dict(MovieIdentityRevision.objects.filter(
-        movie_id__in=movies_by_id, retired_at__isnull=True,
-    ).exclude(origin=MovieIdentityRevision.Origin.UNKNOWN).values_list("movie_id", "pk"))
-    revision_scope = {movie_id: current_revision_ids.get(movie_id) for movie_id in movies_by_id}
+    movies_by_id = {pk: movie for pk, (movie, _) in candidates.items()}
+    revisions = {pk: revision for pk, (_, revision) in candidates.items()}
+    revision_scope = {pk: revision.pk for pk, revision in revisions.items()}
 
     aggregators = eligible_aggregator_sources(refreshable_source_slugs(), current_country)
     moment = timezone.now()
@@ -593,7 +562,7 @@ def _process_watchlist_refresh_locked(
 
     for movie_id, tmdb_id in pairs:
         movie = movies_by_id.get(movie_id)
-        if not movie or (tmdb_id, movie.content_type) in queue_owned:
+        if not movie or movie.tmdb_id != tmdb_id or (tmdb_id, movie.content_type) in queue_owned:
             # The request drain owns this typed identity for this run.
             continue
 
@@ -641,6 +610,11 @@ def _process_watchlist_refresh_locked(
                 continue
             # The sweep has no queue row, but still spends the same metered
             # budget. Re-check the same policy immediately before execution.
+            if legacy_scheduling_hold(movie, revisions[movie_id], slug, current_country or "",
+                                      source_configurations.get(slug, {}),
+                                      departures.get((tmdb_id, movie.content_type), {})):
+                summary.skipped_policy_gated += 1
+                continue
             if _metered_source_is_unnecessary(
                 movie, slug, RefreshPriority.BACKGROUND, country=current_country
             ):
@@ -670,23 +644,18 @@ def _process_watchlist_refresh_locked(
                 else AvailabilityRefreshService(source=source_registry.get(slug))
             )
             check = None
-            revision = current_revision(movie)
+            revision = revisions[movie_id]
             try:
-                with source_budget(scope_limiter, source=slug):
-                    # Acquisition owns the local quota ledger. The run limit
-                    # separately bounds attempts, including upstream failures.
+                with reserved_title_attempt(movie, slug, current_country, revision, scope_limiter) as check:
                     summary.remaining_budget -= 1
-                    requested_at = timezone.now()
-                    check = record_title_attempt(
-                        movie, slug, current_country, identity_revision=revision,
-                    )
+                    requested_at = check.last_attempted_at
                     # Same as the request-drain path: the selected market is
                     # explicit, never inferred.
                     result = refresh_content_for_revision(
-                        scope_service, movie, country=current_country, revision=revision,
+                        scope_service, movie, country=current_country, revision=revision, attempt=check,
                     )
-                record_title_completion(check, result, succeeded=True)
-                summary.refreshed += 1
+                if record_title_completion(check, result, succeeded=True):
+                    summary.refreshed += 1
             except RateLimitExceeded:
                 record_title_completion(check)
                 summary.note_rate_limited_source(slug)
@@ -713,22 +682,24 @@ def _process_watchlist_refresh_locked(
                         movie.tmdb_id, slug, exc.kind, exc.retry_after, exc.quota,
                     )
             except UpstreamTitleNotFound as exc:
-                record_title_completion(check)
-                # The same scoped evidence as a queued definitive miss. The
-                # shared history reader owns reuse and supersession policy;
-                # transient failures never enter this evidence path.
-                RefreshRequest.objects.create(
-                    movie=movie,
-                    identity_revision=revision,
-                    source=slug,
-                    country=current_country,
-                    priority=RefreshPriority.BACKGROUND,
-                    status=RefreshRequestStatus.DONE,
-                    outcome=RefreshRequestOutcome.TITLE_NOT_FOUND,
-                    attempts=1,
-                    requested_at=requested_at,
-                    completed_at=timezone.now(),
-                )
+                with transaction.atomic():
+                    if not record_title_completion(check):
+                        continue
+                    # The same scoped evidence as a queued definitive miss. The
+                    # shared history reader owns reuse and supersession policy;
+                    # transient failures never enter this evidence path.
+                    RefreshRequest.objects.create(
+                        movie=movie,
+                        identity_revision=revision,
+                        source=slug,
+                        country=current_country,
+                        priority=RefreshPriority.BACKGROUND,
+                        status=RefreshRequestStatus.DONE,
+                        outcome=RefreshRequestOutcome.TITLE_NOT_FOUND,
+                        attempts=1,
+                        requested_at=requested_at,
+                        completed_at=timezone.now(),
+                    )
                 summary.skipped_upstream_missing += 1
                 logger.info(
                     "Upstream has no record of tmdb_id=%s source=%s: %s",
@@ -766,9 +737,9 @@ def _process_watchlist_refresh_locked(
     run.finished_at = timezone.now()
     run.save()
 
-    summary.requests_pending = RefreshRequest.objects.filter(
+    summary.requests_pending = current_evidence(RefreshRequest.objects.filter(
         status=RefreshRequestStatus.PENDING
-    ).count()
+    )).count()
 
     return summary.to_dict()
 

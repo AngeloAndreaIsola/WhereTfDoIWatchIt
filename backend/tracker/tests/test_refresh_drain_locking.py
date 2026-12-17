@@ -137,7 +137,7 @@ class RefreshDrainLockPostgreSQLTests(TransactionTestCase):
             "tracker.services.refresh_requests._metered_source_is_unnecessary",
             return_value=False,
         ), patch(
-            "tracker.services.bulk_refresh._candidate_pairs",
+            "tracker.services.bulk_refresh._candidate_movies",
             side_effect=AssertionError(
                 "watchlist sweep must not start when the queue lock is held"
             ),

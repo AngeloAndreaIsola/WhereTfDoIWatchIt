@@ -254,6 +254,12 @@ def _catalogue_slugs() -> list[str]:
     )
 
 
+def _request_evidence_scope(movie_ids, batch):
+    from .identity_revisions import current_evidence
+    rows = RefreshRequest.objects.filter(movie_id__in=movie_ids)
+    return rows.filter(batch=batch) if batch is not None else current_evidence(rows)
+
+
 def _latest_request_evidence(movie_ids: list[int], batch=None, country: str | None = None) -> dict[int, dict[str, dict]]:
     """Structured newest-row evidence per (movie, source).
 
@@ -262,9 +268,7 @@ def _latest_request_evidence(movie_ids: list[int], batch=None, country: str | No
     algorithm. ``_terminal_status_evidence`` is a compatibility wrapper.
     """
     newest: dict[int, dict[str, tuple]] = defaultdict(dict)
-    qs = RefreshRequest.objects.filter(movie_id__in=movie_ids)
-    if batch is not None:
-        qs = qs.filter(batch=batch)
+    qs = _request_evidence_scope(movie_ids, batch)
     if country is not None:
         qs = qs.filter(country=country.upper())
     for movie_id, src, status, blocked_reason, outcome, requested_at, pk in qs.values_list(
@@ -332,7 +336,7 @@ def _terminal_status_by_source(
 
 def _permanent_miss_sources(
     movie_ids: list[int], country: str | None = None, *,
-    identity_revision_ids: dict[int, int | None] | None = None,
+    identity_revision_ids: dict[int, int | None] | None = None, batch=None,
 ) -> dict[int, set[str]]:
     """``{movie_id: {source}}`` where a title is a *permanent* upstream 404.
 
@@ -345,16 +349,9 @@ def _permanent_miss_sources(
     out: dict[int, set[str]] = defaultdict(set)
     # Collect permanent-miss candidates with their ordering key.
     candidates: list[tuple[int, str, object, int, str | None]] = []
-    qs = RefreshRequest.objects.filter(movie_id__in=movie_ids)
+    qs = _request_evidence_scope(movie_ids, batch)
     if identity_revision_ids is not None:
-        scoped_ids = {pk for pk in identity_revision_ids.values() if pk is not None}
-        no_revision = set(identity_revision_ids) - {
-            movie_id for movie_id, pk in identity_revision_ids.items() if pk is not None
-        }
-        qs = qs.filter(
-            Q(movie_id__in=no_revision)
-            | Q(movie_id__in=identity_revision_ids, identity_revision_id__in=scoped_ids)
-        )
+        qs = qs.filter(identity_revision_id__in=identity_revision_ids.values())
     if country is not None:
         qs = qs.filter(country=country.upper())
     for movie_id, src, status, outcome, last_error, requested_at, pk, row_country in qs.values_list(
@@ -373,18 +370,7 @@ def _permanent_miss_sources(
 
     # Build max (requested_at, pk) among DONE rows per (movie, source, country).
     done_max: dict[tuple[int, str, str | None], tuple] = {}
-    qs2 = RefreshRequest.objects.filter(movie_id__in=movie_ids, status=RefreshRequestStatus.DONE)
-    if identity_revision_ids is not None:
-        scoped_ids = {pk for pk in identity_revision_ids.values() if pk is not None}
-        no_revision = set(identity_revision_ids) - {
-            movie_id for movie_id, pk in identity_revision_ids.items() if pk is not None
-        }
-        qs2 = qs2.filter(
-            Q(movie_id__in=no_revision)
-            | Q(movie_id__in=identity_revision_ids, identity_revision_id__in=scoped_ids)
-        )
-    if country is not None:
-        qs2 = qs2.filter(country=country.upper())
+    qs2 = qs.filter(status=RefreshRequestStatus.DONE)
     for movie_id, src, outcome, requested_at, pk, row_country in qs2.values_list(
         "movie_id", "source", "outcome", "requested_at", "id", "country"
     ).iterator():
@@ -621,9 +607,7 @@ def _last_attempted_per_source(movie_ids: list[int], batch=None, country: str | 
             by_tmdb[tmdb_id].append(movie_id)
 
     newest: dict[tuple[int, str], tuple[object, int | None]] = {}
-    qs = RefreshRequest.objects.filter(movie_id__in=movie_ids)
-    if batch is not None:
-        qs = qs.filter(batch=batch)
+    qs = _request_evidence_scope(movie_ids, batch)
     if country is not None:
         qs = qs.filter(country=country.upper())
     for movie_id, src, requested_at, completed_at, pk in qs.values_list(
@@ -640,6 +624,8 @@ def _last_attempted_per_source(movie_ids: list[int], batch=None, country: str | 
             movie_id__in=movie_ids, tmdb_id=F("movie__tmdb_id"),
             content_type=F("movie__content_type"),
         )
+        from .identity_revisions import current_evidence
+        checks = current_evidence(checks)
         if country is not None:
             checks = checks.filter(country=country.upper())
         for movie_id, source, attempted in checks.values_list("movie_id", "source", "last_attempted_at"):
@@ -854,7 +840,7 @@ def title_source_report(movie_ids, batch=None, country: str | None = None) -> di
     # Request evidence is market provenance. A scoped report may use only
     # exact-country rows; blank historical rows are intentionally unknown.
     evidence = _latest_request_evidence(movie_ids, batch=batch, country=country)
-    permanent = _permanent_miss_sources(movie_ids, country=country)
+    permanent = _permanent_miss_sources(movie_ids, country=country, batch=batch)
     offers_by_source, active_offer_movies = _active_offers_by_source(movie_ids, country=country)
     providers = _offered_providers(movie_ids, country=country)
     offer_counts = _active_offer_count(movie_ids, country=country)
@@ -1247,7 +1233,7 @@ def stale_failure_breakdown(movie_ids, country: str | None = None) -> dict:
     title-not-found or a retryable error behind their current blocker. A
     permanent miss is the one that matters: it means waiting will not help.
     """
-    newest = _terminal_status_evidence(movie_ids)
+    newest = _terminal_status_evidence(movie_ids, country=country)
     unknown_ids = [
         mid for mid, e in title_source_report(movie_ids, country=country).items()
         if e["state"] == TitleAvailabilityState.UNKNOWN
@@ -1255,9 +1241,10 @@ def stale_failure_breakdown(movie_ids, country: str | None = None) -> dict:
     if not unknown_ids:
         return {"permanent": 0, "transient": 0}
     counts = {"permanent": 0, "transient": 0}
-    for movie_id, source, status, outcome, err in RefreshRequest.objects.filter(
-        movie_id__in=unknown_ids,
-    ).values_list("movie_id", "source", "status", "outcome", "last_error"):
+    rows = _request_evidence_scope(unknown_ids, None)
+    if country is not None:
+        rows = rows.filter(country=country.upper())
+    for movie_id, source, status, outcome, err in rows.values_list("movie_id", "source", "status", "outcome", "last_error"):
         current = newest.get(movie_id, {}).get(source or DEFAULT_SOURCE_SLUG)
         if current == status:
             continue  # already the headline; not stale

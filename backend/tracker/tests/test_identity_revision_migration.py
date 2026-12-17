@@ -64,10 +64,10 @@ class RevisionMigrationTests(TransactionTestCase):
         original_requests = snapshot(Request, request_fields)
         original_checks = snapshot(Check, check_fields)
 
-        def coverage():
+        def coverage(*, historical=False):
             return (
                 [recently_attempted(movie, DEFAULT_SOURCE_SLUG, country) for country in ("NL", "US")],
-                [DEFAULT_SOURCE_SLUG in _permanent_miss_sources([movie.pk], country)[movie.pk]
+                [DEFAULT_SOURCE_SLUG in _permanent_miss_sources([movie.pk], country, batch=batch if historical else None)[movie.pk]
                  for country in ("NL", "US")],
                 is_stale(movie, source="justwatch", country="NL", configuration={}, departures={}, now=now),
             )
@@ -89,7 +89,7 @@ class RevisionMigrationTests(TransactionTestCase):
         with patch.object(RefreshRequest, "objects", Request.objects), patch.object(
             TitleAvailabilityCheck, "objects", Check.objects,
         ):
-            legacy = coverage()
+            legacy = coverage(historical=True)
             report = _latest_request_evidence([movie.pk], batch=batch, country="NL")
         self.assertEqual(legacy, ([True, True], [True, True], False))
 
@@ -107,11 +107,15 @@ class RevisionMigrationTests(TransactionTestCase):
         self.assertEqual(snapshot(TitleAvailabilityCheck, check_fields), original_checks)
         # Unknown history remains auditable but is not evidence for the current
         # typed identity's cooldown or freshness state.
-        self.assertEqual(coverage(), ([False, False], [True, True], True))
-        self.assertEqual(
-            eligible_enqueue_scopes(),
-            [(DEFAULT_SOURCE_SLUG, "NL"), (DEFAULT_SOURCE_SLUG, "US"), ("justwatch", "NL")],
-        )
+        self.assertEqual(coverage(), ([False, False], [False, False], True))
+        admitted = eligible_enqueue_scopes()
+        self.assertEqual(admitted, [])
+        # Shadow comparison: removing only the scheduling hold admits all three.
+        with patch("tracker.services.refresh_requests.legacy_scheduling_hold", return_value=False):
+            shadow = eligible_enqueue_scopes()
+            self.assertEqual(len(shadow), 3)
+        print(f"BASELINE_ADMISSION eligible={len(admitted)}/3 current_evidence_only={len(shadow)}/3")
+        self.assertEqual(coverage(historical=True)[1], [True, True])
         self.assertEqual(_latest_request_evidence([movie.pk], batch=batch, country="NL"), report)
 
         baseline = MovieIdentityRevision.objects.get(movie_id=movie.pk, origin="baseline")
@@ -140,7 +144,7 @@ class RevisionMigrationTests(TransactionTestCase):
         self.assertEqual(snapshot(Request, request_fields), original_requests)
         self.assertEqual(snapshot(Check, check_fields), original_checks)
         migrate(BACKFILLED)
-        self.assertEqual(coverage(), ([False, False], [True, True], True))
+        self.assertEqual(coverage(), ([False, False], [False, False], True))
         self.assertEqual(MovieIdentityRevision.objects.get(movie_id=series.pk, origin="baseline").content_type, "series")
 
 

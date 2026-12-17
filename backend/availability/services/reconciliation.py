@@ -269,6 +269,7 @@ class AvailabilityReconciliationService:
 
     @staticmethod
     def _title_checks(rows):
+        from tracker.services.identity_revisions import current_evidence
         from tracker.models import TitleAvailabilityCheck
 
         ids = {
@@ -280,10 +281,10 @@ class AvailabilityReconciliationService:
             return {}
         return {
             (check.tmdb_id, check.content_type, check.country, check.source): check
-            for check in TitleAvailabilityCheck.objects.filter(
+            for check in current_evidence(TitleAvailabilityCheck.objects.filter(
                 tmdb_id__in=ids, source__in=TITLE_AGGREGATORS,
                 tmdb_id=F("movie__tmdb_id"), content_type=F("movie__content_type"),
-            )
+            ))
         }
 
     def _observe(self, row, *, now, mappings, claims, statuses, prices=(),

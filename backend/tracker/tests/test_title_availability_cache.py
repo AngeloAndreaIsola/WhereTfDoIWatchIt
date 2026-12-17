@@ -89,8 +89,8 @@ class TitleAvailabilityCacheTests(TestCase):
         row.observed_at = seen
         row.save(update_fields=["observed_at"])
         check = TitleAvailabilityCheck.objects.create(
-            movie=title, tmdb_id=title.tmdb_id, content_type=title.content_type,
-            country=country.code, source=source,
+            movie=title, identity_revision=current_revision(title), tmdb_id=title.tmdb_id,
+            content_type=title.content_type, country=country.code, source=source,
             last_attempted_at=seen, last_succeeded_at=seen + timedelta(seconds=1),
             successful_run_ids=[run.pk],
         )
@@ -339,7 +339,7 @@ class TitleAvailabilityCacheTests(TestCase):
         self.wm_get.assert_called_once()
         default.refresh_content.assert_called_once()
         self.assertEqual(default.refresh_content.call_args.args, (self.movie,))
-        self.assertEqual(default.refresh_content.call_args.kwargs, {"country": "NL"})
+        self.assertEqual(default.refresh_content.call_args.kwargs["country"], "NL")
         response = self.client.post(endpoint)
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.json()["refresh_pending"])

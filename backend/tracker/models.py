@@ -1,4 +1,5 @@
 import os
+import uuid
 from django.db import models
 from django.db.models.functions import Concat, Lower, StrIndex, Substr, Trim
 from django.utils import timezone
@@ -1147,6 +1148,27 @@ class TitleAvailabilityCheck(models.Model):
                 fields=["movie", "identity_revision", "tmdb_id", "content_type", "country", "source"],
                 name="uniq_title_availability_check_scope",
             ),
+        ]
+
+
+class TitleRefreshAttempt(models.Model):
+    """One external title lookup, including lookups with no queue row."""
+
+    token = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    identity_revision = models.ForeignKey(MovieIdentityRevision, on_delete=models.CASCADE)
+    request = models.ForeignKey(RefreshRequest, null=True, on_delete=models.CASCADE)
+    title_check = models.ForeignKey(TitleAvailabilityCheck, null=True, on_delete=models.SET_NULL)
+    source = models.CharField(max_length=50)
+    country = models.CharField(max_length=2, blank=True)
+    last_attempted_at = models.DateTimeField(default=timezone.now)
+    expires_at = models.DateTimeField()
+    published_at = models.DateTimeField(null=True)
+    settled_at = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["identity_revision", "source", "country"],
+                                    condition=models.Q(settled_at=None), name="uniq_active_title_attempt"),
         ]
 
 
