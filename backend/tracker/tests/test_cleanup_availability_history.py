@@ -21,11 +21,13 @@ from io import StringIO
 from unittest.mock import patch
 
 from django.core.management import call_command
-from django.db import connection
+from django.core.management.base import CommandError
+from django.db import OperationalError, connection
 from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
 
 from availability.models import Source, SyncRun
+from config.test_database import BASE_NAME
 from tracker.models import (
     CatalogueRefreshRequest,
     Provider,
@@ -34,6 +36,7 @@ from tracker.models import (
     RefreshRequestStatus,
     RefreshRun,
 )
+from tracker.services.refresh_requests import _TITLE_DRAIN_LOCK_KEY
 
 import importlib
 
@@ -82,6 +85,13 @@ def _sync_run(code="AU"):
     )
 
 
+def _apply(*runs, args=()):
+    output = StringIO()
+    ids = [f"--confirm-abandoned-id={run.pk}" for run in runs]
+    call_command("cleanup_availability_history", "--apply", *args, *ids, stdout=output)
+    return output.getvalue()
+
+
 class DryRunTests(TestCase):
     def test_dry_run_writes_nothing(self):
         stale = _run(age_minutes=600, finished=False)
@@ -116,7 +126,7 @@ class SelectionTests(TestCase):
         stale = _run(age_minutes=600, finished=False)
 
         with no_locks():
-            call_command("cleanup_availability_history", "--apply", stdout=StringIO())
+            _apply(stale)
 
         stale.refresh_from_db()
         self.assertIsNotNone(stale.finished_at)
@@ -125,7 +135,7 @@ class SelectionTests(TestCase):
     def test_recent_unfinished_run_is_retained(self):
         recent = _run(age_minutes=10, finished=False)
 
-        call_command("cleanup_availability_history", "--apply", stdout=StringIO())
+        _apply(recent)
 
         recent.refresh_from_db()
         self.assertIsNone(recent.finished_at)
@@ -137,15 +147,31 @@ class SelectionTests(TestCase):
         # too-short threshold would close a genuinely slow run.
         borderline = _run(age_minutes=119, finished=False)
 
-        call_command("cleanup_availability_history", "--apply", stdout=StringIO())
+        _apply(borderline)
 
         borderline.refresh_from_db()
         self.assertIsNone(borderline.finished_at)
 
+    def test_exact_threshold_is_retained_and_older_is_eligible(self):
+        now = timezone.now()
+        with patch(f"{MODULE}.timezone.now", return_value=now), no_locks():
+            exact = _run(age_minutes=120, finished=False)
+            older = _run(age_minutes=120 + 1 / 60, finished=False)
+            _apply(exact, older)
+        exact.refresh_from_db()
+        older.refresh_from_db()
+        self.assertIsNone(exact.finished_at)
+        self.assertEqual(older.abandoned_at, now)
+
+    def test_nonpositive_threshold_is_rejected(self):
+        for value in ("0", "-1"):
+            with self.subTest(value=value), self.assertRaisesMessage(CommandError, "must be positive"):
+                _apply(args=("--min-age-minutes", value))
+
     def test_completed_success_is_retained(self):
         good = _run(age_minutes=600, finished=True, error="")
 
-        call_command("cleanup_availability_history", "--apply", stdout=StringIO())
+        _apply(good)
 
         good.refresh_from_db()
         self.assertEqual(good.error, "")
@@ -155,7 +181,7 @@ class SelectionTests(TestCase):
         """A historical failure is evidence of how the system evolved."""
         bad = _run(age_minutes=600, finished=True, error="SourceFetchError: HTTP 502")
 
-        call_command("cleanup_availability_history", "--apply", stdout=StringIO())
+        _apply(bad)
 
         bad.refresh_from_db()
         self.assertEqual(bad.error, "SourceFetchError: HTTP 502")
@@ -164,24 +190,28 @@ class SelectionTests(TestCase):
         stale = _run(age_minutes=600, finished=False)
 
         with patch(f"{MODULE}.held_advisory_locks", return_value=1):
-            out = StringIO()
-            call_command("cleanup_availability_history", "--apply", stdout=out)
+            output = _apply(stale)
 
         stale.refresh_from_db()
         self.assertIsNone(stale.finished_at)
-        self.assertIn("advisory lock is held", out.getvalue())
+        self.assertIn("outcome=deferred attempted=0 changed=0 skipped=1 reason=advisory_lock", output)
+        self.assertNotIn("Nothing to reconcile", output)
 
     def test_custom_threshold_is_honoured(self):
         recent = _run(age_minutes=45, finished=False)
 
         with no_locks():
-            call_command(
-                "cleanup_availability_history", "--apply", "--min-age-minutes", "30",
-                stdout=StringIO(),
-            )
+            _apply(recent, args=("--min-age-minutes", "30"))
 
         recent.refresh_from_db()
         self.assertIsNotNone(recent.finished_at)
+
+    def test_existing_unfinished_error_is_preserved(self):
+        run = _run(finished=False, error="existing evidence")
+        _apply(run)
+        run.refresh_from_db()
+        self.assertIsNone(run.finished_at)
+        self.assertEqual(run.error, "existing evidence")
 
 
 class HistoricalEvidenceTests(TestCase):
@@ -233,17 +263,18 @@ class IdempotencyTests(TestCase):
     def test_second_apply_changes_nothing(self):
         stale = _run(age_minutes=600, finished=False)
 
-        call_command("cleanup_availability_history", "--apply", stdout=StringIO())
+        output = _apply(stale)
         first = stale.__class__.objects.get(pk=stale.pk).finished_at
+        self.assertIn(f"at={first.isoformat()} ids={stale.pk}", output)
+        self.assertIn("outcome=reconciled attempted=1 changed=1 skipped=0", output)
 
-        out = StringIO()
-        call_command("cleanup_availability_history", "--apply", stdout=out)
+        output = _apply(stale)
 
         self.assertEqual(
             stale.__class__.objects.get(pk=stale.pk).finished_at, first,
             "a second apply must not re-touch an already-reconciled run",
         )
-        self.assertIn("Nothing to reconcile", out.getvalue())
+        self.assertIn("outcome=noop attempted=0 changed=0 skipped=0", output)
 
     def test_repeated_dry_runs_are_stable(self):
         _run(age_minutes=600, finished=False)
@@ -254,36 +285,137 @@ class IdempotencyTests(TestCase):
             RefreshRun.objects.filter(finished_at__isnull=True).count(), 1
         )
 
-    def test_run_finishing_before_apply_is_not_closed(self):
-        """A run that completes between listing and write is left alone."""
-        stale = _run(age_minutes=600, finished=False)
-        real_update = RefreshRun.objects.filter
+class ScheduledCleanupConcurrencyTests(TransactionTestCase):
+    def test_worker_finishing_after_preview_is_preserved(self):
+        stale = _run(finished=False)
+        try_cleanup_lock = command.try_cleanup_lock
 
-        def finish_then_filter(*args, **kwargs):
-            queryset = real_update(*args, **kwargs)
-            if "finished_at__isnull" in str(args) or "finished_at__isnull" in str(kwargs):
-                RefreshRun.objects.filter(pk=stale.pk).update(
-                    finished_at=timezone.now(), error="genuine completion"
-                )
-            return queryset
+        def finish_then_lock():
+            RefreshRun.objects.filter(pk=stale.pk).update(
+                finished_at=timezone.now(), error="genuine completion"
+            )
+            return try_cleanup_lock()
 
-        with patch.object(RefreshRun.objects, "filter", finish_then_filter):
-            call_command("cleanup_availability_history", "--apply",
-                         stdout=StringIO())
-
+        with patch(f"{MODULE}.try_cleanup_lock", side_effect=finish_then_lock):
+            output = _apply(stale)
         stale.refresh_from_db()
         self.assertEqual(stale.error, "genuine completion")
+        self.assertIsNone(stale.abandoned_at)
+        self.assertIn("outcome=noop attempted=1 changed=0 skipped=1", output)
 
-
-class ScheduledCleanupConcurrencyTests(TransactionTestCase):
     def test_worker_starting_after_preview_defers_apply(self):
         stale = _run(age_minutes=600, finished=False)
-        output = StringIO()
-        with patch(f"{MODULE}.held_advisory_locks", side_effect=[0, 1]):
-            call_command("cleanup_availability_history", "--apply", "--min-age-minutes", "120", stdout=output)
+        other = connection.copy()
+        try_cleanup_lock = command.try_cleanup_lock
+
+        def start_then_lock():
+            with other.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_lock(%s)", [_TITLE_DRAIN_LOCK_KEY])
+            return try_cleanup_lock()
+
+        try:
+            with patch(f"{MODULE}.try_cleanup_lock", side_effect=start_then_lock):
+                output = _apply(stale)
+        finally:
+            other.close()
         stale.refresh_from_db()
         self.assertIsNone(stale.finished_at)
-        self.assertIn("A worker advisory lock is held", output.getvalue())
+        self.assertIn("reason=advisory_lock", output)
+
+    def test_worker_start_after_final_check_cannot_insert_until_commit(self):
+        confirmed = _run(finished=False)
+        worker = connection.copy()
+        check_locks = command.held_advisory_locks
+
+        def worker_attempt():
+            with worker.cursor() as cursor:
+                cursor.execute(
+                    """
+                    INSERT INTO tracker_refreshrun
+                        (service, started_at, rows_refreshed, rows_skipped, rate_limited, error)
+                    VALUES ('abc_iview', now(), 0, 0, false, '')
+                    """
+                )
+
+        def check_then_start():
+            locks = check_locks()
+            if connection.in_atomic_block:
+                self.assertEqual(locks, 0)
+                with worker.cursor() as cursor:
+                    cursor.execute("SELECT pg_advisory_lock(%s)", [_TITLE_DRAIN_LOCK_KEY])
+                    cursor.execute("SET lock_timeout = '50ms'")
+                with self.assertRaises(OperationalError) as timeout:
+                    worker_attempt()
+                self.assertEqual(timeout.exception.__cause__.sqlstate, "55P03")
+            return locks
+
+        try:
+            with patch(f"{MODULE}.held_advisory_locks", side_effect=check_then_start):
+                output = _apply(confirmed)
+            worker_attempt()
+        finally:
+            worker.close()
+
+        confirmed.refresh_from_db()
+        self.assertIsNotNone(confirmed.abandoned_at)
+        self.assertEqual(RefreshRun.objects.filter(finished_at__isnull=True).count(), 1)
+        self.assertIn("outcome=reconciled attempted=1 changed=1 skipped=0", output)
+
+    def test_lost_worker_session_does_not_confirm_abandonment(self):
+        live = _run(finished=False)
+        confirmed = _run(finished=False)
+        worker = connection.copy()
+        try:
+            with worker.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_lock(%s)", [_TITLE_DRAIN_LOCK_KEY])
+            self.assertIn("reason=advisory_lock", _apply(confirmed))
+        finally:
+            worker.close()
+
+        self.assertIn("reason=unconfirmed_workers", _apply())
+        self.assertIn("outcome=reconciled attempted=1 changed=1 skipped=1", _apply(confirmed))
+        live.refresh_from_db()
+        self.assertIsNone(live.abandoned_at)
+        self.assertIsNone(live.finished_at)
+
+        worker = connection.copy()
+        try:
+            with worker.cursor() as cursor:
+                cursor.execute(
+                    "UPDATE tracker_refreshrun SET finished_at = now() WHERE id = %s",
+                    [live.pk],
+                )
+        finally:
+            worker.close()
+        live.refresh_from_db()
+        self.assertIsNotNone(live.finished_at)
+        self.assertIsNone(live.abandoned_at)
+
+    def test_advisory_lock_in_another_disposable_database_is_ignored(self):
+        stale = _run(finished=False)
+        other = connection.copy()
+        other.settings_dict["NAME"] = BASE_NAME
+        try:
+            with other.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_lock(%s)", [_TITLE_DRAIN_LOCK_KEY])
+            self.assertIn("outcome=reconciled", _apply(stale))
+        finally:
+            other.close()
+
+    def test_in_progress_write_defers_without_waiting(self):
+        stale = _run(finished=False)
+        worker = connection.copy()
+        try:
+            worker.set_autocommit(False)
+            with worker.cursor() as cursor:
+                cursor.execute("UPDATE tracker_refreshrun SET rows_refreshed = 1 WHERE id = %s", [stale.pk])
+            output = _apply(stale)
+            worker.rollback()
+        finally:
+            worker.close()
+        self.assertIn("reason=refresh_run_write_lock", output)
+        stale.refresh_from_db()
+        self.assertIsNone(stale.finished_at)
 
     def test_competing_connections_cannot_apply_the_schedule_twice(self):
         stale = _run(age_minutes=600, finished=False)
@@ -293,18 +425,16 @@ class ScheduledCleanupConcurrencyTests(TransactionTestCase):
                 cursor.execute("SELECT pg_advisory_lock(%s)", [command._CLEANUP_LOCK_KEY])
             # Represent the race where both invocations passed preview before
             # one got the cleanup lock.
-            output = StringIO()
             with patch(f"{MODULE}.held_advisory_locks", return_value=0):
-                call_command("cleanup_availability_history", "--apply", "--min-age-minutes", "120", stdout=output)
-            self.assertIn("Another cleanup invocation is active", output.getvalue())
+                output = _apply(stale)
+            self.assertIn("reason=cleanup_lock", output)
             stale.refresh_from_db()
             self.assertIsNone(stale.finished_at)
         finally:
             other.close()
 
-        output = StringIO()
-        call_command("cleanup_availability_history", "--apply", "--min-age-minutes", "120", stdout=output)
-        self.assertIn("Reconciled 1", output.getvalue())
+        output = _apply(stale)
+        self.assertIn("outcome=reconciled attempted=1 changed=1 skipped=0", output)
         stale.refresh_from_db()
         self.assertEqual(stale.error, ABANDONED_ERROR)
         self.assertIsNotNone(stale.abandoned_at)

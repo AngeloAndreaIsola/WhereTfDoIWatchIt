@@ -350,25 +350,102 @@ on this page feed it:
 
 ## Abandoned refresh-run reconciliation
 
-Preview with `docker compose exec -T backend python manage.py
-cleanup_availability_history --dry-run`. The default 120-minute threshold is
-well above the previously measured 31-minute collector run. Recheck the
-threshold against the current slowest expected job before enabling a schedule.
-The command defers if a worker holds a PostgreSQL advisory lock, including a
-worker that acquires the lock while the candidate preview is being written.
+Scheduler activation is on hold pending the exact-target image, schema and
+read/write preflight in [#125](https://github.com/AngeloAndreaIsola/WhereTfDoIWatchIt/issues/125)
+and separate approval. Rehearse on a disposable target first. From the
+reviewed Compose checkout, run:
 
-After separate approval, add one daily entry away from the title and catalogue
-refresh windows. Run it on a host using the reviewed Compose project and
-environment for the intended database.
-
-```cron
-43 5 * * * cd /path/to/WhereTfDoIWatchIt && docker compose -p wheretfdoiwatchit exec -T backend python manage.py cleanup_availability_history --apply --min-age-minutes 120 >> ./logs/refresh-history-cleanup.log 2>&1
+```sh
+sh scripts/run-refresh-history-cleanup.sh wheretfdoiwatchit --dry-run --min-age-minutes 120
 ```
 
-Keep the dry-run report before enabling the entry. Review the reconciled
-count, no-op message, lock deferral, or nonzero exit in the log. Duplicate
-invocations serialize through a transaction-scoped PostgreSQL advisory lock.
-The command records abandoned runs as errors and preserves completed runs,
-offers and checkpoints. It uses no external requests. Disable future runs by
-removing the single cron entry. Keep command logs and existing audit rows
-available for separately reviewed corrections if a row was misclassified.
+Keep the preview with the target database identity, image revision and
+candidate IDs and start times. The default 120-minute threshold is above the
+previously measured 31-minute collector run. Recheck it against the current
+slowest expected job before any approved scheduling.
+
+A candidate needs positive evidence that its worker exited, such as a
+container termination event tied to the exact worker and run start in the
+worker logs. Check for matching in-flight work in the title and catalogue
+workers and any standalone refresh invocation. A missing PostgreSQL session,
+an idle scheduler or age alone leaves the worker's status unknown. If the
+evidence is incomplete, leave the row unfinished. After separately approved
+review of a specific ID, use:
+
+```sh
+sh scripts/run-refresh-history-cleanup.sh wheretfdoiwatchit --apply --min-age-minutes 120 --confirm-abandoned-id 123
+```
+
+Repeat `--confirm-abandoned-id` for each separately verified row. Apply
+without confirmed IDs defers eligible rows. Cleanup takes a transaction-scoped
+advisory lock and a short table lock that excludes concurrent writes to
+`tracker_refreshrun` through the final advisory lock check and commit.
+Active advisory locks in the same database or a busy write lock cause
+deferral. An unrelated advisory lock in the same database can defer cleanup
+until a later invocation. The command preserves completed rows, existing
+terminal evidence, offers and checkpoints. It uses no external requests.
+
+The following is a disabled example for a daily **preview** away from the
+title and catalogue refresh windows. After #125 and separate approval,
+verify the Compose target and log directory and install at most one entry.
+Automatic apply remains gated until a reviewed mechanism can verify that
+the worker for each candidate has exited. Disable the job by removing the
+entry and checking that it is absent from the scheduler.
+
+```cron
+# 43 5 * * * cd /path/to/WhereTfDoIWatchIt && sh scripts/run-refresh-history-cleanup.sh wheretfdoiwatchit --dry-run --min-age-minutes 120 >> ./logs/refresh-history-cleanup.log 2>&1
+```
+
+Inspect the final `refresh_history_cleanup` record for `preview`, `reconciled`,
+`noop`, `deferred` or `failed`. `candidates` counts rows in the preview.
+`attempted` counts reviewed IDs offered to the write, `changed` counts
+committed updates and `skipped` counts candidates left unchanged.
+A Compose or command failure preserves the nonzero
+exit code and reports unknown counts. Inspect the database before retrying,
+since a failure can occur after commit. A missing record calls for checking
+the scheduler log, working directory and output redirection.
+
+### Recover a misclassified row
+
+1. Disable the entry, let any current cleanup invocation finish, and retain
+   the cleanup and worker logs. Record the exact target and identify the row
+   using the `refresh_history_write_set` ID and timestamp. The write-set line
+   is emitted before commit. Confirm the current row on the exact database.
+2. Verify the worker is quiescent and review the row alongside its worker
+   logs. If a genuine terminal outcome is known or the row differs from the
+   recorded cleanup state, escalate for a separately reviewed correction.
+   The following procedure restores the original unfinished fields for a row
+   with the exact recorded cleanup state and no known terminal outcome.
+3. Use a reviewed read/write `psql` session after separate approval. Replace
+   both values with those from the write-set log. Keep the selected row as
+   recovery evidence and rehearse the transaction with `ROLLBACK` on a
+   disposable fixture. For the approved correction, use `COMMIT` in place
+   of `ROLLBACK` only if exactly one expected row was returned by both
+   statements. Otherwise roll back and investigate.
+
+```sql
+\set run_id 123
+\set cleanup_at '2026-12-16T05:43:00.123456+00:00'
+BEGIN;
+SET LOCAL lock_timeout = '2s';
+SET LOCAL idle_in_transaction_session_timeout = '60s';
+LOCK TABLE tracker_refreshrun IN SHARE ROW EXCLUSIVE MODE NOWAIT;
+SELECT id, service, started_at, finished_at, abandoned_at, error
+FROM tracker_refreshrun
+WHERE id = :'run_id'::bigint
+  AND finished_at = :'cleanup_at'::timestamptz
+  AND abandoned_at = :'cleanup_at'::timestamptz
+  AND error = 'abandoned: worker exited before finishing this run (reconciled by cleanup_availability_history)';
+
+UPDATE tracker_refreshrun
+SET finished_at = NULL, abandoned_at = NULL, error = ''
+WHERE id = :'run_id'::bigint
+  AND finished_at = :'cleanup_at'::timestamptz
+  AND abandoned_at = :'cleanup_at'::timestamptz
+  AND error = 'abandoned: worker exited before finishing this run (reconciled by cleanup_availability_history)'
+RETURNING id, service, started_at, finished_at, abandoned_at, error;
+ROLLBACK;
+```
+
+4. Re-read the corrected row and run a dry run to confirm its state. Keep
+   the prior values, resulting values and approval with the incident record.
