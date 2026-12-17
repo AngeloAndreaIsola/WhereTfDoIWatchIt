@@ -4,6 +4,7 @@ from django.test import TestCase, override_settings
 
 from tracker.models import Movie, RefreshRequest
 from tracker.services import posters
+from tracker.tests.test_posters import response
 
 
 @override_settings(TMDB_API_KEY="test-only-fixture")
@@ -36,9 +37,10 @@ class ScraperPosterCardTests(TestCase):
         }
         cases = [
             [exact, {**exact, "tmdb_id": 2, "poster_path": "/two.jpg"}],
+            [exact, {**exact, "tmdb_id": 2, "poster_path": None}],
+            [exact, {**exact, "tmdb_id": 2, "poster_path": "https://untrusted.example/image.jpg"}],
             [{**exact, "year": 2001}],
             [{**exact, "content_type": "series"}],
-            [{**exact, "search_truncated": True}],
             [{**exact, "poster_path": "https://untrusted.example/image.jpg"}],
             [],
         ]
@@ -52,6 +54,28 @@ class ScraperPosterCardTests(TestCase):
                     "Battle Royale", 2000, "movie")
                 self.assertIsNone(poster)
                 self.assertEqual((status, retry), (200, 0))
+
+    @patch("requests.sessions.Session.get")
+    def test_truncated_first_page_keeps_fallback_even_with_one_exact_match(self, send):
+        send.return_value = response(total_pages=2, results=[{
+            "id": 1, "title": "Battle Royale", "release_date": "2000-01-01",
+            "poster_path": "/one.jpg",
+        }])
+        self.assertEqual(posters.hydrate_scraper_card_poster("Battle Royale", 2000, "movie"),
+                         (None, 200, 0))
+        send.assert_called_once()
+
+    @patch("requests.sessions.Session.get")
+    def test_duplicate_search_results_with_the_same_typed_id_count_once(self, send):
+        match = {
+            "id": 1, "title": "Battle Royale", "release_date": "2000-01-01",
+            "poster_path": "/one.jpg",
+        }
+        send.return_value = response(total_pages=1, results=[{**match, "poster_path": None}, match, match])
+        for _ in range(2):
+            self.assertEqual(posters.hydrate_scraper_card_poster("Battle Royale", 2000, "movie"),
+                             ("/one.jpg", 200, 0))
+        send.assert_called_once()
 
     def test_scraper_card_requires_explicit_typed_year_and_kind(self):
         for title, year, kind in (("", 2000, "movie"), ("Movie", None, "movie"),

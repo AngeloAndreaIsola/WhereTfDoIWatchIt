@@ -29,6 +29,7 @@ const results = new Map<string, { url: string | null; expires: number }>();
 const failedImages = new Map<string, { replacement: boolean; expires: number }>();
 const listeners = new Set<Listener>();
 const queued = new Map<string, Lookup>();
+const deferred = new Map<string, Lookup>();
 let running: Lookup | undefined;
 let waitUntil = 0;
 let wakeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -104,10 +105,22 @@ export function subscribeToPosters(listener: Listener) {
   return () => { listeners.delete(listener); };
 }
 
+function enqueue(job: Lookup) {
+  const pending = queued.size < MAX_QUEUED && deferred.size === 0 ? queued : deferred;
+  pending.set(job.request.key, job);
+}
+
 function postpone() {
   clearTimeout(wakeTimer);
   wakeTimer = undefined;
-  if (running || queued.size === 0) return;
+  if (running) return;
+  // Admit still-subscribed overflow in order as queue slots open up.
+  while (queued.size < MAX_QUEUED && deferred.size > 0) {
+    const job = deferred.values().next().value as Lookup;
+    deferred.delete(job.request.key);
+    queued.set(job.request.key, job);
+  }
+  if (queued.size === 0) return;
   if (waitUntil > Date.now()) {
     wakeTimer = setTimeout(postpone, waitUntil - Date.now());
     return;
@@ -160,7 +173,7 @@ async function lookupPoster(job: Lookup) {
   } finally {
     running = undefined;
     if (retry) {
-      queued.set(request.key, job);
+      enqueue(job);
     } else {
       const expires = Math.max(waitUntil, Date.now() + (url ? SUCCESS_TTL : MISS_TTL));
       remember(results, request.key, { url, expires });
@@ -176,20 +189,22 @@ export function schedulePoster(request: PosterRequest) {
     return;
   }
 
-  const active = running?.request.key === request.key ? running : queued.get(request.key);
-  if (!active && queued.size >= MAX_QUEUED) return;
+  const active = running?.request.key === request.key
+    ? running
+    : queued.get(request.key) ?? deferred.get(request.key);
   const job = active ?? { request, subscribers: 0, attempts: 0 };
   job.subscribers++;
   if (!active) {
-    queued.set(request.key, job);
+    enqueue(job);
     // Let all inventory effects and their preceding cleanups settle first.
     queueMicrotask(postpone);
   }
   return () => {
     job.subscribers--;
-    if (job.subscribers === 0 && queued.get(request.key) === job) {
-      queued.delete(request.key);
-      if (queued.size === 0) clearTimeout(wakeTimer);
+    if (job.subscribers === 0) {
+      if (queued.get(request.key) === job) queued.delete(request.key);
+      if (deferred.get(request.key) === job) deferred.delete(request.key);
+      if (queued.size === 0 && deferred.size === 0) clearTimeout(wakeTimer);
     }
   };
 }

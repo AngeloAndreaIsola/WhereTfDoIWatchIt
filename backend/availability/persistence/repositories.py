@@ -1,4 +1,4 @@
-from django.db.models import Count, Q
+from django.db.models import Count, Exists, OuterRef, Q
 from django.utils import timezone
 
 from tracker.models import ProviderCategory
@@ -791,6 +791,22 @@ class ProviderContentRepository:
         if provider_categories is not None:
             qs = qs.filter(provider__category__in=list(provider_categories))
         return qs.distinct().order_by("-updated_at", "identity")
+
+    def has_mapped_unofficial_identity(self, *, tmdb_id, content_type):
+        # Unified catalogue mappings use the provider-native key, even when
+        # the optional link to the current observation has not been filled in.
+        mappings = ContentMapping.objects.filter(
+            provider_id=OuterRef("provider_id"),
+            provider_content_id=OuterRef("provider_content_id"),
+            tmdb_id=tmdb_id,
+            content_type=content_type,
+        ).filter(trusted_mapping_query(
+            provider_lookup="provider__slug", method_lookup="match_method",
+            source_lookup="source__slug",
+        ))
+        return self.list_unofficial().filter(
+            Exists(mappings), content_type=content_type,
+        ).exists()
 
     def search_by_title(self, title, *, provider=None, content_type=None,
                         currently_available=None):
