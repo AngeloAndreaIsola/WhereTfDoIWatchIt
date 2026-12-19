@@ -6,8 +6,10 @@ from unittest.mock import patch
 from django.test import TestCase, override_settings
 import requests
 
-from availability.models import TmdbDetailsCache
-from tracker.models import Movie, RefreshRequest, UserMovieData
+from availability.domain.enums import MatchMethod
+from availability.models import ContentMapping, ProviderContent, TmdbDetailsCache
+from availability.services.legacy_ingest import legacy_scraper_source
+from tracker.models import ApiCallCounter, Movie, Provider, RefreshRequest, UserMovieData
 from tracker.services import posters
 
 
@@ -32,6 +34,11 @@ class PosterHydrationTests(TestCase):
     def hydrate(self, path="", *, kind="movie", tmdb_id=3176):
         return self.client.post(f"/api/movie/{tmdb_id}/poster/",
                                 {"content_type": kind, "poster_path": path}, content_type="application/json")
+
+    def search_poster(self, title="Scraper Film"):
+        return self.client.post("/api/scrapers/poster/", {
+            "source": "scraper", "title": title, "year": 2000, "content_type": "movie",
+        }, content_type="application/json")
 
     def test_missing_poster_persists_without_changing_personal_or_refresh_state(self):
         UserMovieData.objects.create(movie=self.movie, is_watched=True, rating=4.0)
@@ -156,4 +163,77 @@ class PosterHydrationTests(TestCase):
         with patch.object(posters, "POSTER_DAILY_LIMIT", 1):
             self.assertEqual(self.hydrate().status_code, 200)
             self.assertEqual(self.hydrate(tmdb_id=11013).status_code, 429)
+            self.assertEqual(self.search_poster().status_code, 429)
+        self.send.assert_called_once()
+
+    def assert_shared_rate_limit(self, first_request, expected_endpoint):
+        next_movie = Movie.objects.create(tmdb_id=11013, title="Secretary", year=2002)
+        now = datetime.now(timezone.utc)
+        self.send.return_value = response(429)
+        self.send.return_value.headers["Retry-After"] = "90"
+        with patch.object(posters.timezone, "now", return_value=now):
+            first = first_request()
+            deferred = (self.hydrate(tmdb_id=next_movie.tmdb_id), self.search_poster("Other Film"))
+        for result in (first, *deferred):
+            self.assertEqual(result.status_code, 429)
+            self.assertEqual(result.headers["Retry-After"], "90")
+            self.assertIsNone(result.json()["poster_path"])
+        self.send.assert_called_once()
+        self.assertTrue(self.send.call_args.args[0].endswith(expected_endpoint))
+        self.assertEqual(ApiCallCounter.objects.get(service=posters.POSTER_LOCK).count, 1)
+
+        self.send.side_effect = [
+            response(id=11013, release_date="2002-01-01", poster_path="/secretary.jpg"),
+            response(results=[
+                {"id": 7, "title": "Other Film", "release_date": "2000-01-01", "poster_path": "/other.jpg"},
+            ]),
+        ]
+        with patch.object(posters.timezone, "now", return_value=now + timedelta(seconds=91)):
+            self.assertEqual(self.hydrate(tmdb_id=11013).json()["poster_path"], "/secretary.jpg")
+            self.assertEqual(self.search_poster("Other Film").json()["poster_path"], "/other.jpg")
+        self.assertEqual(self.send.call_count, 3)
+        self.assertEqual(ApiCallCounter.objects.get(service=posters.POSTER_LOCK).count, 3)
+
+    def test_details_429_defers_both_uncached_poster_routes_until_expiry(self):
+        self.assert_shared_rate_limit(self.hydrate, "/movie/3176")
+
+    def test_search_429_defers_both_uncached_poster_routes_until_expiry(self):
+        self.assert_shared_rate_limit(self.search_poster, "/search/movie")
+
+    def test_mapped_scraper_card_hydrates_from_real_catalogue_without_creating_movie(self):
+        provider = Provider.objects.create(slug="hydra", name="Hydra", category="scraper")
+        content = ProviderContent.objects.create(
+            provider=provider, provider_content_id="mapped-series", content_type="series",
+            title="Mapped Series",
+        )
+        ContentMapping.objects.create(
+            provider=provider, source=legacy_scraper_source(),
+            provider_content_id=content.provider_content_id, content_type="series",
+            tmdb_id=8123, match_method=MatchMethod.MANUAL,
+        )
+        url = "/api/catalog/unified/?providers=hydra"
+        catalogue = self.client.get(url)
+        self.assertEqual(catalogue.status_code, 200)
+        [card] = catalogue.json()["results"]
+        self.assertEqual(
+            (card["source"], card["tmdb_id"], card["content_type"], card["poster_path"]),
+            ("scraper", 8123, "series", ""),
+        )
+        before = Movie.objects.count()
+        self.assertEqual(self.hydrate(tmdb_id=card["tmdb_id"], kind="movie").status_code, 404)
+        self.send.return_value = response(id=8123, first_air_date="2000-01-01", poster_path="/series.jpg")
+        for _ in range(2):
+            result = self.hydrate(card["poster_path"], tmdb_id=card["tmdb_id"], kind=card["content_type"])
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(result.json()["poster_path"], "/series.jpg")
+        self.assertEqual(Movie.objects.count(), before)
+        self.assertFalse(RefreshRequest.objects.exists())
+        self.send.assert_called_once()
+        self.assertTrue(self.send.call_args.args[0].endswith("/tv/8123"))
+
+        Movie.objects.create(tmdb_id=8123, content_type="series", title="Quarantined", is_quarantined=True)
+        self.assertEqual(self.client.get(url).json()["results"], [])
+        result = self.hydrate(card["poster_path"], tmdb_id=card["tmdb_id"], kind=card["content_type"])
+        self.assertEqual(result.status_code, 404)
+        self.assertIsNone(result.json()["poster_path"])
         self.send.assert_called_once()
