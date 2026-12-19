@@ -56,16 +56,19 @@ from contextlib import contextmanager
 from typing import Optional
 
 from django.db import IntegrityError, connection, connections, transaction
-from django.db.models import Q
+from django.db.models import Exists, Q
 from django.utils import timezone
 
 from availability.domain.enums import ContentType
 from availability.freshness import TITLE_AGGREGATORS, source_configuration_snapshot
 from availability.models import Offer
-from availability.services.refresh import AvailabilityRefreshService
+from availability.services.refresh import AvailabilityRefreshService, RefreshIdentityChanged
 from availability.services.source_permissions import title_source_is_authorized
 from availability.sources import DEFAULT_SOURCE_SLUG, source_registry
-from availability.sources.base import SourceFetchStopped, SourceQuotaExceeded
+from availability.sources.base import (
+    SourceFetchStopped,
+    SourceQuotaExceeded,
+)
 
 from ..models import (
     AvailabilityRefresh,
@@ -79,6 +82,7 @@ from ..models import (
     RefreshRequestStatus,
     RefreshRun,
     TitleAvailabilityCheck,
+    TitleRefreshAttempt,
     WatchlistItem,
 )
 from .bulk_refresh import (
@@ -95,19 +99,21 @@ from .rate_limit import (
     RateLimiter,
     SourceQuotaCircuit,
     rate_limiter_for,
-    source_budget,
 )
 from .streaming_api import UpstreamTitleNotFound
 from .title_availability_cache import (
     ATTEMPT_COOLDOWN,
     departure_for_source,
     eligible_aggregator_sources,
-    record_title_attempt,
+    reserved_title_attempt,
     record_title_completion,
     title_attempted_recently,
     title_departures,
 )
 from .watchability import RefreshState
+from .identity_revisions import (
+    compatible_revision_ids, current_evidence, current_revision, movie_revision_snapshot, refresh_content_for_revision,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -168,13 +174,54 @@ def recently_attempted(movie, source: str = "", country: str = "") -> bool:
     """
     scope = source or DEFAULT_SOURCE_SLUG
     scopes = {scope, ""} if scope == DEFAULT_SOURCE_SLUG else {scope}
-    return RefreshRequest.objects.filter(
+    revision = current_revision(movie)
+    queryset = RefreshRequest.objects.filter(
         movie=movie,
         source__in=scopes,
         country=(country or "").strip().upper(),
         status__in=[RefreshRequestStatus.DONE, RefreshRequestStatus.FAILED],
         completed_at__gte=timezone.now() - RECENT_ATTEMPT_WINDOW,
-    ).exists()
+    )
+    if revision is not None and any(
+        field.name == "identity_revision" for field in RefreshRequest._meta.fields
+    ):
+        queryset = queryset.filter(identity_revision_id__in=compatible_revision_ids(revision))
+    return queryset.exists()
+
+
+def legacy_scheduling_hold(movie, revision, source, country, configuration, departures):
+    """Preserve pre-migration spending limits without attributing old answers.
+
+    Only baseline scopes can inherit a scheduling hold. A fresh explicit answer
+    establishes current evidence and releases it. Never use this for reporting.
+    """
+    if revision.origin != "baseline":
+        return False
+    sources = [source, ""] if source == DEFAULT_SOURCE_SLUG else [source]
+    rows = RefreshRequest.objects.filter(movie=movie, source__in=sources, country=country)
+    if rows.filter(identity_revision=revision, status=RefreshRequestStatus.DONE).exists():
+        return False
+    legacy = rows.filter(identity_revision__origin="unknown")
+    if legacy.filter(status__in=["done", "failed"],
+                     completed_at__gte=timezone.now() - RECENT_ATTEMPT_WINDOW).exists():
+        return True
+    latest_answer = legacy.filter(
+        Q(status="done", outcome__in=[RefreshRequestOutcome.OFFERS_FOUND,
+                                      RefreshRequestOutcome.NO_OFFER, RefreshRequestOutcome.TITLE_NOT_FOUND])
+        | Q(status="failed", last_error__startswith="UpstreamTitleNotFound")
+    ).order_by("-requested_at", "-pk").first()
+    if latest_answer and (latest_answer.status == "failed"
+                          or latest_answer.outcome == RefreshRequestOutcome.TITLE_NOT_FOUND):
+        return True
+    if source in TITLE_AGGREGATORS:
+        from .title_availability_cache import title_check_is_due
+        check = TitleAvailabilityCheck.objects.filter(
+            identity_revision__origin="unknown", movie=movie, tmdb_id=movie.tmdb_id,
+            content_type=movie.content_type, source=source, country=country,
+        ).order_by("-last_attempted_at").first()
+        if check:
+            return not title_check_is_due(source, configuration, None, check, departures or {}, timezone.now())
+    return False
 
 
 def request_availability_refresh(
@@ -188,6 +235,7 @@ def request_availability_refresh(
     source_configuration=None,
     departures=None,
     manual=False,
+    expected_revision=None,
 ) -> RefreshRequest | None:
     """Request an asynchronous canonical availability refresh for *movie*.
 
@@ -222,35 +270,46 @@ def request_availability_refresh(
     ) or ""
     freshness_source = source or DEFAULT_SOURCE_SLUG
     try:
-        if source_configuration is None:
-            source_configuration = source_configuration_snapshot(
-                [freshness_source]
-            ).get(freshness_source, {})
-        if if_stale and not is_stale(
-            movie,
-            source=source,
-            country=country or None,
-            configuration=source_configuration,
-            departures=departures,
-        ):
-            return None
-        if if_stale and recently_attempted(movie, source, country):
-            # Old requests have no typed attempt timestamp. Keep their
-            # cooldown until this scope has a cache record. From then on the
-            # typed cache owns the cooldown, including after a TMDb relink.
-            if freshness_source not in TITLE_AGGREGATORS or not TitleAvailabilityCheck.objects.filter(
-                movie=movie, source=freshness_source, country=country,
-            ).exists():
-                return None
-
-        effective_priority = priority
-        if (
-            not has_canonical_offers(movie)
-            or (if_stale and departure_for_source(freshness_source, departures))
-        ):
-            effective_priority = min(priority, RefreshPriority.NEW)
-
+        expected = expected_revision or current_revision(movie)
         with transaction.atomic():
+            revision = current_revision(movie, lock=True)
+            if revision is None or revision.pk != expected.pk:
+                return None
+            if source_configuration is None:
+                source_configuration = source_configuration_snapshot(
+                    [freshness_source]
+                ).get(freshness_source, {})
+            if if_stale and legacy_scheduling_hold(
+                movie, revision, freshness_source, country, source_configuration, departures,
+            ):
+                return None
+            if if_stale and not is_stale(
+                movie,
+                source=source,
+                country=country or None,
+                configuration=source_configuration,
+                departures=departures,
+            ):
+                return None
+            if if_stale and recently_attempted(movie, source, country):
+                # Old requests have no typed attempt timestamp. Keep their
+                # cooldown until this scope has a cache record. From then on the
+                # typed cache owns the cooldown, including after a TMDb relink.
+                checks = TitleAvailabilityCheck.objects.filter(
+                    movie=movie, source=freshness_source, country=country,
+                )
+                if revision is not None:
+                    checks = checks.filter(identity_revision_id__in=compatible_revision_ids(revision))
+                if freshness_source not in TITLE_AGGREGATORS or not checks.exists():
+                    return None
+
+            effective_priority = priority
+            if (
+                not has_canonical_offers(movie)
+                or (if_stale and departure_for_source(freshness_source, departures))
+            ):
+                effective_priority = min(priority, RefreshPriority.NEW)
+
             # Empty source is a legacy alias for the default source. Let the
             # partial unique constraint arbitrate concurrent adoption safely.
             if source == DEFAULT_SOURCE_SLUG:
@@ -259,6 +318,7 @@ def request_availability_refresh(
                     source="",
                     country__in=[country, ""],
                     status=RefreshRequestStatus.PENDING,
+                    identity_revision=revision,
                 )
                 # Keep an explicit-market alias first if both it and a
                 # countryless alias exist. Preserve every losing batch row.
@@ -288,13 +348,16 @@ def request_availability_refresh(
                     source=source,
                     country=country,
                     status=RefreshRequestStatus.PENDING,
-                    defaults={"priority": effective_priority, "batch": batch, "manual": manual},
+                    identity_revision=revision,
+                    defaults={"priority": effective_priority, "batch": batch, "manual": manual,
+                              "identity_revision": revision},
                 )
             except IntegrityError:
                 # Concurrent event won the partial unique constraint; the row we
                 # want already exists — fall through to the upgrade check below.
                 request, created = RefreshRequest.objects.get(
-                    movie=movie, source=source, country=country, status=RefreshRequestStatus.PENDING
+                    movie=movie, source=source, country=country, status=RefreshRequestStatus.PENDING,
+                    identity_revision=revision,
                 ), False
 
             if not created:
@@ -353,7 +416,7 @@ def refresh_states_for(movie_ids, *, country=None) -> dict[int, str]:
     """
     movie_ids = list(movie_ids)
     per_movie: dict[int, set[str]] = {}
-    requests = RefreshRequest.objects.filter(movie_id__in=movie_ids)
+    requests = current_evidence(RefreshRequest.objects.filter(movie_id__in=movie_ids))
     if country is not None:
         requests = requests.filter(country=country)
     for movie_id, state in requests.values_list("movie_id", "status"):
@@ -417,6 +480,9 @@ def request_title_refresh(
     from .availability_report import title_source_report
     from .source_policy import decide_sources_for_title
 
+    if movie.tmdb_id <= 0 or movie.is_quarantined:
+        return {"sources": [], "queued": 0, "skipped": {}}
+    expected = current_revision(movie)
     report_entry = title_source_report([movie.pk], country=country).get(movie.pk, {})
     decision = decide_sources_for_title(
         report_entry, applicable_slugs=base_sources,
@@ -443,7 +509,7 @@ def request_title_refresh(
             batch=batch,
             country=country,
             source_configuration=source_configurations.get(source, {}),
-            departures=departures,
+            departures=departures, expected_revision=expected,
         )
         if row is not None:
             queued += 1
@@ -456,6 +522,7 @@ def request_title_refresh(
 
 def request_manual_title_refresh(movie, country):
     """Request the default and eligible aggregator checks for one title."""
+    expected = current_revision(movie)
     sources = sorted(eligible_aggregator_sources(TITLE_AGGREGATORS, country, movie.content_type))
     if title_source_is_authorized(DEFAULT_SOURCE_SLUG, country, movie.content_type):
         sources.insert(0, DEFAULT_SOURCE_SLUG)
@@ -468,7 +535,7 @@ def request_manual_title_refresh(movie, country):
             continue
         row = request_availability_refresh(
             movie, priority=RefreshPriority.EXPLICIT, if_stale=False,
-            source=source, country=country, manual=True,
+            source=source, country=country, manual=True, expected_revision=expected,
         )
         if row is not None:
             requests.append(row)
@@ -557,6 +624,7 @@ def request_watchlist_refresh(
     from .availability_report import title_source_report
     from .source_policy import decide_sources_for_title
 
+    snapshots = movie_revision_snapshot(Movie.objects.visible().filter(pk__in=movie_ids))
     report = title_source_report(movie_ids, country=country) if movie_ids else {}
 
     # `applicable` is the union across titles (which sources this run touches
@@ -566,7 +634,7 @@ def request_watchlist_refresh(
     skipped_counts: dict[str, int] = {}
     skipped_by_source: dict[str, int] = {}
 
-    for _movie_id, movie in Movie.objects.in_bulk(movie_ids).items():
+    for movie, revision in snapshots.values():
         decision = decide_sources_for_title(
             report.get(movie.pk, {}), applicable_slugs=base_sources,
             ladder_switch=(False if priority == RefreshPriority.EXPLICIT else None),
@@ -582,7 +650,7 @@ def request_watchlist_refresh(
                 movie,
                 priority=priority,
                 if_stale=if_stale,
-                source=source,
+                source=source, expected_revision=revision,
                 batch=batch,
                 country=country,
                 source_configuration=source_configurations.get(
@@ -641,12 +709,15 @@ def request_import_refresh(
     ``request_availability_refresh`` — so re-importing a 500-row backup never
     floods the queue with uncontrolled requests.
     """
+    if movie.tmdb_id <= 0 or movie.is_quarantined:
+        return None
+    expected = current_revision(movie)
     if not entering and has_canonical_offers(movie):
         return None
     return request_availability_refresh(
         movie,
         priority=priority,
-        if_stale=True,
+        if_stale=True, expected_revision=expected,
         source_configuration=source_configuration,
     )
 
@@ -853,7 +924,13 @@ def _permanent_negative_scopes(requests) -> set[tuple[int, str, str]]:
     return {
         (movie_id, source, country)
         for country, movie_ids in movie_ids_by_country.items()
-        for movie_id, sources in _permanent_miss_sources(list(movie_ids), country=country).items()
+        for movie_id, sources in _permanent_miss_sources(
+            list(movie_ids), country=country,
+            identity_revision_ids={
+                request.movie_id: request.identity_revision_id for request in requests
+                if request.movie_id in movie_ids and request.identity_revision_id is not None
+            } or None,
+        ).items()
         for source in sources
     }
 
@@ -871,65 +948,29 @@ def _has_reusable_permanent_negative(
         return False
     if permanent_negative_scopes is not None:
         return (request.movie_id, source, request.country.upper()) in permanent_negative_scopes
-    misses = _permanent_miss_sources([request.movie_id], country=request.country)
+    misses = _permanent_miss_sources(
+        [request.movie_id], country=request.country,
+        identity_revision_ids=(
+            {request.movie_id: request.identity_revision_id}
+            if request.identity_revision_id is not None else None
+        ),
+    )
     return source in misses.get(request.movie_id, set())
 
 
-def _drain_one(
-    request: RefreshRequest,
-    *,
-    summary,
-    service: AvailabilityRefreshService,
-    limiter,
-    rate_limit_hit: bool,
-    limiter_overrides: dict[str, RateLimiter] | None = None,
-    quota_circuit: SourceQuotaCircuit | None = None,
-    permanent_negative_scopes: set[tuple[int, str, str]] | None = None,
-    source_configurations=None,
-) -> bool:
-    """Process one pending request under the run's guards.
-
-    The very same guards as the background stale sweep, in order:
-    freshness first — evaluated for *this request's source scope* on that
-    source's own window, so a title that became fresh meanwhile is settled as
-    ``done`` without spending budget (no external call) while a scope that is
-    still stale for its own source still refreshes — then rate-limit capacity
-    for **this request's own source**, then the remaining run budget.
-
-    The one guard an ``EXPLICIT`` request does not take: the freshness
-    short-circuit. Every other priority settles fresh scopes without
-    spending budget, but ``EXPLICIT`` is the manual "Refresh availability"
-    action — a deliberate *"check now"* that must perform a new availability
-    check even while the current observation still reads as fresh (the
-    enqueue side mirrors this with ``if_stale=False``). Rate limiting and
-    the run budget are never bypassed.
-
-    Outcomes:
-    - refreshed / already fresh -> ``done``;
-    - refresh raised -> ``attempts`` + ``last_error`` recorded, retried on a
-      later run up to ``MAX_ATTEMPTS`` times, then ``failed`` permanently;
-    - local daily/monthly budget exhausted -> stays ``pending`` for the next run.
-      A local rate-limited request has **not** failed: it is waiting for its
-      source's quota to reset, and it is the only reason that source appears
-      in ``summary.rate_limited_sources``;
-    - upstream terminal plan quota -> ``blocked``/``quota_exhausted`` with the
-      captured diagnostic, and the tick-scoped circuit suppresses further
-      requests to that source this tick. A retryable upstream rate window stays
-      ``pending`` and does not trip the terminal circuit.
-
-    ``rate_limit_hit`` refers to the *default* source's limiter only (the
-    caller's injected limiter): it may short-circuit default-scope requests,
-    but never one belonging to another source.
-
-    Returns the (possibly updated) default-source ``rate_limit_hit`` flag:
-    once that limiter refuses, every later default-scope request of this run
-    skips its acquire.
-    """
-    movie = request.movie
-    source = resolve_request_source(request)
-    scope_limiter = _limiter_for_scope(source, limiter, limiter_overrides)
-
-    country = request.country or resolve_source_country() or ""
+@transaction.atomic
+def _prepare_request(request, movie, revision, source, country, scope_limiter, summary,
+                     rate_limit_hit, quota_circuit, permanent_negative_scopes, source_configurations):
+    """Serialize local decisions with retirement. Return departures when I/O is due."""
+    Movie.objects.select_for_update().only("pk").get(pk=movie.pk)
+    available = current_evidence(RefreshRequest.objects.filter(
+        pk=request.pk, status=RefreshRequestStatus.PENDING, identity_revision=revision,
+    )).filter(~Exists(TitleRefreshAttempt.objects.filter(
+        identity_revision=revision, source=source, country=country,
+        settled_at=None, expires_at__gt=timezone.now(),
+    )))
+    if not available.exists():
+        return rate_limit_hit
     if source in TITLE_AGGREGATORS:
         authorized = source in eligible_aggregator_sources([source], country, movie.content_type)
     else:
@@ -947,6 +988,7 @@ def _drain_one(
 
     if (source in TITLE_AGGREGATORS or request.manual) and TitleAvailabilityCheck.objects.filter(
         movie=movie, tmdb_id=movie.tmdb_id, content_type=movie.content_type,
+        identity_revision=request.identity_revision,
         country=country, source=source, in_progress=True,
     ).exists():
         request.settle(
@@ -998,6 +1040,10 @@ def _drain_one(
     # be available — that is the entire point of the ladder — and the
     # title-level classifier reads evidence, not request statuses, so it still
     # reports such a title as resolved.
+    if request.priority != RefreshPriority.EXPLICIT and legacy_scheduling_hold(
+        movie, revision, source, country, (source_configurations or {}).get(source, {}), departures,
+    ):
+        return rate_limit_hit
     if _metered_source_is_unnecessary(
         movie, source, request.priority, explicitly_named_source=bool(request.source), country=str(request.country) or None
     ):
@@ -1149,127 +1195,208 @@ def _drain_one(
         summary.skipped_budget_exhausted += 1
         return rate_limit_hit
 
+    return departures
+
+
+def _drain_one(
+    request: RefreshRequest,
+    *,
+    summary,
+    service: AvailabilityRefreshService,
+    limiter,
+    rate_limit_hit: bool,
+    limiter_overrides: dict[str, RateLimiter] | None = None,
+    quota_circuit: SourceQuotaCircuit | None = None,
+    permanent_negative_scopes: set[tuple[int, str, str]] | None = None,
+    source_configurations=None,
+) -> bool:
+    """Process one pending request under the run's guards.
+
+    The very same guards as the background stale sweep, in order:
+    freshness first — evaluated for *this request's source scope* on that
+    source's own window, so a title that became fresh meanwhile is settled as
+    ``done`` without spending budget (no external call) while a scope that is
+    still stale for its own source still refreshes — then rate-limit capacity
+    for **this request's own source**, then the remaining run budget.
+
+    The one guard an ``EXPLICIT`` request does not take: the freshness
+    short-circuit. Every other priority settles fresh scopes without
+    spending budget, but ``EXPLICIT`` is the manual "Refresh availability"
+    action — a deliberate *"check now"* that must perform a new availability
+    check even while the current observation still reads as fresh (the
+    enqueue side mirrors this with ``if_stale=False``). Rate limiting and
+    the run budget are never bypassed.
+
+    Outcomes:
+    - refreshed / already fresh -> ``done``;
+    - refresh raised -> ``attempts`` + ``last_error`` recorded, retried on a
+      later run up to ``MAX_ATTEMPTS`` times, then ``failed`` permanently;
+    - local daily/monthly budget exhausted -> stays ``pending`` for the next run.
+      A local rate-limited request has **not** failed: it is waiting for its
+      source's quota to reset, and it is the only reason that source appears
+      in ``summary.rate_limited_sources``;
+    - upstream terminal plan quota -> ``blocked``/``quota_exhausted`` with the
+      captured diagnostic, and the tick-scoped circuit suppresses further
+      requests to that source this tick. A retryable upstream rate window stays
+      ``pending`` and does not trip the terminal circuit.
+
+    ``rate_limit_hit`` refers to the *default* source's limiter only (the
+    caller's injected limiter): it may short-circuit default-scope requests,
+    but never one belonging to another source.
+
+    Returns the (possibly updated) default-source ``rate_limit_hit`` flag:
+    once that limiter refuses, every later default-scope request of this run
+    skips its acquire.
+    """
+    movie = request.movie
+    if request.identity_revision_id is None or request.identity_revision.origin == "unknown":
+        return rate_limit_hit
+    revision = request.identity_revision
+    source = resolve_request_source(request)
+    scope_limiter = _limiter_for_scope(source, limiter, limiter_overrides)
+    country = request.country or resolve_source_country() or ""
+
+    decision = _prepare_request(request, movie, revision, source, country, scope_limiter, summary,
+                                rate_limit_hit, quota_circuit, permanent_negative_scopes, source_configurations)
+    if isinstance(decision, bool):
+        return decision
+    departures = decision
+
     check = None
     try:
-        with source_budget(scope_limiter, source=source):
-            # Charge attempts only after local source capacity is reserved.
-            # source_budget already owns the quota ledger; do not reserve twice.
+        with reserved_title_attempt(movie, source, country, revision, scope_limiter, request=request) as check:
             summary.remaining_budget -= 1
-            check = record_title_attempt(movie, source, country)
             # The user's selected market travels with the request. Sources that
             # answer per country (JustWatch) cannot be called without it, and
             # ones that answer globally (Streaming Availability) ignore it.
             source_scope = "" if request.manual and source == DEFAULT_SOURCE_SLUG else request.source
-            result = _service_for_scope(source_scope, service).refresh_content(movie, country=country or None)
-    except RateLimitExceeded:
-        record_title_completion(check)
-        summary.note_rate_limited_source(source)
-        summary.skipped_rate_limited += 1
-        return source == DEFAULT_SOURCE_SLUG or rate_limit_hit
-    except SourceQuotaExceeded as exc:
-        record_title_completion(check)
-        # An *upstream* quota refusal, classified by the source itself. This is
-        # deliberately not the same branch as ``RateLimitExceeded`` above
-        # (which is our own local daily guard) and not the generic failure
-        # branch below (which retries a transient fault):
-        #
-        # - a spent plan is terminal until the plan resets. Settle it as
-        #   ``blocked``/``quota_exhausted`` so it cannot masquerade as a
-        #   failed source after MAX_ATTEMPTS.
-        # - a short rate window is retryable for ordinary checks. Manual and
-        #   automatic departure checks settle after that attempted call.
-        #
-        # The diagnostic carries the body, status, Retry-After and quota
-        # headers, so a monthly plan exhaustion can be told apart from a
-        # one-minute rate limit after the fact.
-        summary.note_rate_limited_source(source)
-        summary.skipped_rate_limited += 1
-        diagnostic = exc.diagnostic()
-        if exc.terminal or request.manual or departure_for_source(source, departures):
-            if exc.terminal and quota_circuit is not None:
-                quota_circuit.trip(source, diagnostic)
-            request.settle(
-                RefreshRequestStatus.BLOCKED,
-                blocked_reason=BlockedReason.QUOTA_EXHAUSTED,
-                error=diagnostic,
+            result = refresh_content_for_revision(
+                _service_for_scope(source_scope, service), movie,
+                country=country or None, revision=revision, attempt=check,
             )
-            summary.blocked_by_reason[BlockedReason.QUOTA_EXHAUSTED] = (
-                summary.blocked_by_reason.get(BlockedReason.QUOTA_EXHAUSTED, 0) + 1
+    except Exception as exc:
+        error = exc
+        result = None
+    else:
+        error = None
+
+    with transaction.atomic():
+        if check is not None:
+            if not record_title_completion(check, result, succeeded=error is None):
+                return rate_limit_hit
+        elif not isinstance(error, RateLimitExceeded):
+            if isinstance(error, RefreshIdentityChanged):
+                return rate_limit_hit
+            logger.error("Refresh claim failed for request %s", request.pk, exc_info=error)
+            summary.errors += 1
+            return rate_limit_hit
+
+        if isinstance(error, RateLimitExceeded):
+            summary.note_rate_limited_source(source)
+            summary.skipped_rate_limited += 1
+            return source == DEFAULT_SOURCE_SLUG or rate_limit_hit
+        if isinstance(error, SourceQuotaExceeded):
+            exc = error
+            # An *upstream* quota refusal, classified by the source itself. This is
+            # deliberately not the same branch as ``RateLimitExceeded`` above
+            # (which is our own local daily guard) and not the generic failure
+            # branch below (which retries a transient fault):
+            #
+            # - a spent plan is terminal until the plan resets. Settle it as
+            #   ``blocked``/``quota_exhausted`` so it cannot masquerade as a
+            #   failed source after MAX_ATTEMPTS.
+            # - a short rate window is retryable for ordinary checks. Manual and
+            #   automatic departure checks settle after that attempted call.
+            #
+            # The diagnostic carries the body, status, Retry-After and quota
+            # headers, so a monthly plan exhaustion can be told apart from a
+            # one-minute rate limit after the fact.
+            summary.note_rate_limited_source(source)
+            summary.skipped_rate_limited += 1
+            diagnostic = exc.diagnostic()
+            if exc.terminal or request.manual or departure_for_source(source, departures):
+                if exc.terminal and quota_circuit is not None:
+                    quota_circuit.trip(source, diagnostic)
+                request.settle(
+                    RefreshRequestStatus.BLOCKED,
+                    blocked_reason=BlockedReason.QUOTA_EXHAUSTED,
+                    error=diagnostic,
+                )
+                summary.blocked_by_reason[BlockedReason.QUOTA_EXHAUSTED] = (
+                    summary.blocked_by_reason.get(BlockedReason.QUOTA_EXHAUSTED, 0) + 1
+                )
+                summary.requests_drained += 1
+                logger.warning(
+                    "refresh_request_quota_blocked tmdb_id=%s source=%s kind=%s "
+                    "retry_after=%s quota=%s",
+                    movie.tmdb_id, source, exc.kind, exc.retry_after, exc.quota,
+                )
+            else:
+                request.last_error = diagnostic
+                request.save(update_fields=["last_error"])
+                logger.warning(
+                    "refresh_request_rate_limited tmdb_id=%s source=%s kind=%s "
+                    "retry_after=%s quota=%s",
+                    movie.tmdb_id, source, exc.kind, exc.retry_after, exc.quota,
+                )
+            return rate_limit_hit
+        if isinstance(error, UpstreamTitleNotFound):
+            # The upstream catalogue has no such title: a permanent answer, not a
+            # fault. Fail on the first attempt — retrying can only re-earn the same
+            # 404 while spending metered budget, which is exactly the waste this
+            # exception exists to prevent. Marked ``failed`` (never left pending),
+            # so the title reads ⚪ "last check failed" instead of 🔵 forever.
+            #
+            # Counted as ``skipped_upstream_missing``, not ``errors``: the run did
+            # not break, so a healthy run must not look broken in its own summary.
+            # The failed row is also the durable evidence that stops the background
+            # sweep re-fetching this title forever (see
+            # ``bulk_refresh.permanently_absent_scopes``).
+            summary.skipped_upstream_missing += 1
+            request.attempts += 1
+            request.last_error = ""
+            request.status = RefreshRequestStatus.DONE
+            request.outcome = RefreshRequestOutcome.TITLE_NOT_FOUND
+            request.completed_at = timezone.now()
+            request.save(
+                update_fields=["attempts", "last_error", "status", "outcome", "completed_at"]
             )
             summary.requests_drained += 1
             logger.warning(
-                "refresh_request_quota_blocked tmdb_id=%s source=%s kind=%s "
-                "retry_after=%s quota=%s",
-                movie.tmdb_id, source, exc.kind, exc.retry_after, exc.quota,
+                "refresh_request_permanent_failure tmdb_id=%s source=%s error=%s",
+                movie.tmdb_id, source, request.last_error,
             )
-        else:
-            request.last_error = diagnostic
-            request.save(update_fields=["last_error"])
-            logger.warning(
-                "refresh_request_rate_limited tmdb_id=%s source=%s kind=%s "
-                "retry_after=%s quota=%s",
-                movie.tmdb_id, source, exc.kind, exc.retry_after, exc.quota,
+            return rate_limit_hit
+        if error is not None:
+            exc = error
+            summary.errors += 1
+            request.attempts += 1
+            request.last_error = f"{type(exc).__name__}: {exc}"
+            if (
+                isinstance(exc, SourceFetchStopped) or (request.manual and isinstance(exc, RequestException))
+                or departure_for_source(source, departures)
+                or request.attempts >= MAX_ATTEMPTS
+            ):
+                request.status = RefreshRequestStatus.FAILED
+                request.completed_at = timezone.now()
+            request.save(
+                update_fields=["attempts", "last_error", "status", "completed_at"]
             )
-        return rate_limit_hit
-    except UpstreamTitleNotFound as exc:
-        record_title_completion(check)
-        # The upstream catalogue has no such title: a permanent answer, not a
-        # fault. Fail on the first attempt — retrying can only re-earn the same
-        # 404 while spending metered budget, which is exactly the waste this
-        # exception exists to prevent. Marked ``failed`` (never left pending),
-        # so the title reads ⚪ "last check failed" instead of 🔵 forever.
-        #
-        # Counted as ``skipped_upstream_missing``, not ``errors``: the run did
-        # not break, so a healthy run must not look broken in its own summary.
-        # The failed row is also the durable evidence that stops the background
-        # sweep re-fetching this title forever (see
-        # ``bulk_refresh.permanently_absent_scopes``).
-        summary.skipped_upstream_missing += 1
-        request.attempts += 1
-        request.last_error = ""
-        request.status = RefreshRequestStatus.DONE
-        request.outcome = RefreshRequestOutcome.TITLE_NOT_FOUND
-        request.completed_at = timezone.now()
-        request.save(
-            update_fields=["attempts", "last_error", "status", "outcome", "completed_at"]
+            summary.requests_drained += 1
+            logger.error(
+                "refresh_request_failed tmdb_id=%s source=%s attempts=%s error=%s",
+                movie.tmdb_id, source, request.attempts, request.last_error,
+                exc_info=error,
+            )
+            return rate_limit_hit
+        _finish(
+            request,
+            RefreshRequestStatus.DONE,
+            outcome=_successful_outcome(request, source, country, check),
         )
+        summary.refreshed += 1
         summary.requests_drained += 1
-        logger.warning(
-            "refresh_request_permanent_failure tmdb_id=%s source=%s error=%s",
-            movie.tmdb_id, source, request.last_error,
-        )
         return rate_limit_hit
-    except Exception as exc:  # noqa: BLE001 - one bad title must not stop the run
-        record_title_completion(check)
-        summary.errors += 1
-        request.attempts += 1
-        request.last_error = f"{type(exc).__name__}: {exc}"
-        if (
-            isinstance(exc, SourceFetchStopped) or (request.manual and isinstance(exc, RequestException))
-            or departure_for_source(source, departures)
-            or request.attempts >= MAX_ATTEMPTS
-        ):
-            request.status = RefreshRequestStatus.FAILED
-            request.completed_at = timezone.now()
-        request.save(
-            update_fields=["attempts", "last_error", "status", "completed_at"]
-        )
-        summary.requests_drained += 1
-        logger.error(
-            "refresh_request_failed tmdb_id=%s source=%s attempts=%s error=%s",
-            movie.tmdb_id, source, request.attempts, request.last_error,
-            exc_info=True,
-        )
-        return rate_limit_hit
-    record_title_completion(check, result, succeeded=True)
-    _finish(
-        request,
-        RefreshRequestStatus.DONE,
-        outcome=_successful_outcome(request, source, country, check),
-    )
-    summary.refreshed += 1
-    summary.requests_drained += 1
-    return rate_limit_hit
 
 
 def _candidate_batch(
@@ -1313,6 +1440,7 @@ def _candidate_batch(
     queryset = RefreshRequest.objects.filter(
         status=RefreshRequestStatus.PENDING, movie__is_quarantined=False,
     )
+    queryset = current_evidence(queryset)
     if blocked_slugs:
         queryset = queryset.exclude(source__in=blocked_slugs)
     if cursor is not None:
@@ -1323,7 +1451,7 @@ def _candidate_batch(
             | Q(priority=priority, requested_at=requested_at, pk__gt=pk)
         )
     return list(
-        queryset.select_related("movie")
+        queryset.select_related("movie", "identity_revision")
         .order_by("priority", "requested_at", "pk")[:CANDIDATE_SCAN_LIMIT]
     )
 
@@ -1615,9 +1743,9 @@ def _drain_lock_busy_summary(budget: int) -> dict:
     summary = BulkRefreshSummary(budget=budget, remaining_budget=budget)
     summary.note_rate_limited_source(DEFAULT_SOURCE_SLUG)
     summary.skipped_rate_limited = 1
-    summary.requests_pending = RefreshRequest.objects.filter(
+    summary.requests_pending = current_evidence(RefreshRequest.objects.filter(
         status=RefreshRequestStatus.PENDING
-    ).count()
+    )).count()
     return summary.to_dict()
 
 
@@ -1628,9 +1756,9 @@ def process_refresh_queue(
     limiter: RateLimiter | None = None,
 ) -> dict | None:
     """Run one queue-only worker tick under the shared drain lock."""
-    if not RefreshRequest.objects.filter(
+    if not current_evidence(RefreshRequest.objects.filter(
         status=RefreshRequestStatus.PENDING, movie__is_quarantined=False,
-    ).exists():
+    )).exists():
         return None
 
     with title_drain_lock() as acquired:
@@ -1638,9 +1766,9 @@ def process_refresh_queue(
             return _drain_lock_busy_summary(budget)
         # Recheck under the lock: the previous owner may have settled the
         # queue between the initial fast-path read and lock acquisition.
-        if not RefreshRequest.objects.filter(
+        if not current_evidence(RefreshRequest.objects.filter(
             status=RefreshRequestStatus.PENDING, movie__is_quarantined=False,
-        ).exists():
+        )).exists():
             return None
         return _process_refresh_queue_locked(
             budget=budget, service=service, limiter=limiter
@@ -1671,9 +1799,9 @@ def _process_refresh_queue_locked(
     blocked sources are reported. Requests belonging to other sources are
     still executable, so they are drained as usual.
     """
-    pending = RefreshRequest.objects.filter(
+    pending = current_evidence(RefreshRequest.objects.filter(
         status=RefreshRequestStatus.PENDING, movie__is_quarantined=False,
-    )
+    ))
     if not pending.exists():
         return None
 
@@ -1734,6 +1862,6 @@ def _process_refresh_queue_locked(
 
 def has_pending_request(tmdb_id: int) -> bool:
     """True when any source scope for this title still waits in the queue."""
-    return RefreshRequest.objects.filter(
+    return current_evidence(RefreshRequest.objects.filter(
         movie__tmdb_id=tmdb_id, status=RefreshRequestStatus.PENDING
-    ).exists()
+    )).exists()

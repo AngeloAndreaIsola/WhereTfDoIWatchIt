@@ -9,8 +9,8 @@ from availability.services.refresh import AvailabilityRefreshService
 from availability.sources.base import ContentRequest
 from availability.sources.justwatch import JustWatchSource
 from availability.sources.justwatch_client import JustWatchClient
-from tracker.models import Movie, Provider, Subscription
 from tracker.services.title_availability_cache import record_title_attempt, record_title_completion
+from tracker.models import Movie, Provider, Subscription
 
 from . import aggregator_fixtures as fx
 
@@ -68,9 +68,10 @@ class PrimeStorefrontDetailTests(TestCase):
             return fx.FakeResponse(payload=payloads[json["operationName"]])
 
         source = JustWatchSource(client=JustWatchClient(http_post=http_post))
-        check = record_title_attempt(movie, "justwatch", "NL")
-        result = AvailabilityRefreshService(source=source).refresh_content(movie, country="NL")
-        record_title_completion(check, result, succeeded=True)
+        attempt = record_title_attempt(movie, "justwatch", "NL")
+        result = AvailabilityRefreshService(source=source).refresh_content(movie, country="NL",
+            identity_revision_id=attempt.identity_revision_id, attempt_token=attempt.pk)
+        record_title_completion(attempt, result, succeeded=True)
 
     def _detail(self, movie, *, season=None):
         query = {"current_country": "NL"}

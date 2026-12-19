@@ -152,6 +152,7 @@ from .services.letterboxd import (
 )
 from .services.ranking import rank_offers
 from .services.preferences import resolve_preferences
+from .services.identity_revisions import current_evidence
 from .services.enrichment import resolve_or_create_movie, sync_movie_fields
 from .services.tmdb import TMDbClient, TMDbItem, TMDbMovie
 from .services.watchlist_export import (
@@ -608,9 +609,9 @@ def refresh_availability(request, tmdb_id: int):
     rows, recently_attempted, authorized = request_manual_title_refresh(movie, country)
     if not authorized:
         return Response({"error": "No availability source is authorized for this title and country."}, status=409)
-    pending = RefreshRequest.objects.filter(
+    pending = current_evidence(RefreshRequest.objects.filter(
         movie=movie, country=country, status=RefreshRequestStatus.PENDING
-    ).exists()
+    )).exists()
     if not pending and not recently_attempted and not rows:
         return Response({"error": "failed to queue availability refresh"}, status=500)
 
@@ -2231,6 +2232,7 @@ def watchlist_refresh_status(request):
         # keep everything else.
         #
         # `since` still bounds *completion* counts; ownership bounds pending.
+        scope = current_evidence(scope)
         terminal_batches = AvailabilityRefresh.objects.filter(
             status__in=TERMINAL_STATUSES
         ).exclude(batch=None).values_list("batch", flat=True)
@@ -2936,11 +2938,11 @@ def _prime_detail_response(request, item: Movie) -> Response:
     )
 
     season = _requested_season(request, item.content_type)
-    pending = RefreshRequest.objects.filter(
+    pending = current_evidence(RefreshRequest.objects.filter(
         movie=item, country=country, status=RefreshRequestStatus.PENDING
-    ).exists()
+    )).exists()
     latest = (
-        RefreshRequest.objects.filter(movie=item, country=country)
+        current_evidence(RefreshRequest.objects.filter(movie=item, country=country))
         .order_by("-requested_at", "-pk")
         .first()
     )
@@ -3269,9 +3271,18 @@ def link_tmdb(request, pk: int):
     if tmdb_id is None or not isinstance(tmdb_id, int):
         return Response({"error": "tmdb_id is required and must be an integer"}, status=400)
 
+    requested_type = data.get("content_type", movie.content_type)
+    if (tmdb_id, requested_type) != (movie.tmdb_id, movie.content_type):
+        conflict = Movie.objects.filter(tmdb_id=tmdb_id, content_type=requested_type).exclude(pk=pk).first()
+        if conflict:
+            return Response({"error": "target identity already exists on another record",
+                             "existing_movie_id": conflict.pk, "tmdb_id": tmdb_id,
+                             "content_type": requested_type}, status=409)
+        return Response({"error": "Identity-changing relinks are disabled"}, status=409)
+
     client = TMDbClient(settings.TMDB_API_KEY)
     try:
-        details = client.details(tmdb_id, content_type=data.get("content_type", "movie"))
+        details = client.details(tmdb_id, content_type=requested_type)
     except Exception as exc:
         logger.exception("TMDb details fetch failed for tmdb_id=%s", tmdb_id)
         return Response({"error": f"TMDb fetch failed: {exc}"}, status=502)
@@ -3280,62 +3291,24 @@ def link_tmdb(request, pk: int):
     new_title = override_title or details.title
     new_type = details.content_type or movie.content_type
 
-    # Conflict validation (#112): a relink must not silently clobber another
-    # row that already owns the target canonical identity, and must not flip
-    # the content type of a row that carries availability evidence without
-    # explicit confirmation.
-    conflict = (
-        Movie.objects.filter(tmdb_id=details.tmdb_id, content_type=new_type)
-        .exclude(pk=movie.pk)
-        .first()
-    )
-    if conflict is not None:
-        return Response(
-            {
-                "error": "target identity already exists on another record",
-                "existing_movie_id": conflict.pk,
-                "tmdb_id": details.tmdb_id,
-                "content_type": new_type,
-            },
-            status=409,
-        )
-    if new_type != movie.content_type:
-        from availability.models import Offer
-
-        has_evidence = (
-            Availability.objects.filter(movie=movie).exists()
-            or Offer.objects.filter(
-                tmdb_id=movie.tmdb_id, content_type=movie.content_type
-            ).exists()
-        )
-        if has_evidence and data.get("confirm_type_change") is not True:
-            return Response(
-                {
-                    "error": "content_type change requires confirm_type_change=true: record has availability evidence",
-                    "current_content_type": movie.content_type,
-                    "requested_content_type": new_type,
-                },
-                status=409,
-            )
-
     with transaction.atomic():
+        movie = Movie.objects.visible().select_for_update().get(pk=pk)
         old_identity = {
             "tmdb_id": movie.tmdb_id,
             "content_type": movie.content_type,
             "title": movie.title,
             "year": movie.year,
         }
-        movie.tmdb_id = details.tmdb_id
+        if (movie.tmdb_id, movie.content_type) != (details.tmdb_id, new_type):
+            return Response({"error": "Identity-changing relinks are disabled"}, status=409)
         movie.title = new_title
         movie.title_is_override = bool(override_title)
         movie.canonical_title = details.title or movie.canonical_title
         movie.year = details.year
-        movie.content_type = new_type
         sync_movie_fields(movie, details)
         movie.save(update_fields=[
-            "tmdb_id", "content_type", "title", "title_is_override", "canonical_title", "year",
+            "title", "title_is_override", "canonical_title", "year",
         ])
-
         changes = {}
         for field, old in old_identity.items():
             new = getattr(movie, field)
@@ -3350,13 +3323,6 @@ def link_tmdb(request, pk: int):
             changes=changes,
             provenance="manual_link",
         )
-
-        # Invalidate cached availability for the old tmdb_id if it differs
-        if old_identity["tmdb_id"] != details.tmdb_id:
-            Availability.objects.filter(movie=movie).delete()
-            # The canonical offers now key on a TMDb id that has likely never
-            # been fetched — request a refresh (local insert, async drain).
-            request_availability_refresh(movie, priority=RefreshPriority.EXPLICIT, country=_active_country(request))
 
     return Response({
         "message": f"Linked to TMDB {details.tmdb_id}",

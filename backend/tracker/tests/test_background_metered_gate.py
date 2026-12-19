@@ -1,5 +1,5 @@
 """The explicit override and scheduled sweep share the production source policy."""
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
 from django.test import TestCase
 
@@ -36,7 +36,7 @@ class BackgroundMeteredGateTests(TestCase):
 
     def test_background_sweep_preserves_gate_off_baseline(self):
         result, service = self._sweep(False)
-        service.refresh_content.assert_called_once_with(self.movie, country="NL")
+        service.refresh_content.assert_called_once_with(self.movie, country="NL", identity_revision_id=ANY, attempt_token=ANY)
         self.assertEqual(result["skipped_policy_gated"], 0)
         self.assertEqual(result["refreshed"], 1)
 
@@ -56,7 +56,7 @@ class BackgroundMeteredGateTests(TestCase):
                     self.assertEqual(pending.priority, RefreshPriority.EXPLICIT)
                     with patch.object(rr, "_service_for_scope", return_value=service):
                         rr.drain_refresh_requests(summary=BulkRefreshSummary(budget=5, remaining_budget=5), service=service, limiter=unlimited())
-                service.refresh_content.assert_called_once_with(self.movie, country="NL")
+                service.refresh_content.assert_called_once_with(self.movie, country="NL", identity_revision_id=ANY, attempt_token=ANY)
                 pending.refresh_from_db()
                 self.assertEqual(pending.status, RefreshRequestStatus.DONE)
 

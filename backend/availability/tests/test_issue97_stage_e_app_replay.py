@@ -61,7 +61,8 @@ class TypedApplicationReplay(TestCase):
             Offer.objects.filter(pk=row.pk).update(observed_at=STAMP, last_seen=STAMP)
         Subscription.objects.create(user_id=1, provider=Provider.objects.get(slug="prime"),
                                     name="Fixture Prime store", access_mode="rent_buy")
-        TitleAvailabilityCheck.objects.create(
+        from tracker.services.identity_revisions import current_revision
+        TitleAvailabilityCheck.objects.create(identity_revision=current_revision(movie),
             movie=movie, tmdb_id=movie.tmdb_id, content_type=movie.content_type, country=country.code,
             source=jw.slug, last_attempted_at=STAMP, last_succeeded_at=STAMP, successful_run_ids=[run.pk],
         )

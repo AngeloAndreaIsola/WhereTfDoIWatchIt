@@ -1107,10 +1107,10 @@ class UnifiedCatalogEndpointTests(TestCase):
 
 class LinkTMDBEndpointTests(TestCase):
     @patch("tracker.views.TMDbClient")
-    def test_links_tmdb_and_updates_movie(self, mock_tmdb_cls):
+    def test_same_identity_updates_metadata(self, mock_tmdb_cls):
         from tracker.services.tmdb import TMDbItem
         movie = Movie.objects.create(
-            tmdb_id=0, title="Unlinked Movie", year=2022,
+            tmdb_id=555, title="Old Movie Title", year=2022,
             poster_path="", overview="", genres=[], genre_ids=[],
             cast=[], tmdb_rating=None,
         )
@@ -1146,7 +1146,7 @@ class LinkTMDBEndpointTests(TestCase):
     @patch("tracker.views.TMDbClient")
     def test_uses_title_override_when_provided(self, mock_tmdb_cls):
         from tracker.services.tmdb import TMDbItem
-        movie = Movie.objects.create(tmdb_id=0, title="Original", year=2021)
+        movie = Movie.objects.create(tmdb_id=111, title="Original", year=2021)
         mock_instance = mock_tmdb_cls.return_value
         mock_instance.details.return_value = TMDbItem(
             tmdb_id=111, title="TMDb Title", year=2021, content_type="movie",
