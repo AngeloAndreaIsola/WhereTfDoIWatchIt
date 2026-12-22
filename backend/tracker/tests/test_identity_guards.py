@@ -11,7 +11,17 @@ from unittest.mock import patch
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from tracker.models import Availability, Movie, MovieIdentityAudit, Region, WatchlistItem
+from tracker.models import (
+    Availability,
+    LanguageEntry,
+    LanguageInfo,
+    Movie,
+    MovieIdentityAudit,
+    RefreshRequest,
+    RefreshRequestStatus,
+    Region,
+    WatchlistItem,
+)
 from tracker.services.enrichment import resolve_or_create_movie, sync_movie_fields
 from tracker.services.tmdb import TMDbItem
 from availability.services.candidate_acceptance import safe_enrich_or_create_movie
@@ -178,6 +188,104 @@ class LinkTmdbGuardTests(TestCase):
         self.assertEqual(genuine.title, "Natural Born Killers")
         self.assertEqual(MovieIdentityAudit.objects.count(), 0)
 
+    @patch("tracker.views.TMDbClient")
+    def test_sparse_relink_replaces_previous_work_metadata_and_audits_diff(self, mock_cls):
+        old_fields = {
+            "tmdb_id": 999,
+            "title": "Natural Born Killers",
+            "title_is_override": True,
+            "canonical_title": "Natural Born Killers",
+            "year": 1994,
+            "overview": "Mickey and Mallory go on a killing spree.",
+            "poster_path": "/natural-born-killers.jpg",
+            "cast": [{"name": "Woody Harrelson", "character": "Mickey Knox"}],
+            "genres": [{"id": 80, "name": "Crime"}],
+            "genre_ids": [80],
+            "director": ["Oliver Stone"],
+            "runtime_minutes": 119,
+            "tmdb_rating": 7.3,
+        }
+        movie = Movie.objects.create(**old_fields)
+        genuine = Movie.objects.create(**{**old_fields, "tmdb_id": 241})
+        series = Movie.objects.create(tmdb_id=164, title="Same-number series", content_type="series")
+        mock_cls.return_value.details.return_value = _details(164, "Breakfast at Tiffany's", 1961)
+
+        response = self.client.post(f"/api/movie/{movie.pk}/link-tmdb/", {"tmdb_id": 164}, format="json")
+
+        self.assertEqual(response.status_code, 200, response.content)
+        movie.refresh_from_db()
+        self.assertEqual(movie.content_type, "movie")
+        new_fields = {
+            "tmdb_id": 164,
+            "title": "Breakfast at Tiffany's",
+            "title_is_override": False,
+            "canonical_title": "Breakfast at Tiffany's",
+            "year": 1961,
+            "overview": "",
+            "poster_path": "",
+            "cast": [],
+            "genres": [],
+            "genre_ids": [],
+            "director": [],
+            "runtime_minutes": None,
+            "tmdb_rating": None,
+        }
+        for field, value in new_fields.items():
+            self.assertEqual(getattr(movie, field), value, field)
+        self.assertEqual(Movie.objects.get(tmdb_id=241, content_type="movie"), genuine)
+        genuine.refresh_from_db()
+        self.assertEqual(genuine.canonical_title, "Natural Born Killers")
+        self.assertEqual(genuine.cast, old_fields["cast"])
+        self.assertEqual(Movie.objects.get(tmdb_id=164, content_type="series"), series)
+
+        audit = MovieIdentityAudit.objects.get(movie=movie)
+        self.assertEqual(audit.movie_pk, movie.pk)
+        self.assertEqual(audit.operation, "link")
+        self.assertEqual(audit.provenance, "manual_link")
+        self.assertEqual(audit.changes, {
+            "tmdb_id": {"old": 999, "new": 164},
+            "title": {"old": "Natural Born Killers", "new": "Breakfast at Tiffany's"},
+            "title_override": {"old": True, "new": False},
+            "canonical_title": {"old": "Natural Born Killers", "new": "Breakfast at Tiffany's"},
+            "year": {"old": 1994, "new": 1961},
+            "overview": {"old": old_fields["overview"], "new": ""},
+            "poster_path": {"old": old_fields["poster_path"], "new": ""},
+            "cast": {"old": old_fields["cast"], "new": []},
+            "genres": {"old": old_fields["genres"], "new": []},
+            "genre_ids": {"old": [80], "new": []},
+            "director": {"old": ["Oliver Stone"], "new": []},
+            "runtime_minutes": {"old": 119, "new": None},
+            "tmdb_rating": {"old": 7.3, "new": None},
+        })
+
+    @patch("tracker.views.TMDbClient")
+    def test_sparse_type_change_clears_canonical_title_but_keeps_requested_override(self, mock_cls):
+        movie = Movie.objects.create(
+            tmdb_id=164, title="My Tiffany's", title_is_override=True,
+            canonical_title="Breakfast at Tiffany's", year=1961,
+        )
+        mock_cls.return_value.details.return_value = _details(164, "", None, content_type="series")
+
+        response = self.client.post(
+            f"/api/movie/{movie.pk}/link-tmdb/",
+            {"tmdb_id": 164, "content_type": "series", "title": "My Series"}, format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.content)
+        movie.refresh_from_db()
+        self.assertEqual(movie.tmdb_id, 164)
+        self.assertEqual(movie.content_type, "series")
+        self.assertEqual(movie.title, "My Series")
+        self.assertTrue(movie.title_is_override)
+        self.assertEqual(movie.canonical_title, "")
+        self.assertIsNone(movie.year)
+        self.assertEqual(MovieIdentityAudit.objects.get(movie=movie).changes, {
+            "content_type": {"old": "movie", "new": "series"},
+            "title": {"old": "My Tiffany's", "new": "My Series"},
+            "canonical_title": {"old": "Breakfast at Tiffany's", "new": ""},
+            "year": {"old": 1961, "new": None},
+        })
+
     def test_rekey_audited_with_override_title(self):
         movie = Movie.objects.create(tmdb_id=999, title="Placeholder", year=None)
         with patch("tracker.views.TMDbClient") as mock_cls:
@@ -196,6 +304,7 @@ class LinkTmdbGuardTests(TestCase):
         self.assertEqual(audit.operation, "link")
         self.assertEqual(audit.changes["tmdb_id"], {"old": 999, "new": 164})
         self.assertEqual(audit.changes["title"]["new"], "My Alias")
+        self.assertEqual(audit.changes["title_override"], {"old": False, "new": True})
 
     def test_relink_without_override_uses_canonical_title_and_clears_flag(self):
         movie = Movie.objects.create(tmdb_id=999, title="Old Alias", title_is_override=True)
@@ -212,7 +321,7 @@ class LinkTmdbGuardTests(TestCase):
     def test_type_flip_with_availability_evidence_requires_confirmation(self):
         movie = Movie.objects.create(tmdb_id=164, title="Breakfast at Tiffany's", year=1961)
         region = Region.objects.create(provider="netflix", country="US")
-        Availability.objects.create(movie=movie, region=region, offer_type="subscription")
+        availability = Availability.objects.create(movie=movie, region=region, offer_type="subscription")
         with patch("tracker.views.TMDbClient") as mock_cls:
             mock_cls.return_value.details.return_value = _details(164, "Some Series", 2020, content_type="series")
             resp = self.client.post(
@@ -222,6 +331,8 @@ class LinkTmdbGuardTests(TestCase):
             self.assertEqual(resp.status_code, 409)
             movie.refresh_from_db()
             self.assertEqual(movie.content_type, "movie")
+            self.assertTrue(Availability.objects.filter(pk=availability.pk).exists())
+            self.assertFalse(RefreshRequest.objects.filter(movie=movie).exists())
             resp = self.client.post(
                 f"/api/movie/{movie.pk}/link-tmdb/",
                 data={"tmdb_id": 164, "content_type": "series", "confirm_type_change": True},
@@ -229,9 +340,71 @@ class LinkTmdbGuardTests(TestCase):
             )
             self.assertEqual(resp.status_code, 200, resp.content)
         movie.refresh_from_db()
+        self.assertEqual(movie.tmdb_id, 164)
         self.assertEqual(movie.content_type, "series")
+        self.assertFalse(Availability.objects.filter(movie=movie).exists())
+        self.assertTrue(RefreshRequest.objects.filter(movie=movie).exists())
         audit = MovieIdentityAudit.objects.get(movie=movie)
         self.assertEqual(audit.changes["content_type"], {"old": "movie", "new": "series"})
+
+    @patch("tracker.views.TMDbClient")
+    def test_type_only_relink_discards_old_languages_and_refresh_requests(self, mock_cls):
+        series = Movie.objects.create(tmdb_id=164, title="Some Series", content_type="series")
+        region = Region.objects.create(provider="netflix", country="US")
+        show_info = LanguageInfo.objects.create(movie=series, region=region)
+        season_info = LanguageInfo.objects.create(movie=series, region=region, season=1)
+        LanguageEntry.objects.create(language_info=show_info, kind="audio", language_code="EN")
+        LanguageEntry.objects.create(language_info=season_info, kind="subtitle", language_code="IT")
+        pending = RefreshRequest.objects.create(movie=series, country="US")
+        other_pending = RefreshRequest.objects.create(movie=series, source="justwatch", country="NL")
+        completed = RefreshRequest.objects.create(
+            movie=series, country="US", status=RefreshRequestStatus.DONE,
+            completed_at=pending.requested_at,
+        )
+        mock_cls.return_value.details.return_value = _details(164, "Breakfast at Tiffany's", 1961)
+
+        response = self.client.post(
+            f"/api/movie/{series.pk}/link-tmdb/?current_country=US",
+            {"tmdb_id": 164, "content_type": "movie"}, format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.content)
+        series.refresh_from_db()
+        self.assertEqual((series.content_type, series.tmdb_id), ("movie", 164))
+        self.assertFalse(LanguageInfo.objects.filter(movie=series).exists())
+        self.assertFalse(LanguageEntry.objects.filter(language_info__in=[show_info, season_info]).exists())
+        languages = self.client.get("/api/movie/164/language-info/", {"provider": "netflix", "country": "US"})
+        self.assertEqual(languages.status_code, 200, languages.content)
+        self.assertEqual(languages.json()["audio_languages"], [])
+        self.assertEqual(languages.json()["subtitle_languages"], [])
+        self.assertFalse(RefreshRequest.objects.filter(pk__in=[pending.pk, other_pending.pk, completed.pk]).exists())
+        replacement = RefreshRequest.objects.get(movie=series)
+        self.assertEqual(replacement.status, RefreshRequestStatus.PENDING)
+        self.assertEqual((replacement.source, replacement.country), ("", "US"))
+
+    @patch("tracker.views.TMDbClient")
+    def test_same_type_and_id_relink_preserves_availability_languages_and_requests(self, mock_cls):
+        movie = Movie.objects.create(tmdb_id=164, title="Breakfast at Tiffany's", year=1961)
+        region = Region.objects.create(provider="netflix", country="US")
+        availability = Availability.objects.create(movie=movie, region=region, offer_type="subscription")
+        language_info = LanguageInfo.objects.create(movie=movie, region=region)
+        audio = LanguageEntry.objects.create(language_info=language_info, kind="audio", language_code="EN")
+        pending = RefreshRequest.objects.create(movie=movie, country="US")
+        request_before = RefreshRequest.objects.values().get(pk=pending.pk)
+        mock_cls.return_value.details.return_value = _details(164, "Breakfast at Tiffany's", 1961)
+
+        response = self.client.post(
+            f"/api/movie/{movie.pk}/link-tmdb/?current_country=US",
+            {"tmdb_id": 164, "content_type": "movie", "title": "My Tiffany's"}, format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.content)
+        movie.refresh_from_db()
+        self.assertEqual(movie.title, "My Tiffany's")
+        self.assertTrue(Availability.objects.filter(pk=availability.pk, movie=movie).exists())
+        self.assertEqual(LanguageInfo.objects.get(movie=movie), language_info)
+        self.assertEqual(LanguageEntry.objects.get(language_info=language_info), audio)
+        self.assertEqual(RefreshRequest.objects.values().get(movie=movie), request_before)
 
 
 class RemoveWatchlistTypedTests(TestCase):
