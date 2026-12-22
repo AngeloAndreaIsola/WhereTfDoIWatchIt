@@ -7,12 +7,14 @@ from availability.domain.enums import FreshnessState, SyncMode, SyncStatus
 from availability.freshness import freshness_for, freshness_state
 from availability.models import Country, Offer, OfferEvidence, Source, SyncRun
 from availability.sources.watchmode_client import WatchmodeClient
+from availability.sources import DEFAULT_SOURCE_SLUG
 from tracker.models import (
     Movie, Provider, RefreshRequest, RefreshRequestOutcome, TitleAvailabilityCheck, WatchlistItem,
 )
 from tracker.services.availability_reads import get_offer_evidence, get_title_offer_evidence
 from tracker.services.availability_report import title_source_report
 from tracker.services.bulk_refresh import is_stale, process_watchlist_refresh
+from tracker.services.identity_revisions import current_revision, retire_current_revision
 from tracker.services.rate_limit import RateLimiter
 from tracker.services.refresh_requests import process_refresh_queue, request_title_refresh
 from tracker.tests.availability_factories import reviewed_test_sources
@@ -87,8 +89,8 @@ class TitleAvailabilityCacheTests(TestCase):
         row.observed_at = seen
         row.save(update_fields=["observed_at"])
         check = TitleAvailabilityCheck.objects.create(
-            movie=title, tmdb_id=title.tmdb_id, content_type=title.content_type,
-            country=country.code, source=source,
+            movie=title, identity_revision=current_revision(title), tmdb_id=title.tmdb_id,
+            content_type=title.content_type, country=country.code, source=source,
             last_attempted_at=seen, last_succeeded_at=seen + timedelta(seconds=1),
             successful_run_ids=[run.pk],
         )
@@ -190,12 +192,14 @@ class TitleAvailabilityCacheTests(TestCase):
         self.wm_get.assert_not_called()
 
     def test_interrupted_check_does_not_send_again(self):
+        revision = current_revision(self.movie)
         check = TitleAvailabilityCheck.objects.create(
-            movie=self.movie, tmdb_id=self.movie.tmdb_id, content_type=self.movie.content_type,
+            movie=self.movie, identity_revision=revision, tmdb_id=self.movie.tmdb_id,
+            content_type=self.movie.content_type,
             country="NL", source=JW, last_attempted_at=NOW - timedelta(days=8),
             in_progress=True,
         )
-        RefreshRequest.objects.create(movie=self.movie, country="NL", source=JW)
+        RefreshRequest.objects.create(movie=self.movie, identity_revision=revision, country="NL", source=JW)
         self.assertEqual(process_refresh_queue(budget=1)["errors"], 1)
         self.assertEqual(self.queue_jw(), 0)
         check.refresh_from_db()
@@ -242,8 +246,10 @@ class TitleAvailabilityCacheTests(TestCase):
         self.assertEqual(self.queue_jw(), 1)
         self.assertEqual(process_refresh_queue(budget=1)["refreshed"], 1)
         self.assertEqual(self.queue_jw(), 0)
+        retire_current_revision(self.movie)
         self.movie.tmdb_id = 6200
         self.movie.save(update_fields=["tmdb_id"])
+        current_revision(self.movie)
         self.assertEqual(self.queue_jw(), 1)
 
     def test_detail_open_only_queues_the_active_title_and_market(self):
@@ -331,7 +337,9 @@ class TitleAvailabilityCacheTests(TestCase):
         process_refresh_queue(budget=3, service=default)
         self.jw_post.assert_called_once()
         self.wm_get.assert_called_once()
-        default.refresh_content.assert_called_once_with(self.movie, country="NL")
+        default.refresh_content.assert_called_once()
+        self.assertEqual(default.refresh_content.call_args.args, (self.movie,))
+        self.assertEqual(default.refresh_content.call_args.kwargs["country"], "NL")
         response = self.client.post(endpoint)
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.json()["refresh_pending"])

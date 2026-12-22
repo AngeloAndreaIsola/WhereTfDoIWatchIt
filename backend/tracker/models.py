@@ -1,4 +1,5 @@
 import os
+import uuid
 from django.db import models
 from django.db.models.functions import Concat, Lower, StrIndex, Substr, Trim
 from django.utils import timezone
@@ -1042,7 +1043,7 @@ class RefreshRequest(models.Model):
         ordering = ["priority", "requested_at"]
         constraints = [
             models.UniqueConstraint(
-                fields=["movie", "source", "country"],
+                fields=["movie", "identity_revision", "source", "country"],
                 condition=models.Q(status="pending"),
                 name="uniq_refreshrequest_pending_movie_source_country",
             ),
@@ -1064,6 +1065,18 @@ class RefreshRequest(models.Model):
                 name="refreshrequest_drain_order",
             ),
         ]
+
+    def save(self, *args, **kwargs):
+        # New requests created by older call sites and integrations still need
+        # typed ownership. Historical rows are assigned by migration 0067.
+        if self._state.adding and self.identity_revision_id is None and self.movie_id:
+            from tracker.services.identity_revisions import current_revision
+            from django.db import transaction
+
+            with transaction.atomic():
+                self.identity_revision = current_revision(self.movie, lock=True)
+                return super().save(*args, **kwargs)
+        return super().save(*args, **kwargs)
 
     def __str__(self):
         scope = self.source or "default"
@@ -1132,9 +1145,30 @@ class TitleAvailabilityCheck(models.Model):
     class Meta:
         constraints = [
             models.UniqueConstraint(
-                fields=["movie", "tmdb_id", "content_type", "country", "source"],
+                fields=["movie", "identity_revision", "tmdb_id", "content_type", "country", "source"],
                 name="uniq_title_availability_check_scope",
             ),
+        ]
+
+
+class TitleRefreshAttempt(models.Model):
+    """One external title lookup, including lookups with no queue row."""
+
+    token = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    identity_revision = models.ForeignKey(MovieIdentityRevision, on_delete=models.CASCADE)
+    request = models.ForeignKey(RefreshRequest, null=True, on_delete=models.CASCADE)
+    title_check = models.ForeignKey(TitleAvailabilityCheck, null=True, on_delete=models.SET_NULL)
+    source = models.CharField(max_length=50)
+    country = models.CharField(max_length=2, blank=True)
+    last_attempted_at = models.DateTimeField(default=timezone.now)
+    expires_at = models.DateTimeField()
+    published_at = models.DateTimeField(null=True)
+    settled_at = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["identity_revision", "source", "country"],
+                                    condition=models.Q(settled_at=None), name="uniq_active_title_attempt"),
         ]
 
 

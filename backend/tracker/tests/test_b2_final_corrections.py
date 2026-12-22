@@ -1,7 +1,7 @@
 """Final B2 quota/evidence regressions; PostgreSQL and mocked providers only."""
 from tracker.tests.availability_factories import reviewed_test_sources
 from contextlib import ExitStack
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
 from django.db import connection
 from django.test import TestCase
@@ -40,7 +40,7 @@ class RunBudgetCases:
             service.refresh_content.side_effect = self.provider(slug)
 
     def provider(self, slug):
-        def fetch(movie, *, country):
+        def fetch(movie, *, country, identity_revision_id, attempt_token):
             # Real clients honour this context instead of reserving twice.
             self.assertTrue(budget_is_reserved(slug))
             self.calls.append((movie.pk, slug, country))
@@ -235,10 +235,10 @@ class SweepNegativeEvidenceTests(TestCase):
         self.record_miss()
         self.service.refresh_content.side_effect = None
         self.assertEqual(self.sweep("IT")["refreshed"], 1)
-        self.service.refresh_content.assert_called_once_with(self.movie, country="IT")
+        self.service.refresh_content.assert_called_once_with(self.movie, country="IT", identity_revision_id=ANY, attempt_token=ANY)
         self.service.refresh_content.reset_mock()
         self.assertEqual(self.sweep(user_id=2)["refreshed"], 1)
-        self.service.refresh_content.assert_called_once_with(self.series, country="NL")
+        self.service.refresh_content.assert_called_once_with(self.series, country="NL", identity_revision_id=ANY, attempt_token=ANY)
         self.assertNotIn(self.series.pk, report._permanent_miss_sources([self.movie.pk, self.series.pk], country="NL"))
 
     def test_other_source_is_not_suppressed(self):
@@ -248,7 +248,7 @@ class SweepNegativeEvidenceTests(TestCase):
         with patch.object(bulk, "AvailabilityRefreshService", return_value=other), \
              patch.object(bulk, "rate_limiter_for", return_value=RateLimiter(WM, daily_limit=None)):
             self.assertEqual(self.sweep(scopes=(WM,))["refreshed"], 1)
-        other.refresh_content.assert_called_once_with(self.movie, country="NL")
+        other.refresh_content.assert_called_once_with(self.movie, country="NL", identity_revision_id=ANY, attempt_token=ANY)
 
     def test_newer_definitive_answers_supersede_sweep_negative_and_aliases(self):
         row = self.record_miss()
@@ -271,7 +271,7 @@ class SweepNegativeEvidenceTests(TestCase):
             result = rr.process_refresh_queue(budget=1, service=self.service, limiter=self.limiter)
         self.assertEqual(result["refreshed"], 1)
         self.assertEqual(result["remaining_budget"], 0)
-        self.service.refresh_content.assert_called_once_with(self.movie, country="NL")
+        self.service.refresh_content.assert_called_once_with(self.movie, country="NL", identity_revision_id=ANY, attempt_token=ANY)
         request.refresh_from_db()
         self.assertEqual(request.status, Status.DONE)
 

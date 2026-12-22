@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, Mock, patch
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.db import connection
+from django.db import connection, transaction
 from django.test import SimpleTestCase, TestCase, TransactionTestCase
 
 from availability.services.legacy_ingest import ingest_scraped_mapping
@@ -107,7 +107,18 @@ class QuarantineCommandTests(TransactionTestCase):
         self.assertFalse(MovieIdentityAudit.objects.exists())
 
     def test_refuses_identity_drift_and_ids_outside_manifest(self):
-        Movie.objects.filter(pk=818).update(tmdb_id=99)
+        # Model a legitimate identity change so the database ownership guard
+        # remains enabled while the quarantine command sees drift from its
+        # manifest fingerprint.
+        from tracker.services.identity_revisions import (
+            capture_current_revision,
+            retire_current_revision,
+        )
+
+        with transaction.atomic():
+            retire_current_revision(self.movie)
+            Movie.objects.filter(pk=818).update(tmdb_id=99)
+            capture_current_revision(self.movie)
         with self.assertRaisesMessage(CommandError, "outside the issue #113 inventory"):
             self.run_command(999, apply=True)
         self.assertEqual(self.run_command(818)["movies"][0]["reason"], "local identity does not match the manifest")

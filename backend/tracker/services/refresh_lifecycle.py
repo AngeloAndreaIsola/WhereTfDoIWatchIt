@@ -68,6 +68,8 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
+from availability.sources import DEFAULT_SOURCE_SLUG
+
 from ..models import (
     AvailabilityRefresh,
     AvailabilityRefreshStatus,
@@ -75,6 +77,7 @@ from ..models import (
     AvailabilityResolutionReason,
     BlockedReason,
     RefreshRequest,
+    RefreshRequestOutcome,
     RefreshRequestStatus,
 )
 from .availability_report import (
@@ -474,6 +477,13 @@ def _has_unresolved_in_scope_title(
     req_qs = RefreshRequest.objects.filter(batch=refresh.batch)
     if country:
         req_qs = req_qs.filter(country=country.upper())
+
+    # A historical/mixed batch is judged only on its durable execution records.
+    # Today's available state, offers and source reasons describe the current
+    # identity, not whether a retired revision's request actually executed.
+    if any(entry.get("historical_batch") for entry in report.values()):
+        return _has_unresolved_historical_execution(report, req_qs, movie_ids)
+
     engaged = {
         (row["movie_id"], row["source"])
         for row in req_qs.values("movie_id", "source")
@@ -492,6 +502,65 @@ def _has_unresolved_in_scope_title(
                 continue
             return True
     return False
+
+
+def _has_unresolved_historical_execution(
+    report: dict, req_qs, movie_ids
+) -> bool:
+    """Whether durable batch execution left a historical scope unresolved.
+
+    Historical/mixed batches cannot use the current-classification report:
+    ``state == available`` or a current source reason can be produced by
+    today's offers and the live identity, not by the retired revision's
+    request. Every durable revision record for every source this run engaged
+    must therefore be evaluated individually. Missing evidence is treated as a
+    gap rather than falling back to current availability.
+    """
+    scope_ids = {int(movie_id) for movie_id in movie_ids}
+    engaged_sources: dict[int, set[str]] = {}
+    for movie_id, source in req_qs.values_list("movie_id", "source"):
+        if movie_id not in scope_ids:
+            continue
+        engaged_sources.setdefault(movie_id, set()).add(
+            source or DEFAULT_SOURCE_SLUG
+        )
+
+    for movie_id, sources in engaged_sources.items():
+        entry = report.get(movie_id)
+        if not entry or not entry.get("historical_batch"):
+            return True
+        execution_evidence = entry.get("execution_evidence")
+        if not isinstance(execution_evidence, dict):
+            return True
+        for source in sources:
+            source_evidence = execution_evidence.get(source)
+            if not isinstance(source_evidence, dict):
+                return True
+            revisions = source_evidence.get("revisions")
+            if not isinstance(revisions, list) or not revisions:
+                return True
+            for record in revisions:
+                if not isinstance(record, dict):
+                    return True
+                if _historical_execution_record_leaves_gap(record):
+                    return True
+    return False
+
+
+def _historical_execution_record_leaves_gap(record: dict) -> bool:
+    """Whether one durable historical revision record is not a determination."""
+    status = record.get("status")
+    if status == RefreshRequestStatus.DONE:
+        return (record.get("outcome") or "") not in (
+            _DEFINITIVE_EXECUTION_OUTCOMES
+        )
+    if status == RefreshRequestStatus.BLOCKED:
+        return (
+            record.get("blocked_reason") or ""
+        ) not in _UNINFORMATIVE_BLOCK_REASONS
+    # FAILED, PENDING, and unknown/missing statuses all leave execution
+    # undetermined. This never converts execution evidence into availability.
+    return True
 
 
 # Per-source verdicts that mean the source *answered*. `resolved` is a positive
@@ -514,6 +583,17 @@ _UNINFORMATIVE_BLOCK_REASONS = frozenset(
     {
         "policy_not_needed",
         "superseded",
+    }
+)
+
+# Durable execution outcomes that prove a historical source request ran to a
+# determination. ``OFFERS_FOUND`` is an execution fact about the retired
+# batch, never a claim about current availability.
+_DEFINITIVE_EXECUTION_OUTCOMES = frozenset(
+    {
+        RefreshRequestOutcome.OFFERS_FOUND,
+        RefreshRequestOutcome.NO_OFFER,
+        RefreshRequestOutcome.TITLE_NOT_FOUND,
     }
 )
 

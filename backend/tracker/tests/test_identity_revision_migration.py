@@ -1,5 +1,6 @@
 """Rehearse both migration boundaries against PostgreSQL, using synthetic history."""
 
+import json
 import uuid
 from datetime import timedelta
 from importlib import import_module
@@ -14,7 +15,13 @@ from availability.sources import DEFAULT_SOURCE_SLUG
 from tracker.models import Movie, MovieIdentityRevision, RefreshRequest, TitleAvailabilityCheck
 from tracker.services.availability_report import _latest_request_evidence, _permanent_miss_sources
 from tracker.services.bulk_refresh import is_stale
-from tracker.services.refresh_requests import recently_attempted, request_availability_refresh
+from tracker.services.refresh_requests import (
+    _candidate_batch,
+    legacy_scheduling_hold,
+    process_refresh_queue,
+    recently_attempted,
+    request_availability_refresh,
+)
 
 
 BEFORE = ("tracker", "0065_alter_availability_offer_type")
@@ -64,13 +71,37 @@ class RevisionMigrationTests(TransactionTestCase):
         original_requests = snapshot(Request, request_fields)
         original_checks = snapshot(Check, check_fields)
 
-        def coverage():
+        def counts(request_model, check_model):
+            return {
+                "refresh_requests": request_model.objects.count(),
+                "pending_requests": request_model.objects.filter(status="pending").count(),
+                "title_checks": check_model.objects.count(),
+            }
+
+        before_counts = counts(Request, Check)
+
+        def coverage(*, historical=False):
             return (
                 [recently_attempted(movie, DEFAULT_SOURCE_SLUG, country) for country in ("NL", "US")],
-                [DEFAULT_SOURCE_SLUG in _permanent_miss_sources([movie.pk], country)[movie.pk]
+                [DEFAULT_SOURCE_SLUG in _permanent_miss_sources([movie.pk], country, batch=batch if historical else None)[movie.pk]
                  for country in ("NL", "US")],
                 is_stale(movie, source="justwatch", country="NL", configuration={}, departures={}, now=now),
             )
+
+        def coverage_record(result):
+            return {
+                "recent_attempted": {
+                    "matches": sum(1 for value in result[0] if value),
+                    "denominator": len(result[0]),
+                    "values": list(result[0]),
+                },
+                "permanent_miss": {
+                    "matches": sum(1 for value in result[1] if value),
+                    "denominator": len(result[1]),
+                    "values": list(result[1]),
+                },
+                "is_stale": bool(result[2]),
+            }
 
         def eligible_enqueue_scopes():
             scopes = [(DEFAULT_SOURCE_SLUG, "NL"), (DEFAULT_SOURCE_SLUG, "US"), ("justwatch", "NL")]
@@ -85,17 +116,30 @@ class RevisionMigrationTests(TransactionTestCase):
                     transaction.set_rollback(True)
             return eligible
 
+        def live_rows():
+            return (
+                snapshot(RefreshRequest, [f.attname for f in RefreshRequest._meta.concrete_fields]),
+                snapshot(TitleAvailabilityCheck, [f.attname for f in TitleAvailabilityCheck._meta.concrete_fields]),
+            )
+
         # Use the actual legacy readers. Adapt the model class to the physical schema.
         with patch.object(RefreshRequest, "objects", Request.objects), patch.object(
             TitleAvailabilityCheck, "objects", Check.objects,
         ):
-            legacy = coverage()
+            legacy = coverage(historical=True)
             report = _latest_request_evidence([movie.pk], batch=batch, country="NL")
         self.assertEqual(legacy, ([True, True], [True, True], False))
+        before_coverage = coverage_record(legacy)
 
         migrate(SCHEMA)
         movie = Movie.objects.get(pk=movie.pk)
         self.assertEqual(RefreshRequest.objects.filter(identity_revision__isnull=True).count(), 5)
+        after_schema_counts = counts(RefreshRequest, TitleAvailabilityCheck)
+        schema_request_snapshot_preserved = snapshot(RefreshRequest, request_fields) == original_requests
+        schema_check_snapshot_preserved = snapshot(TitleAvailabilityCheck, check_fields) == original_checks
+        self.assertEqual(after_schema_counts, before_counts)
+        self.assertEqual(snapshot(RefreshRequest, request_fields), original_requests)
+        self.assertEqual(snapshot(TitleAvailabilityCheck, check_fields), original_checks)
         migrate(BACKFILLED)
         self.assertEqual(MovieIdentityRevision.objects.filter(origin="baseline").count(), 2)
         self.assertFalse(MovieIdentityRevision.objects.filter(movie_id=unlinked.pk, origin="baseline").exists())
@@ -103,13 +147,71 @@ class RevisionMigrationTests(TransactionTestCase):
         self.assertEqual(TitleAvailabilityCheck.objects.filter(identity_revision__origin="unknown").count(), 2)
         self.assertEqual(RefreshRequest.objects.filter(status="pending", identity_revision__origin="unknown")
                          .values_list("pk", flat=True).get(), pending.pk)
+        after_backfill_counts = counts(RefreshRequest, TitleAvailabilityCheck)
+        migration_enqueue_delta = {
+            field: after_backfill_counts[field] - before_counts[field]
+            for field in before_counts
+        }
+        backfill_request_snapshot_preserved = snapshot(RefreshRequest, request_fields) == original_requests
+        backfill_check_snapshot_preserved = snapshot(TitleAvailabilityCheck, check_fields) == original_checks
         self.assertEqual(snapshot(RefreshRequest, request_fields), original_requests)
         self.assertEqual(snapshot(TitleAvailabilityCheck, check_fields), original_checks)
-        self.assertEqual(coverage(), legacy)
-        self.assertEqual(eligible_enqueue_scopes(), [])
+        request_unknown = RefreshRequest.objects.filter(identity_revision__origin="unknown").count()
+        request_attributed = RefreshRequest.objects.filter(
+            identity_revision__origin__in=("baseline", "captured")
+        ).count()
+        request_unlinked = RefreshRequest.objects.filter(identity_revision__isnull=True).count()
+        check_unknown = TitleAvailabilityCheck.objects.filter(identity_revision__origin="unknown").count()
+        check_attributed = TitleAvailabilityCheck.objects.filter(
+            identity_revision__origin__in=("baseline", "captured")
+        ).count()
+        check_unlinked = TitleAvailabilityCheck.objects.filter(identity_revision__isnull=True).count()
+        ambiguous_pending_count = RefreshRequest.objects.filter(
+            status="pending", identity_revision__origin="unknown",
+        ).count()
+        selected_candidates = _candidate_batch(set(), DEFAULT_SOURCE_SLUG)
+        selected_candidate_ids = [row.pk for row in selected_candidates]
+        ambiguous_pending_claimed = int(pending.pk in selected_candidate_ids)
+        worker_tick_without_current_work = process_refresh_queue()
+        self.assertEqual(ambiguous_pending_count, before_counts["pending_requests"])
+        self.assertEqual(ambiguous_pending_claimed, 0)
+        self.assertIsNone(worker_tick_without_current_work)
+        self.assertEqual(RefreshRequest.objects.get(pk=pending.pk).status, "pending")
+
+        # Unknown history remains auditable but is not evidence for the current
+        # typed identity's cooldown or freshness state.
+        after_unknown_coverage = coverage()
+        self.assertEqual(after_unknown_coverage, ([False, False], [False, False], True))
+        before_probe = live_rows()
+        before_probe_counts = counts(RefreshRequest, TitleAvailabilityCheck)
+        admitted = eligible_enqueue_scopes()
+        after_admitted = live_rows()
+        after_admitted_counts = counts(RefreshRequest, TitleAvailabilityCheck)
+        self.assertEqual(admitted, [])
+        self.assertEqual(after_admitted, before_probe)
+        self.assertEqual(after_admitted_counts, before_probe_counts)
+        admitted_enqueue_delta = after_admitted_counts["refresh_requests"] - before_probe_counts["refresh_requests"]
+        admitted_check_delta = after_admitted_counts["title_checks"] - before_probe_counts["title_checks"]
+        # Shadow comparison: removing only the scheduling hold admits all three.
+        with patch("tracker.services.refresh_requests.legacy_scheduling_hold", return_value=False):
+            before_shadow = live_rows()
+            shadow = eligible_enqueue_scopes()
+            after_shadow = live_rows()
+            self.assertEqual(len(shadow), 3)
+        self.assertEqual(after_shadow, before_shadow)
+        shadow_request_delta = len(after_shadow[0]) - len(before_shadow[0])
+        print(f"BASELINE_ADMISSION eligible={len(admitted)}/3 current_evidence_only={len(shadow)}/3")
+        after_historical_coverage = coverage(historical=True)
+        self.assertEqual(after_historical_coverage[1], [True, True])
         self.assertEqual(_latest_request_evidence([movie.pk], batch=batch, country="NL"), report)
 
         baseline = MovieIdentityRevision.objects.get(movie_id=movie.pk, origin="baseline")
+        measured_scopes = [(DEFAULT_SOURCE_SLUG, "NL"), (DEFAULT_SOURCE_SLUG, "US"), ("justwatch", "NL")]
+        scheduling_holds = {
+            f"{source}:{country}": bool(legacy_scheduling_hold(movie, baseline, source, country, {}, {}))
+            for source, country in measured_scopes
+        }
+        self.assertTrue(all(scheduling_holds.values()))
         ids = snapshot(MovieIdentityRevision, ["pk", "recorded_at"])
         # Execute the backfill itself a second time, not just migrate to an applied target.
         migration = import_module("tracker.migrations.0067_backfill_identity_revisions")
@@ -119,24 +221,143 @@ class RevisionMigrationTests(TransactionTestCase):
         with patch.object(RefreshRequest, "objects", RefreshRequest.objects.filter(identity_revision=baseline)), patch.object(
             TitleAvailabilityCheck, "objects", TitleAvailabilityCheck.objects.filter(identity_revision=baseline),
         ):
-            self.assertEqual(coverage(), ([False, False], [False, False], True))
+            baseline_coverage = coverage()
+            self.assertEqual(baseline_coverage, ([False, False], [False, False], True))
             self.assertEqual(_latest_request_evidence([movie.pk], country="NL"), {})
-            self.assertEqual(eligible_enqueue_scopes(),
+            before_baseline_probe = live_rows()
+            before_baseline_counts = counts(RefreshRequest, TitleAvailabilityCheck)
+            baseline_eligible = eligible_enqueue_scopes()
+            after_baseline_probe = live_rows()
+            after_baseline_counts = counts(RefreshRequest, TitleAvailabilityCheck)
+            self.assertEqual(baseline_eligible,
                              [(DEFAULT_SOURCE_SLUG, "NL"), (DEFAULT_SOURCE_SLUG, "US"), ("justwatch", "NL")])
+            self.assertEqual(after_baseline_probe, before_baseline_probe)
+            self.assertEqual(after_baseline_counts, before_baseline_counts)
+            baseline_request_delta = after_baseline_counts["refresh_requests"] - before_baseline_counts["refresh_requests"]
+            baseline_check_delta = after_baseline_counts["title_checks"] - before_baseline_counts["title_checks"]
         self.assertEqual(RefreshRequest.objects.filter(batch=batch).count(), 4)
         self.assertEqual(RefreshRequest.objects.filter(batch=batch, completed_at__isnull=False).count(), 3)
 
         migrate(SCHEMA)
         self.assertFalse(MovieIdentityRevision.objects.exists())
         self.assertFalse(RefreshRequest.objects.filter(identity_revision__isnull=False).exists())
+        rollback_schema_request_snapshot_preserved = snapshot(RefreshRequest, request_fields) == original_requests
+        rollback_schema_check_snapshot_preserved = snapshot(TitleAvailabilityCheck, check_fields) == original_checks
         self.assertEqual(snapshot(RefreshRequest, request_fields), original_requests)
         self.assertEqual(snapshot(TitleAvailabilityCheck, check_fields), original_checks)
         migrate(BEFORE)
+        rollback_before_request_snapshot_preserved = snapshot(Request, request_fields) == original_requests
+        rollback_before_check_snapshot_preserved = snapshot(Check, check_fields) == original_checks
         self.assertEqual(snapshot(Request, request_fields), original_requests)
         self.assertEqual(snapshot(Check, check_fields), original_checks)
         migrate(BACKFILLED)
-        self.assertEqual(coverage(), legacy)
+        final_request_snapshot_preserved = snapshot(RefreshRequest, request_fields) == original_requests
+        final_check_snapshot_preserved = snapshot(TitleAvailabilityCheck, check_fields) == original_checks
+        self.assertEqual(coverage(), ([False, False], [False, False], True))
         self.assertEqual(MovieIdentityRevision.objects.get(movie_id=series.pk, origin="baseline").content_type, "series")
+
+        evidence = {
+            "schema": "identity_revision_migration_evidence_r2",
+            "historical_preservation": {
+                "before": before_counts,
+                "after_schema": after_schema_counts,
+                "after_backfill": after_backfill_counts,
+                "snapshot_preserved": {
+                    "schema_requests": schema_request_snapshot_preserved,
+                    "schema_checks": schema_check_snapshot_preserved,
+                    "backfill_requests": backfill_request_snapshot_preserved,
+                    "backfill_checks": backfill_check_snapshot_preserved,
+                    "rollback_schema_requests": rollback_schema_request_snapshot_preserved,
+                    "rollback_schema_checks": rollback_schema_check_snapshot_preserved,
+                    "rollback_before_requests": rollback_before_request_snapshot_preserved,
+                    "rollback_before_checks": rollback_before_check_snapshot_preserved,
+                    "final_backfill_requests": final_request_snapshot_preserved,
+                    "final_backfill_checks": final_check_snapshot_preserved,
+                },
+                "unplanned_enqueue_from_migration": migration_enqueue_delta,
+            },
+            "current_revision_evidence_coverage": {
+                "before": {
+                    "label": "legacy_coverage_proxy_pre_migration",
+                    **before_coverage,
+                },
+                "after": {
+                    "unknown": {
+                        **coverage_record(after_unknown_coverage),
+                        "requests": request_unknown,
+                        "title_checks": check_unknown,
+                        "request_denominator": before_counts["refresh_requests"],
+                        "title_check_denominator": before_counts["title_checks"],
+                    },
+                    "attributed": {
+                        **coverage_record(baseline_coverage),
+                        "requests": request_attributed,
+                        "title_checks": check_attributed,
+                        "request_denominator": before_counts["refresh_requests"],
+                        "title_check_denominator": before_counts["title_checks"],
+                    },
+                    "unlinked": {
+                        "requests": request_unlinked,
+                        "title_checks": check_unlinked,
+                    },
+                },
+            },
+            "ambiguous_pending": {
+                "before_pending": before_counts["pending_requests"],
+                "after_backfill_total_pending": after_backfill_counts["pending_requests"],
+                "after_backfill_unknown_pending": ambiguous_pending_count,
+                "worker_denominator": ambiguous_pending_count,
+                "worker_selected": len(selected_candidate_ids),
+                "worker_claimed": ambiguous_pending_claimed,
+                "worker_tick_returned_work": worker_tick_without_current_work is not None,
+                "preserved_pending": bool(RefreshRequest.objects.filter(
+                    pk=pending.pk, status="pending", identity_revision__origin="unknown",
+                ).exists()),
+            },
+            "eligible_refresh_scopes": {
+                "after_unknown_history": {
+                    "eligible": len(admitted),
+                    "denominator": len(measured_scopes),
+                    "values": [list(scope) for scope in admitted],
+                    "probe_request_delta": admitted_enqueue_delta,
+                    "probe_check_delta": admitted_check_delta,
+                },
+                "shadow_without_legacy_hold": {
+                    "eligible": len(shadow),
+                    "denominator": len(measured_scopes),
+                    "values": [list(scope) for scope in shadow],
+                    "probe_request_delta": shadow_request_delta,
+                },
+                "baseline_attributed_scope_probe": {
+                    "eligible": len(baseline_eligible),
+                    "denominator": len(measured_scopes),
+                    "values": [list(scope) for scope in baseline_eligible],
+                    "probe_request_delta": baseline_request_delta,
+                    "probe_check_delta": baseline_check_delta,
+                },
+            },
+            "permanent_miss_scheduling_holds": {
+                "unknown_historical_evidence": {
+                    "matches": sum(1 for value in after_historical_coverage[1] if value),
+                    "denominator": len(after_historical_coverage[1]),
+                    "values": list(after_historical_coverage[1]),
+                },
+                "current_revision_evidence": {
+                    "matches": sum(1 for value in after_unknown_coverage[1] if value),
+                    "denominator": len(after_unknown_coverage[1]),
+                    "values": list(after_unknown_coverage[1]),
+                },
+                "current_availability_stale": bool(after_unknown_coverage[2]),
+                "legacy_scheduling_holds": {
+                    "held": sum(1 for value in scheduling_holds.values() if value),
+                    "denominator": len(scheduling_holds),
+                    "values": scheduling_holds,
+                },
+            },
+        }
+        print("REVISION_MIGRATION_EVIDENCE " + json.dumps(
+            evidence, sort_keys=True, separators=(",", ":"),
+        ))
 
 
 class RevisionConstraintsTests(TestCase):
@@ -192,11 +413,9 @@ class RevisionConstraintsTests(TestCase):
         unknown = MovieIdentityRevision.objects.create(movie=self.movie, origin="unknown")
         scope = dict(movie=self.movie, source="justwatch", country="NL")
         pending = RefreshRequest.objects.create(**scope, identity_revision=unknown, batch=uuid.uuid4())
-        with self.assertRaises(IntegrityError), transaction.atomic():
-            RefreshRequest.objects.create(**scope, identity_revision=self.original)
-        pending.settle("blocked", blocked_reason="superseded")
         replacement = RefreshRequest.objects.create(**scope, identity_revision=self.original)
         self.assertNotEqual(pending.pk, replacement.pk)
+        self.assertTrue(pending.is_terminal is False)
         self.assertEqual(unknown.refresh_requests.get().batch, pending.batch)
 
     def test_cross_movie_and_cross_type_attribution_rejected(self):
@@ -234,9 +453,10 @@ class RevisionConstraintsTests(TestCase):
 
     def test_colliding_legacy_alias_preserves_history_in_callers_transaction(self):
         batch = uuid.uuid4()
-        alias = RefreshRequest.objects.create(movie=self.movie, country="", batch=batch,
+        alias = RefreshRequest.objects.create(movie=self.movie, identity_revision=self.original, country="", batch=batch,
                                               attempts=2, last_error="retry detail")
-        winner = RefreshRequest.objects.create(movie=self.movie, source=DEFAULT_SOURCE_SLUG, country="NL")
+        winner = RefreshRequest.objects.create(movie=self.movie, identity_revision=self.original,
+                                              source=DEFAULT_SOURCE_SLUG, country="NL")
         with transaction.atomic():
             selected = request_availability_refresh(self.movie, source=DEFAULT_SOURCE_SLUG, country="NL",
                                                     source_configuration={}, if_stale=False)

@@ -47,6 +47,7 @@ from ..models import (
     AvailabilityRefreshSource,
     AvailabilityRefreshStatus,
     Movie,
+    MovieIdentityRevision,
     RefreshRequest,
     RefreshRequestOutcome,
     RefreshRequestStatus,
@@ -254,17 +255,189 @@ def _catalogue_slugs() -> list[str]:
     )
 
 
-def _latest_request_evidence(movie_ids: list[int], batch=None, country: str | None = None) -> dict[int, dict[str, dict]]:
+def _current_identity_scope(rows):
+    """Restrict request/check rows to live, non-unknown revision ownership."""
+    from .identity_revisions import current_evidence
+
+    return current_evidence(rows).exclude(
+        identity_revision__origin=MovieIdentityRevision.Origin.UNKNOWN
+    )
+
+
+def _request_evidence_scope(movie_ids, batch, *, current_only: bool = False):
+    rows = RefreshRequest.objects.filter(movie_id__in=movie_ids)
+    if batch is not None:
+        rows = rows.filter(batch=batch)
+        if not current_only:
+            return rows
+    return _current_identity_scope(rows)
+
+
+def _batch_is_historical(movie_ids, batch) -> bool:
+    """Whether a batch contains any evidence outside the current identity.
+
+    A batch is historical/mixed if at least one of its request rows belongs to
+    a retired revision, an unknown/missing revision, or a revision whose typed
+    identity (movie/series + TMDb id) no longer matches the live ``Movie``.
+    Such rows stay durable execution evidence, but must never be combined with
+    current offers, title signals, freshness, permanent misses or quota.
+
+    Detection deliberately ignores the country filter: a batch that crossed a
+    revision boundary remains historical even when the report is narrowed to
+    one market. A batch with no rows in scope is treated as current-only so
+    existing empty/current-batch behaviour is unchanged.
+    """
+    if batch is None:
+        return False
+    rows = RefreshRequest.objects.filter(movie_id__in=movie_ids, batch=batch)
+    current_ids = set(_current_identity_scope(rows).values_list("pk", flat=True))
+    return rows.exclude(pk__in=current_ids).exists()
+
+
+def _execution_request_evidence(
+    movie_ids, batch, country: str | None = None
+) -> dict[int, dict[str, dict]]:
+    """Durable request outcomes for a historical/mixed batch.
+
+    This is deliberately separate from current availability. It keeps the
+    newest row per ``(movie, source, revision identity, country)`` so retired
+    revisions are retained instead of being filtered out by
+    ``current_evidence``. Each record carries its revision id and typed
+    identity and marks offers as unknown (``None``): ``Offer``/signals/
+    freshness are current-store state and there is no historical offer
+    snapshot to fabricate.
+    """
+    movie_identity = {
+        mid: (tmdb_id, content_type or "movie")
+        for mid, tmdb_id, content_type in Movie.objects.filter(
+            id__in=movie_ids
+        ).values_list("id", "tmdb_id", "content_type")
+    }
+    qs = _request_evidence_scope(movie_ids, batch, current_only=False)
+    if country is not None:
+        qs = qs.filter(country=country.upper())
+
+    newest: dict[tuple, tuple] = {}
+    for (
+        movie_id,
+        src,
+        status,
+        blocked_reason,
+        outcome,
+        requested_at,
+        completed_at,
+        pk,
+        row_country,
+        revision_id,
+        revision_movie_id,
+        revision_tmdb_id,
+        revision_content_type,
+        revision_retired_at,
+        revision_origin,
+    ) in qs.values_list(
+        "movie_id",
+        "source",
+        "status",
+        "blocked_reason",
+        "outcome",
+        "requested_at",
+        "completed_at",
+        "id",
+        "country",
+        "identity_revision_id",
+        "identity_revision__movie_id",
+        "identity_revision__tmdb_id",
+        "identity_revision__content_type",
+        "identity_revision__retired_at",
+        "identity_revision__origin",
+    ).iterator():
+        source = src or DEFAULT_SOURCE_SLUG
+        country_key = (row_country or "").upper()
+        key = (
+            movie_id,
+            source,
+            revision_id,
+            revision_movie_id,
+            revision_tmdb_id,
+            revision_content_type,
+            country_key,
+        )
+        candidate = (requested_at, pk)
+        prev = newest.get(key)
+        if prev is None or candidate > prev[0]:
+            newest[key] = (
+                candidate,
+                {
+                    "movie_id": movie_id,
+                    "source": source,
+                    "status": status,
+                    "blocked_reason": blocked_reason or "",
+                    "outcome": outcome or "",
+                    "requested_at": requested_at,
+                    "completed_at": completed_at,
+                    "request_id": pk,
+                    "country": country_key,
+                    "identity_revision_id": revision_id,
+                    "revision_id": revision_id,
+                    "revision_movie_id": revision_movie_id,
+                    "tmdb_id": revision_tmdb_id,
+                    "content_type": revision_content_type,
+                    "typed_identity": {
+                        "tmdb_id": revision_tmdb_id,
+                        "content_type": revision_content_type,
+                    },
+                    "revision_origin": revision_origin or "",
+                    "revision_retired_at": revision_retired_at,
+                    "is_current_identity": bool(
+                        revision_id is not None
+                        and revision_movie_id == movie_id
+                        and revision_retired_at is None
+                        and revision_origin != "unknown"
+                        and (revision_tmdb_id, revision_content_type)
+                        == movie_identity.get(movie_id)
+                    ),
+                    # Historical offers are unknowable from durable request
+                    # rows; never fabricate a snapshot from today's Offer store.
+                    "offers": None,
+                    "offers_known": False,
+                },
+            )
+
+    grouped: dict[int, dict[str, list[dict]]] = defaultdict(lambda: defaultdict(list))
+    for (movie_id, source, *_rest), (_candidate, record) in newest.items():
+        grouped[movie_id][source].append(record)
+
+    out: dict[int, dict[str, dict]] = {}
+    for movie_id, per_source in grouped.items():
+        out[movie_id] = {}
+        for source, records in per_source.items():
+            records.sort(key=lambda r: (r["requested_at"], r["request_id"]))
+            latest = dict(records[-1])
+            latest["revisions"] = [dict(r) for r in records]
+            out[movie_id][source] = latest
+    return out
+
+
+def _latest_request_evidence(
+    movie_ids: list[int],
+    batch=None,
+    country: str | None = None,
+    *,
+    current_only: bool = False,
+) -> dict[int, dict[str, dict]]:
     """Structured newest-row evidence per (movie, source).
 
     Returns ``{movie_id: {source: {status, blocked_reason, outcome,
     requested_at, request_id}}}``. Reuses the single-query newest-row
     algorithm. ``_terminal_status_evidence`` is a compatibility wrapper.
+
+    ``current_only`` is used by the current-classification half of a
+    historical/mixed batch report so retired/unknown-revision rows can never
+    feed current offers, signals, freshness, permanent misses or quota. The
+    default retains all batch rows for durable execution and source progress.
     """
     newest: dict[int, dict[str, tuple]] = defaultdict(dict)
-    qs = RefreshRequest.objects.filter(movie_id__in=movie_ids)
-    if batch is not None:
-        qs = qs.filter(batch=batch)
+    qs = _request_evidence_scope(movie_ids, batch, current_only=current_only)
     if country is not None:
         qs = qs.filter(country=country.upper())
     for movie_id, src, status, blocked_reason, outcome, requested_at, pk in qs.values_list(
@@ -330,7 +503,11 @@ def _terminal_status_by_source(
     return by_source
 
 
-def _permanent_miss_sources(movie_ids: list[int], country: str | None = None) -> dict[int, set[str]]:
+def _permanent_miss_sources(
+    movie_ids: list[int], country: str | None = None, *,
+    identity_revision_ids: dict[int, int | None] | None = None, batch=None,
+    current_only: bool = False,
+) -> dict[int, set[str]]:
     """``{movie_id: {source}}`` where a title is a *permanent* upstream 404.
 
     ``UpstreamTitleNotFound`` is the one terminal error that must never be
@@ -338,11 +515,19 @@ def _permanent_miss_sources(movie_ids: list[int], country: str | None = None) ->
     honest reason is ``title_not_found`` and no amount of quota or patience
     changes it. Recognising the exception by its name (rather than any 404)
     is what keeps a transient network 404 from being written off forever.
+
+    ``current_only`` defaults to ``False`` so an explicit historical batch can
+    still expose durable permanent outcomes for audit and migration. Current
+    classification must explicitly request ``current_only=True``.
     """
     out: dict[int, set[str]] = defaultdict(set)
-    # Collect permanent-miss candidates with their ordering key.
+    # Collect permanent-miss candidates with their ordering key. Retired or
+    # unknown-revision rows are excluded only when the caller asks for
+    # current-only evidence; historical batches retain them as durable audit.
     candidates: list[tuple[int, str, object, int, str | None]] = []
-    qs = RefreshRequest.objects.filter(movie_id__in=movie_ids)
+    qs = _request_evidence_scope(movie_ids, batch, current_only=current_only)
+    if identity_revision_ids is not None:
+        qs = qs.filter(identity_revision_id__in=identity_revision_ids.values())
     if country is not None:
         qs = qs.filter(country=country.upper())
     for movie_id, src, status, outcome, last_error, requested_at, pk, row_country in qs.values_list(
@@ -361,9 +546,7 @@ def _permanent_miss_sources(movie_ids: list[int], country: str | None = None) ->
 
     # Build max (requested_at, pk) among DONE rows per (movie, source, country).
     done_max: dict[tuple[int, str, str | None], tuple] = {}
-    qs2 = RefreshRequest.objects.filter(movie_id__in=movie_ids, status=RefreshRequestStatus.DONE)
-    if country is not None:
-        qs2 = qs2.filter(country=country.upper())
+    qs2 = qs.filter(status=RefreshRequestStatus.DONE)
     for movie_id, src, outcome, requested_at, pk, row_country in qs2.values_list(
         "movie_id", "source", "outcome", "requested_at", "id", "country"
     ).iterator():
@@ -569,7 +752,10 @@ def _title_availability_signals(movie_ids: list[int], country: str | None = None
     return out
 
 
-def _last_attempted_per_source(movie_ids: list[int], batch=None, country: str | None = None) -> dict[tuple[int, str], object]:
+def _last_attempted_per_source(
+    movie_ids: list[int], batch=None, country: str | None = None, *,
+    current_only: bool = False,
+) -> dict[tuple[int, str], object]:
     """``{(movie_id, source): when the source last touched this title}``.
 
     Distinct from :func:`_last_checked_per_source`, which reads
@@ -593,6 +779,10 @@ def _last_attempted_per_source(movie_ids: list[int], batch=None, country: str | 
     ``completed_at`` where the row finished, since that is the moment the
     answer arrived. A still-pending row falls back to ``requested_at``, which
     is the honest "we queued this and have not had an answer yet".
+
+    ``current_only`` defaults to ``False`` so an explicit historical batch can
+    still retain durable attempt history. Current classification must
+    explicitly request ``current_only=True``.
     """
     by_tmdb: dict[int, list[int]] = defaultdict(list)
     for movie_id, tmdb_id in _movie_tmdb_map(movie_ids).items():
@@ -600,9 +790,7 @@ def _last_attempted_per_source(movie_ids: list[int], batch=None, country: str | 
             by_tmdb[tmdb_id].append(movie_id)
 
     newest: dict[tuple[int, str], tuple[object, int | None]] = {}
-    qs = RefreshRequest.objects.filter(movie_id__in=movie_ids)
-    if batch is not None:
-        qs = qs.filter(batch=batch)
+    qs = _request_evidence_scope(movie_ids, batch, current_only=current_only)
     if country is not None:
         qs = qs.filter(country=country.upper())
     for movie_id, src, requested_at, completed_at, pk in qs.values_list(
@@ -619,6 +807,7 @@ def _last_attempted_per_source(movie_ids: list[int], batch=None, country: str | 
             movie_id__in=movie_ids, tmdb_id=F("movie__tmdb_id"),
             content_type=F("movie__content_type"),
         )
+        checks = _current_identity_scope(checks)
         if country is not None:
             checks = checks.filter(country=country.upper())
         for movie_id, source, attempted in checks.values_list("movie_id", "source", "last_attempted_at"):
@@ -832,20 +1021,42 @@ def title_source_report(movie_ids, batch=None, country: str | None = None) -> di
     title_slugs = _title_level_slugs()
     # Request evidence is market provenance. A scoped report may use only
     # exact-country rows; blank historical rows are intentionally unknown.
-    evidence = _latest_request_evidence(movie_ids, batch=batch, country=country)
-    permanent = _permanent_miss_sources(movie_ids, country=country)
+    #
+    # Current classification is always built from current-identity evidence:
+    # a historical/mixed batch keeps its durable request outcomes in a
+    # separate execution-evidence field, never mixed with today's offers,
+    # signals, freshness, permanent misses or quota.
+    historical_batch = _batch_is_historical(movie_ids, batch)
+    # Historical execution remains scoped to the requested batch, while the
+    # current classification uses the live revision's latest evidence regardless
+    # of whether its requests happened to belong to that historical batch.
+    current_batch = None if historical_batch else batch
+    evidence = _latest_request_evidence(
+        movie_ids, batch=current_batch, country=country, current_only=True
+    )
+    execution_evidence = (
+        _execution_request_evidence(movie_ids, batch=batch, country=country)
+        if historical_batch
+        else {}
+    )
+    permanent = _permanent_miss_sources(
+        movie_ids, country=country, batch=current_batch, current_only=True
+    )
     offers_by_source, active_offer_movies = _active_offers_by_source(movie_ids, country=country)
     providers = _offered_providers(movie_ids, country=country)
     offer_counts = _active_offer_count(movie_ids, country=country)
     signals_by_movie = _title_availability_signals(movie_ids, country=country)
     last_checked = _last_checked_per_source(movie_ids, country=country)
-    last_attempted = _last_attempted_per_source(movie_ids, batch=batch, country=country)
+    last_attempted = _last_attempted_per_source(
+        movie_ids, batch=current_batch, country=country, current_only=True
+    )
     blocked = {s: (source_quota(s) or {}) for s in title_slugs}
     exhausted = {s for s, q in blocked.items() if q.get("exhausted")}
 
     report: dict[int, dict] = {}
     for movie_id in movie_ids:
         per_src = evidence.get(movie_id, {})
+        execution_per_source = execution_evidence.get(movie_id, {})
         offer_sources = offers_by_source.get(movie_id, set())
         # A source that *produced an offer* has answered, whatever kind of
         # source it is. Catalogue-driven collectors and aggregators cannot be
@@ -870,46 +1081,52 @@ def title_source_report(movie_ids, batch=None, country: str | None = None) -> di
                 blocked_reason=info.get("blocked_reason"),
                 outcome=info.get("outcome"),
             )
-            src_rows.append(
-                {
-                    "source": slug,
-                    "label": source_label(slug),
-                    "tier": source_tier(slug),
-                    "role": _role_value(slug),
-                    "kind": "title",
-                    "status": status_out,
-                    "reason": reason,
-                    "blocked_reason": info.get("blocked_reason", ""),
-                    "available": reason == AvailabilityResolutionReason.RESOLVED,
-                    # Two separate stamps. `checked_at` needs an *answer*
-                    # (Offer.last_seen), `last_attempted_at` only needs an
-                    # attempt (any request row). A completed no-offer check has
-                    # the second and not the first; a quota-blocked source has
-                    # neither, and displaying "never" next to it would imply we
-                    # ignored the title rather than ran out of budget.
-                    "checked_at": last_checked.get((movie_id, slug)),
-                    "last_attempted_at": last_attempted.get((movie_id, slug)),
-                }
-            )
+            row = {
+                "source": slug,
+                "label": source_label(slug),
+                "tier": source_tier(slug),
+                "role": _role_value(slug),
+                "kind": "title",
+                "status": status_out,
+                "reason": reason,
+                "blocked_reason": info.get("blocked_reason", ""),
+                "available": reason == AvailabilityResolutionReason.RESOLVED,
+                # Two separate stamps. `checked_at` needs an *answer*
+                # (Offer.last_seen), `last_attempted_at` only needs an
+                # attempt (any request row). A completed no-offer check has
+                # the second and not the first; a quota-blocked source has
+                # neither, and displaying "never" next to it would imply we
+                # ignored the title rather than ran out of budget.
+                "checked_at": last_checked.get((movie_id, slug)),
+                "last_attempted_at": last_attempted.get((movie_id, slug)),
+            }
+            if historical_batch:
+                row["execution"] = execution_per_source.get(slug)
+                row["execution_evidence"] = execution_per_source.get(slug)
+                row["historical_batch"] = True
+            src_rows.append(row)
         for slug in out_of_band:
-            src_rows.append(
-                {
-                    "source": slug,
-                    "label": source_label(slug),
-                    "tier": source_tier(slug),
-                    "role": _role_value(slug),
-                    # A catalogue/aggregated source is not a per-title check
-                    # even when it has answered this title; the distinction is
-                    # what stops a reader assuming it can be re-queried.
-                    "kind": "catalogue" if source_tier(slug) == 2 else "aggregated",
-                    "status": "completed",
-                    "reason": AvailabilityResolutionReason.RESOLVED,
-                    "blocked_reason": (per_src.get(slug) or {}).get("blocked_reason", ""),
-                    "available": True,
-                    "checked_at": last_checked.get((movie_id, slug)),
-                    "last_attempted_at": last_attempted.get((movie_id, slug)),
-                }
-            )
+            row = {
+                "source": slug,
+                "label": source_label(slug),
+                "tier": source_tier(slug),
+                "role": _role_value(slug),
+                # A catalogue/aggregated source is not a per-title check
+                # even when it has answered this title; the distinction is
+                # what stops a reader assuming it can be re-queried.
+                "kind": "catalogue" if source_tier(slug) == 2 else "aggregated",
+                "status": "completed",
+                "reason": AvailabilityResolutionReason.RESOLVED,
+                "blocked_reason": (per_src.get(slug) or {}).get("blocked_reason", ""),
+                "available": True,
+                "checked_at": last_checked.get((movie_id, slug)),
+                "last_attempted_at": last_attempted.get((movie_id, slug)),
+            }
+            if historical_batch:
+                row["execution"] = execution_per_source.get(slug)
+                row["execution_evidence"] = execution_per_source.get(slug)
+                row["historical_batch"] = True
+            src_rows.append(row)
 
         state, reason = classify_title(src_rows)
         resolved_rows = [
@@ -940,7 +1157,7 @@ def title_source_report(movie_ids, batch=None, country: str | None = None) -> di
             if s["provider"] and s["trusted"]
         )
 
-        report[movie_id] = {
+        entry = {
             "state": state,
             "evidence": evidence_class,
             "offer_count": offer_count,
@@ -951,6 +1168,15 @@ def title_source_report(movie_ids, batch=None, country: str | None = None) -> di
             "resolved_sources": [r["source"] for r in resolved_rows],
             "unresolved_sources": [r["source"] for r in gap_rows],
         }
+        if historical_batch:
+            # The durable execution evidence is deliberately a sibling of the
+            # current classification, not an input to it. It retains retired
+            # revisions and their request outcomes, carries revision/typed
+            # identity, and leaves historical offers unknown (None).
+            entry["execution_evidence"] = execution_per_source
+            entry["request_evidence"] = execution_per_source
+            entry["historical_batch"] = True
+        report[movie_id] = entry
     return report
 
 
@@ -993,6 +1219,7 @@ def source_progress(movie_ids, batch=None, country: str | None = None) -> list[d
     if not movie_ids:
         return []
     title_slugs = _title_level_slugs()
+    historical_batch = _batch_is_historical(movie_ids, batch)
     terminal = _terminal_status_by_source(movie_ids, batch=batch, country=country)
 
     rows: list[dict] = []
@@ -1013,14 +1240,22 @@ def source_progress(movie_ids, batch=None, country: str | None = None) -> list[d
         blocked = sum(
             1 for s in by_status.values() if s == RefreshRequestStatus.BLOCKED
         )
-        quota = source_quota(slug)
-        produced_qs = Offer.objects.filter(
-            tmdb_id__in=Movie.objects.filter(id__in=movie_ids).values("tmdb_id"),
-            source__slug=slug,
-        )
-        if country:
-            produced_qs = produced_qs.filter(country__code=country.upper())
-        produced = produced_qs.count()
+        if historical_batch:
+            # A historical/mixed batch may only report durable execution
+            # evidence. Offers and quota are live current-store facts: showing
+            # them beside historical requests would claim current availability
+            # as historical output, or let live quota explain old rows.
+            quota = None
+            produced = None
+        else:
+            quota = source_quota(slug)
+            produced_qs = Offer.objects.filter(
+                tmdb_id__in=Movie.objects.filter(id__in=movie_ids).values("tmdb_id"),
+                source__slug=slug,
+            )
+            if country:
+                produced_qs = produced_qs.filter(country__code=country.upper())
+            produced = produced_qs.count()
 
         if total == 0:
             status = "not_applicable"
@@ -1044,29 +1279,32 @@ def source_progress(movie_ids, batch=None, country: str | None = None) -> list[d
             status = "completed"
             reason = ""
 
-        rows.append(
-            {
-                "source": slug,
-                "label": source_label(slug),
-                "tier": source_tier(slug),
-                "role": _role_value(slug),
-                "kind": "title",
-                "status": status,
-                "reason": reason,
-                "total": total,
-                "completed": done + failed,
-                "successful": done,
-                "failed": failed,
-                "unknown": 0,
-                "queued": pending,
-                # Deliberately not folded into `completed`: `done + failed` means
-                # "the source was consulted", and a blocked row is precisely
-                # not that. The panel will show the two separately.
-                "blocked": blocked,
-                "offers": produced,
-                "quota": quota,
-            }
-        )
+        row = {
+            "source": slug,
+            "label": source_label(slug),
+            "tier": source_tier(slug),
+            "role": _role_value(slug),
+            "kind": "title",
+            "status": status,
+            "reason": reason,
+            "total": total,
+            "completed": done + failed,
+            "successful": done,
+            "failed": failed,
+            "unknown": 0,
+            "queued": pending,
+            # Deliberately not folded into `completed`: `done + failed` means
+            # "the source was consulted", and a blocked row is precisely
+            # not that. The panel will show the two separately.
+            "blocked": blocked,
+            "offers": produced,
+            "quota": quota,
+        }
+        if historical_batch:
+            row["historical_batch"] = True
+            row["offers_known"] = False
+            row["quota_known"] = False
+        rows.append(row)
     return rows
 
 
@@ -1191,7 +1429,10 @@ def build_run_summary(movie_ids, batch=None, country: str | None = None) -> dict
     collectors = catalogue_progress()
     report = title_source_report(movie_ids, batch=batch, country=country)
     states = Counter(entry["state"] for entry in report.values())
-    return {
+    historical_batch = any(
+        entry.get("historical_batch") for entry in report.values()
+    )
+    summary = {
         "sources": sources,
         "collectors": collectors,
         "totals": {
@@ -1217,6 +1458,15 @@ def build_run_summary(movie_ids, batch=None, country: str | None = None) -> dict
             for mid, e in report.items()
         },
     }
+    if historical_batch:
+        # Durable execution evidence is surfaced separately from current
+        # classification; the headline totals above describe current evidence.
+        summary["historical_batch"] = True
+        summary["execution_evidence"] = {
+            mid: entry.get("execution_evidence", {})
+            for mid, entry in report.items()
+        }
+    return summary
 
 
 def stale_failure_breakdown(movie_ids, country: str | None = None) -> dict:
@@ -1226,7 +1476,7 @@ def stale_failure_breakdown(movie_ids, country: str | None = None) -> dict:
     title-not-found or a retryable error behind their current blocker. A
     permanent miss is the one that matters: it means waiting will not help.
     """
-    newest = _terminal_status_evidence(movie_ids)
+    newest = _terminal_status_evidence(movie_ids, country=country)
     unknown_ids = [
         mid for mid, e in title_source_report(movie_ids, country=country).items()
         if e["state"] == TitleAvailabilityState.UNKNOWN
@@ -1234,9 +1484,10 @@ def stale_failure_breakdown(movie_ids, country: str | None = None) -> dict:
     if not unknown_ids:
         return {"permanent": 0, "transient": 0}
     counts = {"permanent": 0, "transient": 0}
-    for movie_id, source, status, outcome, err in RefreshRequest.objects.filter(
-        movie_id__in=unknown_ids,
-    ).values_list("movie_id", "source", "status", "outcome", "last_error"):
+    rows = _request_evidence_scope(unknown_ids, None)
+    if country is not None:
+        rows = rows.filter(country=country.upper())
+    for movie_id, source, status, outcome, err in rows.values_list("movie_id", "source", "status", "outcome", "last_error"):
         current = newest.get(movie_id, {}).get(source or DEFAULT_SOURCE_SLUG)
         if current == status:
             continue  # already the headline; not stale

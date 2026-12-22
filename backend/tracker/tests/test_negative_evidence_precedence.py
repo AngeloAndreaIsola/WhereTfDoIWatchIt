@@ -1,7 +1,7 @@
 """Database-backed regression tests for B2.3b negative-evidence precedence."""
 
 import uuid
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
 from django.db import connection
 from django.test import TestCase
@@ -18,6 +18,7 @@ from tracker.models import (
 from tracker.services import availability_report as ar
 from tracker.services import refresh_requests as rr, source_policy
 from tracker.services.bulk_refresh import BulkRefreshSummary
+from tracker.services.identity_revisions import current_revision
 from tracker.tests.availability_factories import local_offer
 from tracker.tests.test_refresh_source_policy_drain import unlimited
 
@@ -259,7 +260,7 @@ class NegativeEvidencePrecedenceDbTests(TestCase):
             decision = source_policy.decide_sources_for_title(entry, applicable_slugs=["justwatch", "streaming_availability"])
             self.assertIn("streaming_availability", decision["allowed_sources"])
             rr._drain_one(request, summary=summary, service=service, limiter=unlimited(), rate_limit_hit=False)
-        service.refresh_content.assert_called_once_with(movie, country="NL")
+        service.refresh_content.assert_called_once_with(movie, country="NL", identity_revision_id=ANY, attempt_token=ANY)
         request.refresh_from_db()
         self.assertEqual(request.status, RefreshRequestStatus.DONE)
         self.assertEqual(summary.skipped_policy_gated, 0)
@@ -268,7 +269,7 @@ class NegativeEvidencePrecedenceDbTests(TestCase):
         self.assertEqual(connection.vendor, "postgresql", "Query measurements require isolated PostgreSQL")
         movies = [make_movie(1000 + i) for i in range(200)]
         RefreshRequest.objects.bulk_create([
-            RefreshRequest(movie=movie, source="streaming_availability", country="NL",
+            RefreshRequest(movie=movie, identity_revision=current_revision(movie), source="streaming_availability", country="NL",
                 status=RefreshRequestStatus.DONE, outcome=RefreshRequestOutcome.TITLE_NOT_FOUND)
             for movie in movies
         ])
@@ -319,14 +320,17 @@ class NegativeEvidencePrecedenceDbTests(TestCase):
     def test_worker_query_growth_for_1_100_200_titles(self):
         self.assertEqual(connection.vendor, "postgresql")
         movies = [make_movie(2000 + i) for i in range(200)]
+        revisions = {movie.pk: current_revision(movie) for movie in movies}
         RefreshRequest.objects.bulk_create([
-            RefreshRequest(movie=movie, source="streaming_availability", country="NL",
+            RefreshRequest(movie=movie, identity_revision=revisions[movie.pk],
+                source="streaming_availability", country="NL",
                 status=RefreshRequestStatus.DONE, outcome=RefreshRequestOutcome.TITLE_NOT_FOUND)
             for movie in movies
         ])
         for size in (1, 100, 200):
             RefreshRequest.objects.bulk_create([
-                RefreshRequest(movie=movie, source="streaming_availability", country="NL", priority=RefreshPriority.STALE)
+                RefreshRequest(movie=movie, identity_revision=revisions[movie.pk],
+                    source="streaming_availability", country="NL", priority=RefreshPriority.STALE)
                 for movie in movies[:size]
             ])
             service = MagicMock()
@@ -336,7 +340,12 @@ class NegativeEvidencePrecedenceDbTests(TestCase):
                     rr.drain_refresh_requests(summary=summary, service=service, limiter=unlimited())
             service.refresh_content.assert_not_called()
             self.assertEqual(summary.skipped_upstream_missing, size)
-            self.assertLessEqual(len(measured), size + 6)
+            # A preflight adds a savepoint, a Movie lock, a new snapshot of
+            # pending/unclaimed ownership after the lock, and the release.
+            fenced = [q for q in measured if q["sql"].startswith(("SAVEPOINT", "RELEASE SAVEPOINT"))
+                      or "FOR UPDATE" in q["sql"] or 'NOT EXISTS' in q["sql"] and 'titlerefreshattempt' in q["sql"]]
+            self.assertEqual(len(fenced), 4 * size)
+            self.assertLessEqual(len(measured) - len(fenced), size + 6)
             print(f"NEGATIVE_WORKER_QUERIES titles={size} total={len(measured)} basis=mocked_freshness_and_unlimited_budgets")
 
 

@@ -1,11 +1,11 @@
 from django.test import TestCase
-from django.utils import timezone
 
 from availability.domain.enums import ContentType, MatchMethod
 from availability.models import ContentMapping, Country, Offer, ProviderContent, Source
 from availability.services.refresh import EXTERNAL_ID_CONFIDENCE, AvailabilityRefreshService
 from availability.sources import ContentRequest
-from tracker.models import Movie, Provider, ProviderCategory, TitleAvailabilityCheck
+from tracker.models import Movie, Provider, ProviderCategory
+from tracker.services.title_availability_cache import record_title_attempt, record_title_completion
 from tracker.services.availability_reads import get_title_offer_evidence
 
 from . import aggregator_fixtures as fx
@@ -37,19 +37,12 @@ class JustWatchSeasonIdentityTests(TestCase):
             fx.FakeResponse(payload=fx.envelope({"popularTitles": {"edges": fx.edges(show)}})),
             fx.FakeResponse(payload=fx.envelope({"node": {"seasons": list(seasons)}})),
         ])
-        started = timezone.now()
+        attempt = record_title_attempt(self.series, "justwatch", "NL")
         result = AvailabilityRefreshService(source=source_with(post)).refresh_content(
-            self.series, country="NL",
+            self.series, country="NL", identity_revision_id=attempt.identity_revision_id,
+            attempt_token=attempt.pk,
         )
-        if result.sync_runs:
-            TitleAvailabilityCheck.objects.update_or_create(
-                movie=self.series, country="NL", source="justwatch",
-                defaults={
-                    "tmdb_id": self.series.tmdb_id, "content_type": self.series.content_type,
-                    "last_attempted_at": started, "last_succeeded_at": timezone.now(),
-                    "successful_run_ids": [run.pk for run in result.sync_runs],
-                },
-            )
+        record_title_completion(attempt, result, succeeded=True)
         return post
 
     def refresh_catalogue(self, *nodes):
