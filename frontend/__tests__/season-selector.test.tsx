@@ -224,6 +224,60 @@ describe("Series season selector", () => {
     expect(screen.queryByText("Prime Video")).not.toBeInTheDocument();
   });
 
+  it("shows episode-level offers separately for the selected season only", async () => {
+    const episodeOffer = (
+      seasonNumber: number,
+      episodeNumber: number,
+      episodeUrl: string,
+      country: string,
+    ) => ({
+      ...offer("Netflix"),
+      country,
+      url: episodeUrl,
+      season_number: seasonNumber,
+      episode_number: episodeNumber,
+    });
+
+    mockFetch([
+      ...baseResponses,
+      {
+        body: {
+          ...seriesBodyWithSeasons,
+          offers: [],
+          selected_season: 2,
+          episode_offers: [
+            episodeOffer(2, 3, "https://example.com/s2e3", "GB"),
+            episodeOffer(1, 9, "https://example.com/s1e9", "US"),
+          ],
+        },
+      },
+    ]);
+    const user = userEvent.setup();
+
+    render(React.createElement(SeriesDetailPage, { params: { tmdb_id: "1396" } }));
+    const select = (await screen.findByRole("combobox", { name: "Season" })) as HTMLSelectElement;
+
+    await user.selectOptions(select, "2");
+
+    expect(
+      await screen.findByRole("heading", { name: "Episode-level availability" })
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Individual episodes only/)).toBeInTheDocument();
+    expect(screen.getByText(/full season availability is not/i)).toBeInTheDocument();
+    expect(screen.getByText("Episode 3")).toBeInTheDocument();
+
+    const exactLink = screen
+      .getAllByRole("link")
+      .find((link) => link.getAttribute("href") === "https://example.com/s2e3");
+    expect(exactLink).toBeTruthy();
+    expect(screen.queryByText("GB")).toBeInTheDocument();
+    expect(
+      screen.getAllByRole("link").some((link) => link.getAttribute("href") === "https://example.com/s1e9")
+    ).toBe(false);
+    expect(screen.queryByText("Episode 9")).not.toBeInTheDocument();
+    expect(screen.queryByText("Best Match")).not.toBeInTheDocument();
+  });
+
   it("auto-selects and labels a lone season", async () => {
     const fetchMock = mockFetch([
       { body: preferencesBody },

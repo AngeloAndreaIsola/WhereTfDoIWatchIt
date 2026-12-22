@@ -746,6 +746,54 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
             )}
           </section>
 
+          {/* Episode-level offers: separate from the main `offers` list. Only
+              shown when the payload matches the selected season, and only
+              episode rows with a real URL are rendered. An empty list means
+              unknown, not unavailable. */}
+          {!error &&
+            selectedSeason !== null &&
+            data.selected_season === selectedSeason &&
+            (() => {
+              const episodeOffers = (data.episode_offers ?? []).filter(
+                (offer: PrimeOffer) =>
+                  offer.season_number === selectedSeason &&
+                  typeof offer.episode_number === "number" &&
+                  Number.isFinite(offer.episode_number) &&
+                  typeof offer.url === "string" &&
+                  offer.url.trim() !== ""
+              );
+              if (episodeOffers.length === 0) return null;
+              return (
+                <section>
+                  <div className="space-y-3">
+                    <div>
+                      <h2 className="text-lg font-bold text-gray-900 dark:text-gray-100">
+                        Episode-level availability
+                      </h2>
+                      <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                        Individual episodes only — full season availability is not
+                        confirmed by these records.
+                      </p>
+                    </div>
+                    {episodeOffers.map((offer: PrimeOffer, i: number) => (
+                      <div key={`${offer.country}-${offer.service}-${offer.episode_number}-${i}`}>
+                        <p className="mb-1 text-xs font-semibold text-gray-700 dark:text-gray-300">
+                          Episode {offer.episode_number}
+                        </p>
+                        <OfferRow
+                          offer={offer}
+                          isBest={false}
+                          preferredAudio={preferences.audio_languages}
+                          preferredSubtitles={preferences.subtitle_languages}
+                          currentCountry={currentCountry}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              );
+            })()}
+
           {/* Rent / buy: canonical availability that needs an extra payment,
               kept apart from the included offers above. Rendered independently
               of offers so transaction-only series and seasons remain actionable. */}

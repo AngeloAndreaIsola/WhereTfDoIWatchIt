@@ -101,7 +101,11 @@ from .services.bulk_refresh import (
 )
 from .services.entitlement_selections import viewer_id
 from .services.preferences import build_preference
-from .services.availability_reads import get_local_offers, get_title_offer_evidence
+from .services.availability_reads import (
+    get_episode_offer_evidence,
+    get_local_offers,
+    get_title_offer_evidence,
+)
 from .services.availability_metrics import (
     WINDOW_DAYS,
     availability_metrics as collect_availability_metrics,
@@ -3029,6 +3033,21 @@ def _prime_detail_response(request, item: Movie) -> Response:
     }
     if item.content_type == "series":
         payload["selected_season"] = season
+        if season is not None:
+            episode_evidence = get_episode_offer_evidence(
+                item, season=season, country=country,
+            )
+            episode_offers = [
+                offer for offer in episode_evidence.current
+                if offer.country == country
+                and offer.episode_number is not None
+            ]
+            payload["episode_offers"] = _build_prime_offers(
+                request, item, season=season, current_country=country,
+                offers=episode_offers,
+                access=build_user_access(user, offers=episode_offers),
+                classify_pref=access_pref, reach=reach,
+            )
     return Response(payload)
 
 

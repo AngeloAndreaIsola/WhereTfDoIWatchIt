@@ -54,6 +54,34 @@ class ReconciledQueryServiceTests(ReconciliationFixtureMixin, TestCase):
         )
         self.assertEqual(len(raw), len(reconciled.offers))
 
+    def test_episode_query_returns_only_matching_episodes_and_series_excludes_them(self):
+        self.offer(
+            content_type=ContentType.EPISODE, season_number=1, episode_number=2,
+            provider_content_id="fixture-s1e2",
+        )
+        self.offer(
+            content_type=ContentType.EPISODE, season_number=2, episode_number=2,
+            provider_content_id="fixture-s2e2",
+        )
+
+        episodes = self.service.get_reconciled_for_series_episodes(550, 1, now=self.now)
+        series = self.service.get_reconciled_for_series(550, 1, now=self.now)
+
+        self.assertEqual(
+            {
+                (offer.content_type, offer.season_number, offer.episode_number)
+                for offer in episodes.offers
+            },
+            {(ContentType.EPISODE, 1, 2)},
+        )
+        self.assertEqual(
+            {
+                (offer.content_type, offer.season_number, offer.episode_number)
+                for offer in series.offers
+            },
+            set(),
+        )
+
     def test_raw_boundary_still_returns_raw_rows_with_their_own_filters(self):
         live = self.offer(provider_content_id="live")
         gone = self.offer(provider_content_id="gone", currently_available=False)
