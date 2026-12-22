@@ -130,6 +130,48 @@ class BulkRefreshServiceTests(TestCase):
         self.assertEqual(refreshed, [102])
         self.assertEqual(summary["refreshed"], 1)
 
+    def test_unchecked_series_precedes_stale_movie_with_same_tmdb_id(self):
+        series = Movie.objects.create(tmdb_id=self.movie1.tmdb_id, content_type="series", title="Series collision")
+        WatchlistItem.objects.filter(movie__in=[self.movie2, self.movie3]).delete()
+        WatchlistItem.objects.create(user_id=1, movie=series)
+        local_offer(self.movie1)
+        _stale_offers(self.movie1, timezone.now() - dt.timedelta(days=2))
+
+        with patch("tracker.services.bulk_refresh.resolve_source_country", return_value="US"):
+            summary = self._run(budget=1)
+
+        self.assertEqual(summary["refreshed"], 1)
+        self.assertEqual(self.refresh_service.refresh_content.call_args.args[0].pk, series.pk)
+
+    def test_latest_checks_are_typed_and_market_and_source_scoped(self):
+        from availability.models import Offer, Source
+        from ..services.bulk_refresh import _latest_checks
+
+        series = Movie.objects.create(tmdb_id=self.movie1.tmdb_id, content_type="series", title="Series collision")
+        movie = local_offer(self.movie1, country="US")
+        tv = local_offer(series, country="US")
+        foreign = local_offer(self.movie1, country="NL")
+        other = local_offer(self.movie1, country="US", service="prime")
+        other.source = Source.objects.get_or_create(slug="justwatch", defaults={"name": "JustWatch"})[0]
+        other.save(update_fields=["source"])
+        time = timezone.now()
+        old = time - dt.timedelta(days=2)
+        recent = time - dt.timedelta(days=1)
+        Offer.objects.filter(pk=movie.pk).update(last_seen=old)
+        Offer.objects.filter(pk=tv.pk).update(last_seen=recent)
+        Offer.objects.filter(pk__in=[foreign.pk, other.pk]).update(last_seen=time)
+        movie_key = (self.movie1.tmdb_id, "movie")
+        series_key = (series.tmdb_id, "series")
+
+        with self.assertNumQueries(1):
+            values = _latest_checks([movie_key, series_key], country="US")
+        self.assertEqual(values, {movie_key: old, series_key: recent})
+        self.assertEqual(_latest_checks([movie_key], country="US"), {movie_key: old})
+        self.assertEqual(_latest_checks([movie_key], country="NL"), {movie_key: time})
+        self.assertEqual(_latest_checks([movie_key]), {movie_key: time})
+        with self.assertNumQueries(0):
+            self.assertEqual(_latest_checks([]), {})
+
     def test_queue_ownership_does_not_suppress_other_media_type(self):
         series = Movie.objects.create(tmdb_id=self.movie1.tmdb_id, content_type="series", title="Series 1")
         WatchlistItem.objects.create(user_id=1, movie=series)
