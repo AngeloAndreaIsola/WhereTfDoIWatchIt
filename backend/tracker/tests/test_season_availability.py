@@ -6,9 +6,11 @@ Three layers:
 - the series detail endpoint end-to-end: ``?season=N`` in, canonical
   season-filtered offers out.
 """
+from datetime import timedelta
 from unittest.mock import patch
 
 from django.test import SimpleTestCase, TestCase
+from django.utils import timezone
 
 from tracker.models import (
     Availability,
@@ -278,6 +280,7 @@ class SeasonDetailEndpointTests(TestCase):
         self.read_offers.assert_called_once_with(self.series, season=None)
         self.assertEqual(len(data["offers"]), 1)
         self.assertIsNone(data["selected_season"])
+        self.assertNotIn("episode_offers", data)
         self.assertEqual([row["season"] for row in data["seasons"]], [1, 2, 3])
         self.assertEqual(data["seasons"][0]["name"], "Season 1")
         self.assertEqual(data["seasons"][0]["episode_count"], 10)
@@ -316,6 +319,7 @@ class SeasonDetailEndpointTests(TestCase):
         data = response.json()
         self.assertNotIn("seasons", data)
         self.assertNotIn("selected_season", data)
+        self.assertNotIn("episode_offers", data)
         self.assertEqual(len(data["offers"]), 1)
 
 
@@ -379,6 +383,112 @@ class SeasonEndToEndEndpointTests(TestCase):
         self.assertEqual(payload["selected_season"], 2)
         self.assertEqual([row["season"] for row in payload["seasons"]], [1, 2, 3])
         self.assertEqual(payload["series"]["tmdb_id"], 1396)
+
+    @patch("tracker.services.streaming_api.StreamingAvailabilityClient.get_availability")
+    @patch("tracker.services.enrichment.enrich_movie_from_tmdb")
+    def test_selected_season_returns_only_current_episode_offers_without_upstream_calls(
+        self, mock_enrich, mock_get
+    ):
+        series = Movie.objects.create(
+            tmdb_id=1396,
+            title="Game of Thrones",
+            year=2011,
+            content_type="series",
+            seasons_data=SEASONS_DATA,
+        )
+        Movie.objects.create(
+            tmdb_id=1396,
+            title="Colliding Movie",
+            year=2011,
+            content_type="movie",
+        )
+        Subscription.objects.create(
+            user_id=1, provider=Provider.objects.get(slug="prime"), name="Prime Video"
+        )
+        Subscription.objects.create(
+            user_id=1, provider=Provider.objects.get(slug="netflix"), name="Netflix"
+        )
+        Subscription.objects.create(
+            user_id=1, provider=Provider.objects.get(slug="hulu"), name="Hulu"
+        )
+
+        def episode_offer(country, service, season, episode, url, *, offer_type=None):
+            row = local_offer(
+                series,
+                country=country,
+                service=service,
+                season_number=season,
+                episode_number=episode,
+                url=url,
+                offer_type=offer_type or "subscription",
+                audio_languages=["EN"],
+                subtitle_languages=["EN"],
+            )
+            row.content_type = "episode"
+            row.save()
+            return row
+
+        episode_offer("US", "prime", 1, 2, "https://example.com/s1e2")
+        episode_offer("US", "netflix", 2, 2, "https://example.com/s2e2")
+        episode_offer("GB", "hulu", 1, 2, "https://example.com/gb-s1e2")
+        expired = episode_offer("US", "hulu", 1, 3, "https://example.com/s1e3-expired")
+        expired.available_until = timezone.now() - timedelta(days=1)
+        expired.save(update_fields=["available_until"])
+        paid_rent_url = "https://example.com/s1e4-rent"
+        paid_buy_url = "https://example.com/s1e4-buy"
+        episode_offer("US", "hulu", 1, 4, paid_rent_url, offer_type="rent")
+        episode_offer("US", "hulu", 1, 4, paid_buy_url, offer_type="buy")
+
+        movie = Movie.objects.get(tmdb_id=1396, content_type="movie")
+        collision = local_offer(
+            movie,
+            country="US",
+            service="hulu",
+            url="https://example.com/movie-collision",
+            audio_languages=["EN"],
+            subtitle_languages=["EN"],
+        )
+        collision.season_number = 1
+        collision.episode_number = 2
+        collision.save(update_fields=["season_number", "episode_number"])
+
+        response = self.client.get(
+            "/api/prime/series/1396/?season=1&current_country=US"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        mock_get.assert_not_called()
+        payload = response.json()
+        self.assertEqual(payload["series"]["title"], "Game of Thrones")
+        self.assertEqual(payload["offers"], [])
+        self.assertEqual(payload["purchase_offers"], [])
+        self.assertEqual(len(payload["episode_offers"]), 3)
+        episodes_by_url = {row["url"]: row for row in payload["episode_offers"]}
+        self.assertNotIn("https://example.com/s1e3-expired", episodes_by_url)
+        self.assertNotIn("https://example.com/gb-s1e2", episodes_by_url)
+        self.assertTrue(all(row["country"] == "US" for row in payload["episode_offers"]))
+        episode = episodes_by_url["https://example.com/s1e2"]
+        self.assertEqual(episode["service"], "Prime Video")
+        self.assertEqual(episode["country"], "US")
+        self.assertEqual(episode["season_number"], 1)
+        self.assertEqual(episode["episode_number"], 2)
+        self.assertEqual(episodes_by_url[paid_rent_url]["offer_type"], "rent")
+        self.assertEqual(episodes_by_url[paid_buy_url]["offer_type"], "buy")
+        for row in payload["offers"] + payload["purchase_offers"]:
+            self.assertNotIn(row.get("url"), {paid_rent_url, paid_buy_url})
+
+        gb_response = self.client.get(
+            "/api/prime/series/1396/?season=1&current_country=GB"
+        )
+        self.assertEqual(gb_response.status_code, 200)
+        gb_payload = gb_response.json()
+        self.assertEqual(
+            [row["url"] for row in gb_payload["episode_offers"]],
+            ["https://example.com/gb-s1e2"],
+        )
+        self.assertTrue(
+            all(row["country"] == "GB" for row in gb_payload["episode_offers"])
+        )
 
 
 class SeriesSubscriptionFilterTests(TestCase):

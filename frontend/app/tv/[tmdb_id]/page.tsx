@@ -37,6 +37,50 @@ function parseSeason(raw: string | null | undefined): number | null {
   return Number.isInteger(parsed) && parsed >= 0 ? parsed : null;
 }
 
+interface AvailabilityScope {
+  tmdbId: number;
+  season: number | null;
+  countryKey: string;
+}
+
+interface ScopedSeriesData {
+  data: PrimeSeriesResponse;
+  scope: AvailabilityScope;
+}
+
+/** Stable key for the neutral/default market (empty/absent country). */
+const DEFAULT_COUNTRY_KEY = "__default__";
+
+function normalizeCountryKey(country: string | null | undefined): string {
+  const trimmed = (country ?? "").trim();
+  return trimmed === "" ? DEFAULT_COUNTRY_KEY : trimmed;
+}
+
+function makeAvailabilityScope(
+  tmdbId: number,
+  season: number | null,
+  country: string | null | undefined
+): AvailabilityScope {
+  return {
+    tmdbId,
+    season,
+    countryKey: normalizeCountryKey(country),
+  };
+}
+
+function isSameAvailabilityScope(
+  a: AvailabilityScope | null | undefined,
+  b: AvailabilityScope | null | undefined
+): boolean {
+  return (
+    !!a &&
+    !!b &&
+    a.tmdbId === b.tmdbId &&
+    a.season === b.season &&
+    a.countryKey === b.countryKey
+  );
+}
+
 /** How often to re-check local availability while a refresh is queued. */
 const AVAILABILITY_POLL_INTERVAL_MS = 4000;
 /** Give up polling after this long; the queued refresh can still land later. */
@@ -48,7 +92,12 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
   const searchParams = useSearchParams();
   const rawSeason = searchParams.get("season");
   const { currentCountry } = useCurrentLocation();
-  const [data, setData] = useState<PrimeSeriesResponse | null>(null);
+  const currentCountryKey = normalizeCountryKey(currentCountry);
+  // Payload and the exact request scope that produced it travel together so
+  // episode rows can never be rendered for a different title/season/market.
+  const [scopedData, setScopedData] = useState<ScopedSeriesData | null>(null);
+  const data = scopedData?.data ?? null;
+  const loadedScope = scopedData?.scope ?? null;
   const [preferences, setPreferences] = useState<{ audio_languages: string[]; subtitle_languages: string[] }>({
     audio_languages: [],
     subtitle_languages: [],
@@ -71,6 +120,21 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
   // Which series the offers currently on screen belong to, so a season change
   // refines the view instead of blanking it.
   const loadedSeriesRef = useRef<number | null>(null);
+  const currentScope = makeAvailabilityScope(tmdbId, selectedSeason, currentCountry);
+  // Updated during render so an in-flight response from a previous market is
+  // rejected even before the new scope's effect has run.
+  const latestScopeRef = useRef<AvailabilityScope>(currentScope);
+  latestScopeRef.current = currentScope;
+  const requestSeqRef = useRef(0);
+  const detailRequestRef = useRef<number | null>(null);
+  const deferredReloadRef = useRef<(() => void) | null>(null);
+  const backgroundRequestRef = useRef<{ id: number; scope: AvailabilityScope } | null>(null);
+  const acceptResponse = useCallback(
+    (requestId: number, scope: AvailabilityScope) =>
+      requestId === requestSeqRef.current &&
+      isSameAvailabilityScope(scope, latestScopeRef.current),
+    []
+  );
 
   useEffect(() => {
     setMutationError(null);
@@ -142,12 +206,15 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
   // Fetch official (Prime) offers for the series — optionally one season of it.
   useEffect(() => {
     let cancelled = false;
+    const requestScope = makeAvailabilityScope(tmdbId, selectedSeason, currentCountry);
+    const requestId = ++requestSeqRef.current;
+    detailRequestRef.current = requestId;
     const isSameSeries = loadedSeriesRef.current === tmdbId;
     if (isSameSeries) {
       // Season (or country) change: keep the current view and refresh inline.
       setSeasonLoading(true);
     } else {
-      setData(null);
+      setScopedData(null);
       setLoading(true);
     }
     setError(null);
@@ -158,26 +225,37 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
       () => fetchPrimeTitleMetadata(tmdbId, "series"),
     )
       .then(({ data, offersError }) => {
-        if (!cancelled) {
-          setData(data);
-          setError(offersError);
-          loadedSeriesRef.current = tmdbId;
-          setLoading(false);
-          setSeasonLoading(false);
-        }
+        if (cancelled) return;
+        if (!acceptResponse(requestId, requestScope)) return;
+        setScopedData({ data, scope: requestScope });
+        setError(offersError);
+        loadedSeriesRef.current = tmdbId;
+        setLoading(false);
+        setSeasonLoading(false);
       })
       .catch((err: Error) => {
-        if (!cancelled) {
-          setError(err.message);
-          setLoading(false);
-          setSeasonLoading(false);
-        }
+        if (cancelled) return;
+        if (!acceptResponse(requestId, requestScope)) return;
+        setError(err.message);
+        setLoading(false);
+        setSeasonLoading(false);
+      })
+      .finally(() => {
+        if (detailRequestRef.current !== requestId) return;
+        detailRequestRef.current = null;
+        const reload = deferredReloadRef.current;
+        deferredReloadRef.current = null;
+        if (!cancelled) reload?.();
       });
 
     return () => {
       cancelled = true;
+      if (detailRequestRef.current === requestId) {
+        detailRequestRef.current = null;
+        deferredReloadRef.current = null;
+      }
     };
-  }, [tmdbId, currentCountry, selectedSeason]);
+  }, [tmdbId, currentCountry, selectedSeason, acceptResponse]);
 
   // The backend queues an async refresh when the detail page is opened (and
   // again on the manual "Refresh availability" button); the worker drains it
@@ -191,12 +269,17 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
   // from the page's own auto-enqueue or from an explicit click — and keep
   // polling while a manual refresh is in flight even if a stale response
   // still reads as settled.
+  // A retained response can describe an old market/season. Never let its
+  // refresh status launch a poll that supersedes the new detail request.
   const shouldPoll =
-    !!data && !pollTimedOut && (!!data.refresh_pending || refreshing);
+    !!data && !loading && !seasonLoading &&
+    isSameAvailabilityScope(loadedScope, currentScope) &&
+    !pollTimedOut && (!!data.refresh_pending || refreshing);
 
   useEffect(() => {
     if (!shouldPoll) return;
     let cancelled = false;
+    const requestScope = makeAvailabilityScope(tmdbId, selectedSeason, currentCountry);
     const startedAt = Date.now();
     const id = setInterval(() => {
       if (cancelled) return;
@@ -211,11 +294,21 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
         }
         return;
       }
+      // A slow poll or a manual reload may still be in flight. Starting a
+      // second poll every interval would invalidate each overlapping response.
+      if (detailRequestRef.current !== null ||
+          isSameAvailabilityScope(backgroundRequestRef.current?.scope, requestScope)) return;
+      const requestId = ++requestSeqRef.current;
+      backgroundRequestRef.current = { id: requestId, scope: requestScope };
       fetchPrimeSeriesOffers(tmdbId, currentCountry, selectedSeason)
         .then((d) => {
           if (cancelled) return;
-          setData(d);
+          if (!acceptResponse(requestId, requestScope)) return;
+          setScopedData({ data: d, scope: requestScope });
           setError(null);
+          loadedSeriesRef.current = tmdbId;
+          setLoading(false);
+          setSeasonLoading(false);
           if (!d.refresh_pending && refreshing) {
             // Manual refresh settled: re-enable the button, surfacing a
             // worker-side failure so the user can retry.
@@ -227,13 +320,16 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
             }
           }
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          if (backgroundRequestRef.current?.id === requestId) backgroundRequestRef.current = null;
+        });
     }, AVAILABILITY_POLL_INTERVAL_MS);
     return () => {
       cancelled = true;
       clearInterval(id);
     };
-  }, [shouldPoll, refreshing, pollTimedOut, tmdbId, currentCountry, selectedSeason]);
+  }, [shouldPoll, refreshing, pollTimedOut, tmdbId, currentCountry, selectedSeason, acceptResponse]);
 
   // Fetch scraper offers (Phase C v2 endpoint)
   useEffect(() => {
@@ -259,34 +355,57 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
     ? `https://image.tmdb.org/t/p/w500${data.series.poster_path}`
     : null;
 
-  const reloadSeries = useCallback(() => {
+  const reloadSeries: () => void = useCallback(() => {
     setPollTimedOut(false);
+    const requestScope = makeAvailabilityScope(tmdbId, selectedSeason, currentCountry);
+    // A stale closure from a previous market must not supersede the current
+    // scope's in-flight request.
+    if (!isSameAvailabilityScope(requestScope, latestScopeRef.current)) return;
+    if (detailRequestRef.current !== null) {
+      // A mutation may finish during a market/season transition. Refresh its
+      // result after the detail load; don't drop it or invalidate that load.
+      deferredReloadRef.current = () => reloadSeries();
+      return;
+    }
+    const requestId = ++requestSeqRef.current;
+    backgroundRequestRef.current = { id: requestId, scope: requestScope };
     fetchPrimeSeriesOffers(tmdbId, currentCountry, selectedSeason)
       .then((d) => {
-        setData(d);
+        if (!acceptResponse(requestId, requestScope)) return;
+        setScopedData({ data: d, scope: requestScope });
         setError(null);
+        loadedSeriesRef.current = tmdbId;
+        setLoading(false);
+        setSeasonLoading(false);
       })
-      .catch(() => {});
-  }, [tmdbId, currentCountry, selectedSeason]);
+      .catch(() => {})
+      .finally(() => {
+        if (backgroundRequestRef.current?.id === requestId) backgroundRequestRef.current = null;
+      });
+  }, [tmdbId, currentCountry, selectedSeason, acceptResponse]);
 
   // Enqueue an explicit refresh and let the poll effect above watch the
   // queue settle; existing offers stay on screen until new ones land.
   const handleRefreshAvailability = async () => {
+    const requestScope = makeAvailabilityScope(tmdbId, selectedSeason, currentCountry);
     setRefreshError(null);
     setPollTimedOut(false);
     setRefreshing(true);
     try {
       const result = await requestAvailabilityRefresh(tmdbId, "series", currentCountry);
       if (!result.refresh_pending) setRefreshing(false);
-      setData((prev) =>
-        prev
-          ? {
-              ...prev,
-              refresh_pending: result.refresh_pending,
-              refresh_status: result.refresh_status,
-            }
-          : prev
-      );
+      setScopedData((prev) => {
+        if (!prev) return prev;
+        if (!isSameAvailabilityScope(prev.scope, requestScope)) return prev;
+        return {
+          ...prev,
+          data: {
+            ...prev.data,
+            refresh_pending: result.refresh_pending,
+            refresh_status: result.refresh_status,
+          },
+        };
+      });
     } catch (err) {
       setRefreshing(false);
       setRefreshError(
@@ -316,7 +435,9 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
     setMutationError(null);
     try {
       await addToWatchlist(tmdbId, "series");
-      setData((prev) => prev ? { ...prev, is_in_watchlist: true } : prev);
+      setScopedData((prev) =>
+        prev ? { ...prev, data: { ...prev.data, is_in_watchlist: true } } : prev
+      );
       reloadSeries();
       invalidateCatalogCache();
       invalidateWatchlistCache();
@@ -331,7 +452,14 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
       const result = await markMovieWatched(tmdbId, {
         watched_date: new Date().toISOString().split('T')[0],
       }, "series");
-      setData((prev) => prev ? { ...prev, user_data: result.user_data ?? { is_watched: true } } : prev);
+      setScopedData((prev) =>
+        prev
+          ? {
+              ...prev,
+              data: { ...prev.data, user_data: result.user_data ?? { is_watched: true } },
+            }
+          : prev
+      );
       reloadSeries();
       invalidateCatalogCache();
       invalidateWatchlistCache();
@@ -346,7 +474,18 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
     setMutationError(null);
     try {
       const result = await unmarkMovieWatched(tmdbId, "series");
-      setData((prev) => prev ? { ...prev, user_data: result.user_data ?? { ...(prev.user_data ?? {}), is_watched: false } } : prev);
+      setScopedData((prev) =>
+        prev
+          ? {
+              ...prev,
+              data: {
+                ...prev.data,
+                user_data:
+                  result.user_data ?? { ...(prev.data.user_data ?? {}), is_watched: false },
+              },
+            }
+          : prev
+      );
       reloadSeries();
       invalidateCatalogCache();
       invalidateWatchlistCache();
@@ -359,7 +498,9 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
     setMutationError(null);
     try {
       await removeWatchlistItem(tmdbId, "series");
-      setData((prev) => prev ? { ...prev, is_in_watchlist: false } : prev);
+      setScopedData((prev) =>
+        prev ? { ...prev, data: { ...prev.data, is_in_watchlist: false } } : prev
+      );
       reloadSeries();
       invalidateCatalogCache();
       invalidateWatchlistCache();
@@ -367,6 +508,37 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
       setMutationError("Could not remove from watchlist. Try again.");
     }
   };
+
+  // Derive episode rows from the loaded payload only when that payload is for
+  // this exact title, season and requested market. A country change therefore
+  // hides old rows immediately, before the refetch effect runs.
+  const episodeScopeMatches =
+    selectedSeason !== null &&
+    loadedScope !== null &&
+    loadedScope.tmdbId === tmdbId &&
+    loadedScope.season === selectedSeason &&
+    loadedScope.countryKey === currentCountryKey;
+  const displayableEpisodeOffers: PrimeOffer[] =
+    !error &&
+    data !== null &&
+    data.series.tmdb_id === tmdbId &&
+    selectedSeason !== null &&
+    episodeScopeMatches &&
+    data.selected_season === selectedSeason
+      ? (data.episode_offers ?? []).filter(
+          (offer: PrimeOffer) =>
+            offer.availability_evidence === "verified" &&
+            offer.season_number === selectedSeason &&
+            typeof offer.episode_number === "number" &&
+            Number.isFinite(offer.episode_number) &&
+            typeof offer.url === "string" &&
+            offer.url.trim() !== ""
+        )
+      : [];
+  const episodeOnlyAvailability =
+    data !== null &&
+    data.offers.length === 0 &&
+    displayableEpisodeOffers.length > 0;
 
   return (
     <main className="mx-auto max-w-4xl px-4 py-8 sm:px-6">
@@ -630,15 +802,18 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
                 </span>
                 <div>
                   <p className="text-sm font-semibold text-gray-900 dark:text-gray-100">
-                    {data.watchability.status_label || "Availability unknown"}
+                    {episodeOnlyAvailability
+                      ? "Full-season availability unconfirmed"
+                      : data.watchability.status_label || "Availability unknown"}
                   </p>
-                  {(data.watchability.explanation || []).length > 0 && (
-                    <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs text-gray-500 dark:text-gray-400">
-                      {(data.watchability.explanation || []).map((line, i) => (
-                        <li key={i}>{line}</li>
-                      ))}
-                    </ul>
-                  )}
+                  {!episodeOnlyAvailability &&
+                    (data.watchability.explanation || []).length > 0 && (
+                      <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs text-gray-500 dark:text-gray-400">
+                        {(data.watchability.explanation || []).map((line, i) => (
+                          <li key={i}>{line}</li>
+                        ))}
+                      </ul>
+                    )}
                 </div>
               </div>
             )}
@@ -650,7 +825,41 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
                 {error}
               </p>
             ) : data.offers.length === 0 ? (
-              waitingForRefresh && !pollTimedOut ? (
+              episodeOnlyAvailability ? (
+                <div className="rounded-xl border border-dashed border-blue-300 bg-blue-50/50 p-6 text-center text-sm text-blue-700 dark:border-blue-700 dark:bg-blue-900/20 dark:text-blue-300">
+                  {!data.watchability && (
+                    <p className="font-semibold">
+                      Full-season availability unconfirmed
+                    </p>
+                  )}
+                  <p
+                    className={
+                      data.watchability
+                        ? "font-semibold"
+                        : "mt-1 text-xs text-blue-600/80 dark:text-blue-400/80"
+                    }
+                  >
+                    Verified individual episode offers are listed below.
+                  </p>
+                  {waitingForRefresh && !pollTimedOut ? (
+                    <span className="mt-2 inline-flex items-center gap-2 text-xs">
+                      <span className="h-2 w-2 animate-pulse rounded-full bg-blue-500" />
+                      Checking full-season availability…
+                    </span>
+                  ) : data.refresh_pending ? (
+                    <p className="mt-2 text-xs text-blue-600/80 dark:text-blue-400/80">
+                      A full-season availability check is still queued.
+                      <button
+                        type="button"
+                        onClick={reloadSeries}
+                        className="ml-1 font-semibold text-blue-600 hover:underline dark:text-blue-400"
+                      >
+                        Check again
+                      </button>
+                    </p>
+                  ) : null}
+                </div>
+              ) : waitingForRefresh && !pollTimedOut ? (
                 <div className="rounded-xl border border-dashed border-blue-300 bg-blue-50/50 p-6 text-center text-sm text-blue-700 dark:border-blue-700 dark:bg-blue-900/20 dark:text-blue-300">
                   <span className="inline-flex items-center gap-2">
                     <span className="h-2 w-2 animate-pulse rounded-full bg-blue-500" />
@@ -745,6 +954,40 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
               />
             )}
           </section>
+
+          {/* Episode-level offers: separate from the main `offers` list. Only
+              shown when the payload matches the loaded title, selected season
+              and requested market, and only episode rows with a real URL are
+              rendered. An empty list means unknown, not unavailable. */}
+          {displayableEpisodeOffers.length > 0 && (
+            <section>
+              <div className="space-y-3">
+                <div>
+                  <h2 className="text-lg font-bold text-gray-900 dark:text-gray-100">
+                    Episode-level availability
+                  </h2>
+                  <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                    Individual episodes only — full season availability is not
+                    confirmed by these records.
+                  </p>
+                </div>
+                {displayableEpisodeOffers.map((offer: PrimeOffer, i: number) => (
+                  <div key={`${offer.country}-${offer.service}-${offer.episode_number}-${i}`}>
+                    <p className="mb-1 text-xs font-semibold text-gray-700 dark:text-gray-300">
+                      Episode {offer.episode_number}
+                    </p>
+                    <OfferRow
+                      offer={offer}
+                      isBest={false}
+                      preferredAudio={preferences.audio_languages}
+                      preferredSubtitles={preferences.subtitle_languages}
+                      currentCountry={currentCountry}
+                    />
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
 
           {/* Rent / buy: canonical availability that needs an extra payment,
               kept apart from the included offers above. Rendered independently

@@ -173,6 +173,23 @@ class AvailabilityQueryService:
             now=now,
         )
 
+    def get_reconciled_for_series_episodes(
+        self,
+        tmdb_id: int,
+        season_number: int,
+        country: Optional[str] = None,
+        *,
+        now=None,
+    ) -> ReconciliationResult:
+        """Reconciled convenience method for episode queries in one season."""
+        return self.reconciliation.reconcile(
+            content_types=(ContentType.EPISODE,),
+            tmdb_id=tmdb_id,
+            country=country,
+            season_number=season_number,
+            now=now,
+        )
+
     def get_reconciled_for_contents(self, contents, *, country=None, now=None):
         """Return effective offers for many title identities in fixed queries.
 
