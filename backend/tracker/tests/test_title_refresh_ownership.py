@@ -39,6 +39,7 @@ from tracker.services.streaming_api import UpstreamTitleNotFound
 from tracker.services.title_availability_cache import (
     TITLE_ATTEMPT_EXPIRED_ERROR,
     reconcile_expired_current_attempts,
+    reconcile_expired_retired_attempts,
     record_historical_title_completion,
     record_title_attempt,
     record_title_completion,
@@ -269,6 +270,93 @@ class TitleRefreshOwnershipTests(TransactionTestCase):
         request.refresh_from_db()
         self.assertEqual((request.status, request.outcome, request.attempts), ("failed", "", 1))
         self.assertIn("expired", request.last_error)
+
+    def test_queue_tick_settles_claim_that_expires_after_retirement_without_callback(self):
+        request = self.pending_request()
+        claim = record_title_attempt(self.movie, DEFAULT_SOURCE_SLUG, "NL", request=request)
+        self.assertIsNotNone(claim)
+        replacement = self.change_identity(7002)
+        request.refresh_from_db()
+        claim.refresh_from_db()
+        self.assertEqual(request.status, "pending")
+        self.assertIsNone(claim.settled_at)
+        TitleRefreshAttempt.objects.filter(pk=claim.pk).update(expires_at=timezone.now() - timedelta(seconds=1))
+        self.assertIsNone(queue.process_refresh_queue(budget=1, service=self.service, limiter=self.limiter))
+        self.service.refresh_content.assert_not_called()
+        claim.refresh_from_db()
+        request.refresh_from_db()
+        self.assertIsNotNone(claim.settled_at)
+        self.assertEqual(request.identity_revision_id, self.revision.pk)
+        self.assertEqual((request.status, request.attempts), ("failed", 1))
+        self.assertIn("expired", request.last_error)
+        self.assertFalse(TitleRefreshAttempt.objects.filter(identity_revision=replacement).exists())
+        self.assertIsNone(queue.process_refresh_queue(budget=1, service=self.service, limiter=self.limiter))
+        request.refresh_from_db()
+        self.assertEqual(request.attempts, 1)
+
+    def test_retired_expiry_reconciliation_is_bounded_and_leaves_current_or_future_claims_unsettled(self):
+        first = record_title_attempt(self.movie, "youtube", "NL")
+        second = record_title_attempt(self.movie, "watchmode", "NL")
+        future = record_title_attempt(self.movie, DEFAULT_SOURCE_SLUG, "NL")
+        replacement = self.change_identity(7002)
+        current = record_title_attempt(self.movie, "youtube", "NL")
+        past = timezone.now() - timedelta(seconds=1)
+        TitleRefreshAttempt.objects.filter(pk__in=[first.pk, second.pk]).update(expires_at=past)
+        self.assertEqual(reconcile_expired_retired_attempts(limit=1), 1)
+        self.assertEqual(TitleRefreshAttempt.objects.filter(pk__in=[first.pk, second.pk], settled_at__isnull=False).count(), 1)
+        self.assertEqual(reconcile_expired_retired_attempts(limit=1), 1)
+        self.assertEqual(reconcile_expired_retired_attempts(limit=1), 0)
+        for claim in (first, second):
+            claim.refresh_from_db()
+            self.assertIsNotNone(claim.request_id)
+            self.assertEqual(claim.request.identity_revision_id, self.revision.pk)
+            self.assertEqual((claim.request.status, claim.request.attempts), ("failed", 1))
+        for claim in (future, current):
+            claim.refresh_from_db()
+            self.assertIsNone(claim.settled_at)
+            self.assertIsNone(claim.request_id)
+        self.assertEqual(current.identity_revision_id, replacement.pk)
+
+    def test_idle_queue_reconciles_at_most_default_64_retired_attempts_per_tick(self):
+        claims = [
+            record_title_attempt(self.movie, DEFAULT_SOURCE_SLUG, chr(65 + n // 26) + chr(65 + n % 26))
+            for n in range(65)
+        ]
+        future = record_title_attempt(self.movie, DEFAULT_SOURCE_SLUG, "ZZ")
+        replacement = self.change_identity(7002)
+        current = record_title_attempt(self.movie, DEFAULT_SOURCE_SLUG, "AA")
+        ids = [claim.pk for claim in claims]
+        past = timezone.now() - timedelta(seconds=1)
+        TitleRefreshAttempt.objects.filter(pk__in=ids).update(expires_at=past)
+
+        for settled in (64, 65, 65):
+            self.assertIsNone(queue.process_refresh_queue(budget=1, service=self.service, limiter=self.limiter))
+            self.assertEqual(
+                TitleRefreshAttempt.objects.filter(pk__in=ids, settled_at__isnull=False).count(), settled
+            )
+        self.service.refresh_content.assert_not_called()
+        self.assertEqual(TitleRefreshAttempt.objects.filter(pk__in=ids, request__attempts=1).count(), 65)
+        for claim in (future, current):
+            claim.refresh_from_db()
+            self.assertIsNone(claim.settled_at)
+            self.assertIsNone(claim.request_id)
+        self.assertEqual(current.identity_revision_id, replacement.pk)
+
+    def test_mixed_old_batch_current_classification_matches_live_report_outside_batch(self):
+        from tracker.services.availability_report import title_source_report
+        old_batch = uuid.uuid4()
+        old = self.historical_request(self.movie, self.revision, DEFAULT_SOURCE_SLUG, old_batch, outcome=RefreshRequestOutcome.OFFERS_FOUND)
+        live = self.change_identity(7002)
+        current = self.historical_request(self.movie, live, DEFAULT_SOURCE_SLUG, uuid.uuid4(), outcome=RefreshRequestOutcome.TITLE_NOT_FOUND)
+        live_report = title_source_report([self.movie.pk], country="NL")[self.movie.pk]
+        old_report = title_source_report([self.movie.pk], batch=old_batch, country="NL")[self.movie.pk]
+        self.assertTrue(old_report["historical_batch"])
+        old_source = next(row for row in old_report["sources"] if row["source"] == DEFAULT_SOURCE_SLUG)
+        live_source = next(row for row in live_report["sources"] if row["source"] == DEFAULT_SOURCE_SLUG)
+        self.assertEqual((old_source["status"], old_source["reason"]), (live_source["status"], live_source["reason"]))
+        self.assertEqual(old_source["last_attempted_at"], live_source["last_attempted_at"])
+        self.assertEqual(old_report["execution_evidence"][DEFAULT_SOURCE_SLUG]["revisions"][0]["request_id"], old.pk)
+        self.assertNotEqual(old_report["execution_evidence"][DEFAULT_SOURCE_SLUG]["revisions"][0]["request_id"], current.pk)
 
     def test_unattributed_pending_requests_remain_unclaimed(self):
         unknown = MovieIdentityRevision.objects.create(movie=self.movie, origin="unknown")

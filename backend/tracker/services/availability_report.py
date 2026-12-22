@@ -1027,8 +1027,12 @@ def title_source_report(movie_ids, batch=None, country: str | None = None) -> di
     # separate execution-evidence field, never mixed with today's offers,
     # signals, freshness, permanent misses or quota.
     historical_batch = _batch_is_historical(movie_ids, batch)
+    # Historical execution remains scoped to the requested batch, while the
+    # current classification uses the live revision's latest evidence regardless
+    # of whether its requests happened to belong to that historical batch.
+    current_batch = None if historical_batch else batch
     evidence = _latest_request_evidence(
-        movie_ids, batch=batch, country=country, current_only=True
+        movie_ids, batch=current_batch, country=country, current_only=True
     )
     execution_evidence = (
         _execution_request_evidence(movie_ids, batch=batch, country=country)
@@ -1036,7 +1040,7 @@ def title_source_report(movie_ids, batch=None, country: str | None = None) -> di
         else {}
     )
     permanent = _permanent_miss_sources(
-        movie_ids, country=country, batch=batch, current_only=True
+        movie_ids, country=country, batch=current_batch, current_only=True
     )
     offers_by_source, active_offer_movies = _active_offers_by_source(movie_ids, country=country)
     providers = _offered_providers(movie_ids, country=country)
@@ -1044,7 +1048,7 @@ def title_source_report(movie_ids, batch=None, country: str | None = None) -> di
     signals_by_movie = _title_availability_signals(movie_ids, country=country)
     last_checked = _last_checked_per_source(movie_ids, country=country)
     last_attempted = _last_attempted_per_source(
-        movie_ids, batch=batch, country=country, current_only=True
+        movie_ids, batch=current_batch, country=country, current_only=True
     )
     blocked = {s: (source_quota(s) or {}) for s in title_slugs}
     exhausted = {s for s, q in blocked.items() if q.get("exhausted")}

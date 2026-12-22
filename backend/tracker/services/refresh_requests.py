@@ -106,6 +106,7 @@ from .title_availability_cache import (
     departure_for_source,
     eligible_aggregator_sources,
     reconcile_expired_current_attempts,
+    reconcile_expired_retired_attempts,
     reserved_title_attempt,
     record_historical_title_completion,
     record_title_completion,
@@ -1778,6 +1779,9 @@ def process_refresh_queue(
     limiter: RateLimiter | None = None,
 ) -> dict | None:
     """Run one queue-only worker tick under the shared drain lock."""
+    # Historical expiry is independent of current pending work. An abandoned
+    # retired claim must settle even on an otherwise idle queue tick.
+    reconcile_expired_retired_attempts()
     if not current_evidence(RefreshRequest.objects.filter(
         status=RefreshRequestStatus.PENDING, movie__is_quarantined=False,
     )).exists():

@@ -3,7 +3,7 @@
 from contextlib import ExitStack, contextmanager
 from datetime import timedelta
 
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models import F, Q
 from django.utils import timezone
 
@@ -168,6 +168,29 @@ def title_attempted_recently(movie, country, *, sources=TRACKED_SOURCES):
         elif check.in_progress and not _expired_attempt_releases_in_progress_check(check, now):
             attempted.add(check.source)
     return attempted
+
+
+def reconcile_expired_retired_attempts(*, limit=64):
+    """Settle a bounded batch of retired attempts that expired after retirement.
+
+    This is execution-history maintenance only. Each settlement rechecks the
+    committed retired revision under the established Movie/attempt locks; no
+    current offer, check, freshness, retry or provider budget is touched.
+    """
+    # Migration 0067 deliberately precedes the attempt table (0070). No
+    # historical attempt reconciliation is possible at that schema boundary.
+    if limit <= 0 or TitleRefreshAttempt._meta.db_table not in connection.introspection.table_names():
+        return 0
+    now = timezone.now()
+    expired = list(TitleRefreshAttempt.objects.filter(
+        identity_revision__retired_at__isnull=False,
+        settled_at__isnull=True,
+        expires_at__lte=now,
+    ).select_related("identity_revision").order_by("expires_at", "pk")[:limit])
+    return sum(
+        record_historical_title_completion(attempt, error=TITLE_ATTEMPT_EXPIRED_ERROR) is True
+        for attempt in expired
+    )
 
 
 @transaction.atomic
