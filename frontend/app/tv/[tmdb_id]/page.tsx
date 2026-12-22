@@ -126,6 +126,9 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
   const latestScopeRef = useRef<AvailabilityScope>(currentScope);
   latestScopeRef.current = currentScope;
   const requestSeqRef = useRef(0);
+  const detailRequestRef = useRef<number | null>(null);
+  const deferredReloadRef = useRef<(() => void) | null>(null);
+  const backgroundRequestRef = useRef<{ id: number; scope: AvailabilityScope } | null>(null);
   const acceptResponse = useCallback(
     (requestId: number, scope: AvailabilityScope) =>
       requestId === requestSeqRef.current &&
@@ -205,6 +208,7 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
     let cancelled = false;
     const requestScope = makeAvailabilityScope(tmdbId, selectedSeason, currentCountry);
     const requestId = ++requestSeqRef.current;
+    detailRequestRef.current = requestId;
     const isSameSeries = loadedSeriesRef.current === tmdbId;
     if (isSameSeries) {
       // Season (or country) change: keep the current view and refresh inline.
@@ -235,10 +239,21 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
         setError(err.message);
         setLoading(false);
         setSeasonLoading(false);
+      })
+      .finally(() => {
+        if (detailRequestRef.current !== requestId) return;
+        detailRequestRef.current = null;
+        const reload = deferredReloadRef.current;
+        deferredReloadRef.current = null;
+        if (!cancelled) reload?.();
       });
 
     return () => {
       cancelled = true;
+      if (detailRequestRef.current === requestId) {
+        detailRequestRef.current = null;
+        deferredReloadRef.current = null;
+      }
     };
   }, [tmdbId, currentCountry, selectedSeason, acceptResponse]);
 
@@ -254,8 +269,12 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
   // from the page's own auto-enqueue or from an explicit click — and keep
   // polling while a manual refresh is in flight even if a stale response
   // still reads as settled.
+  // A retained response can describe an old market/season. Never let its
+  // refresh status launch a poll that supersedes the new detail request.
   const shouldPoll =
-    !!data && !pollTimedOut && (!!data.refresh_pending || refreshing);
+    !!data && !loading && !seasonLoading &&
+    isSameAvailabilityScope(loadedScope, currentScope) &&
+    !pollTimedOut && (!!data.refresh_pending || refreshing);
 
   useEffect(() => {
     if (!shouldPoll) return;
@@ -275,13 +294,21 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
         }
         return;
       }
+      // A slow poll or a manual reload may still be in flight. Starting a
+      // second poll every interval would invalidate each overlapping response.
+      if (detailRequestRef.current !== null ||
+          isSameAvailabilityScope(backgroundRequestRef.current?.scope, requestScope)) return;
       const requestId = ++requestSeqRef.current;
+      backgroundRequestRef.current = { id: requestId, scope: requestScope };
       fetchPrimeSeriesOffers(tmdbId, currentCountry, selectedSeason)
         .then((d) => {
           if (cancelled) return;
           if (!acceptResponse(requestId, requestScope)) return;
           setScopedData({ data: d, scope: requestScope });
           setError(null);
+          loadedSeriesRef.current = tmdbId;
+          setLoading(false);
+          setSeasonLoading(false);
           if (!d.refresh_pending && refreshing) {
             // Manual refresh settled: re-enable the button, surfacing a
             // worker-side failure so the user can retry.
@@ -293,7 +320,10 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
             }
           }
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          if (backgroundRequestRef.current?.id === requestId) backgroundRequestRef.current = null;
+        });
     }, AVAILABILITY_POLL_INTERVAL_MS);
     return () => {
       cancelled = true;
@@ -325,20 +355,33 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
     ? `https://image.tmdb.org/t/p/w500${data.series.poster_path}`
     : null;
 
-  const reloadSeries = useCallback(() => {
+  const reloadSeries: () => void = useCallback(() => {
     setPollTimedOut(false);
     const requestScope = makeAvailabilityScope(tmdbId, selectedSeason, currentCountry);
     // A stale closure from a previous market must not supersede the current
     // scope's in-flight request.
     if (!isSameAvailabilityScope(requestScope, latestScopeRef.current)) return;
+    if (detailRequestRef.current !== null) {
+      // A mutation may finish during a market/season transition. Refresh its
+      // result after the detail load; don't drop it or invalidate that load.
+      deferredReloadRef.current = () => reloadSeries();
+      return;
+    }
     const requestId = ++requestSeqRef.current;
+    backgroundRequestRef.current = { id: requestId, scope: requestScope };
     fetchPrimeSeriesOffers(tmdbId, currentCountry, selectedSeason)
       .then((d) => {
         if (!acceptResponse(requestId, requestScope)) return;
         setScopedData({ data: d, scope: requestScope });
         setError(null);
+        loadedSeriesRef.current = tmdbId;
+        setLoading(false);
+        setSeasonLoading(false);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (backgroundRequestRef.current?.id === requestId) backgroundRequestRef.current = null;
+      });
   }, [tmdbId, currentCountry, selectedSeason, acceptResponse]);
 
   // Enqueue an explicit refresh and let the poll effect above watch the

@@ -1,6 +1,6 @@
 import React from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import SeriesDetailPage from "@/app/tv/[tmdb_id]/page";
 import { fetchPrimeSeriesOffers } from "@/lib/api";
@@ -27,6 +27,7 @@ vi.mock("next/link", () => ({
 vi.mock("next/image", () => ({
   default: (props: Record<string, unknown>) => {
     const { fill, sizes, priority, ...rest } = props;
+    void fill; void sizes; void priority; // Next-only props intentionally omitted from the DOM stub.
     return React.createElement("img", rest);
   },
 }));
@@ -779,6 +780,168 @@ describe("Series season selector", () => {
         .getAllByRole("link")
         .some((link) => link.getAttribute("href") === usUrl)
     ).toBe(false);
+  });
+
+  it("keeps a slow market load authoritative when retained data was refresh-pending", async () => {
+    vi.useFakeTimers();
+    nav.season = "1";
+    nav.country = "US";
+    const usUrl = "https://example.com/slow-us-episode";
+    const gbUrl = "https://example.com/slow-gb-episode";
+    const payload = (country: string, url: string, pending: boolean) => response({
+      body: {
+        ...seriesBodyWithSeasons,
+        offers: [],
+        selected_season: 1,
+        refresh_pending: pending,
+        episode_offers: [verifiedEpisodeOffer(1, 1, url, country)],
+      },
+    });
+    let resolveMarket!: (value: ReturnType<typeof response>) => void;
+    const deferred = new Promise<ReturnType<typeof response>>((resolve) => {
+      resolveMarket = resolve;
+    });
+    let gbRequests = 0;
+    mockFetchRoutes({
+      "/api/preferences/": () => response({ body: preferencesBody }),
+      "/api/v2/unofficial/movie/1396/offers/?content_type=series": () => response({ body: unofficialBody }),
+      "/api/prime/series/1396/?current_country=US&season=1": () => payload("US", usUrl, true),
+      "/api/prime/series/1396/?current_country=GB&season=1": () => {
+        gbRequests++;
+        return gbRequests === 1 ? deferred : Promise.reject(new Error("poll failed"));
+      },
+    });
+    const view = render(React.createElement(SeriesDetailPage, { params: { tmdb_id: "1396" } }));
+    try {
+      await act(async () => {});
+      expect(screen.getAllByRole("link").some((link) => link.getAttribute("href") === usUrl)).toBe(true);
+      await act(async () => {
+        nav.country = "GB";
+        view.rerender(React.createElement(SeriesDetailPage, { params: { tmdb_id: "1396" } }));
+      });
+      expect(screen.getByText("Updating season availability…")).toBeInTheDocument();
+      expect(screen.getAllByRole("link").some((link) => link.getAttribute("href") === usUrl)).toBe(false);
+      // Market detail is slower than a polling interval; a stale US refresh
+      // status must not let a failed GB poll invalidate the authoritative load.
+      await act(async () => { await vi.advanceTimersByTimeAsync(4500); });
+      await act(async () => { resolveMarket(payload("GB", gbUrl, false)); });
+      expect(screen.queryByText("Updating season availability…")).not.toBeInTheDocument();
+      expect(screen.getAllByRole("link").some((link) => link.getAttribute("href") === gbUrl)).toBe(true);
+      expect(screen.getAllByRole("link").some((link) => link.getAttribute("href") === usUrl)).toBe(false);
+      expect(gbRequests).toBe(1);
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it("uses single-flight polling and recovers after a rejection", async () => {
+    vi.useFakeTimers();
+    nav.season = "1";
+    nav.country = "US";
+    const initialUrl = "https://example.com/initial-episode";
+    const finalUrl = "https://example.com/final-episode";
+    const payload = (url: string, pending: boolean) => response({
+      body: { ...seriesBodyWithSeasons, offers: [], selected_season: 1,
+        refresh_pending: pending, episode_offers: [verifiedEpisodeOffer(1, 1, url)] },
+    });
+    let rejectPoll!: (error: Error) => void;
+    const slowPoll = new Promise<ReturnType<typeof response>>((_resolve, reject) => { rejectPoll = reject; });
+    let requests = 0;
+    mockFetchRoutes({
+      "/api/preferences/": () => response({ body: preferencesBody }),
+      "/api/v2/unofficial/movie/1396/offers/?content_type=series": () => response({ body: unofficialBody }),
+      "/api/prime/series/1396/?current_country=US&season=1": () => {
+        requests++;
+        if (requests === 1) return payload(initialUrl, true);
+        if (requests === 2) return slowPoll;
+        return payload(finalUrl, false);
+      },
+    });
+    const view = render(React.createElement(SeriesDetailPage, { params: { tmdb_id: "1396" } }));
+    try {
+      await act(async () => {});
+      expect(requests).toBe(1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(12000); });
+      expect(requests).toBe(2); // one pending poll across three ticks
+      await act(async () => { rejectPoll(new Error("poll failed")); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+      expect(requests).toBe(3);
+      const links = screen.getAllByRole("link").map((link) => link.getAttribute("href"));
+      expect(links).toContain(finalUrl);
+      expect(links).not.toContain(initialUrl);
+      expect(screen.queryByText("Updating season availability…")).not.toBeInTheDocument();
+    } finally { view.unmount(); vi.useRealTimers(); }
+  });
+
+  it("ignores an out-of-order poll success from the previous market", async () => {
+    vi.useFakeTimers();
+    nav.season = "1";
+    nav.country = "US";
+    const usUrl = "https://example.com/initial-us";
+    const lateUrl = "https://example.com/late-us";
+    const gbUrl = "https://example.com/final-gb";
+    const payload = (country: string, url: string, pending: boolean) => response({
+      body: { ...seriesBodyWithSeasons, offers: [], selected_season: 1,
+        refresh_pending: pending, episode_offers: [verifiedEpisodeOffer(1, 1, url, country)] },
+    });
+    let resolvePoll!: (value: ReturnType<typeof response>) => void;
+    const pendingPoll = new Promise<ReturnType<typeof response>>((resolve) => { resolvePoll = resolve; });
+    let usRequests = 0;
+    mockFetchRoutes({
+      "/api/preferences/": () => response({ body: preferencesBody }),
+      "/api/v2/unofficial/movie/1396/offers/?content_type=series": () => response({ body: unofficialBody }),
+      "/api/prime/series/1396/?current_country=US&season=1": () => ++usRequests === 1 ? payload("US", usUrl, true) : pendingPoll,
+      "/api/prime/series/1396/?current_country=GB&season=1": () => payload("GB", gbUrl, false),
+    });
+    const view = render(React.createElement(SeriesDetailPage, { params: { tmdb_id: "1396" } }));
+    try {
+      await act(async () => {});
+      await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+      expect(usRequests).toBe(2);
+      await act(async () => {
+        nav.country = "GB";
+        view.rerender(React.createElement(SeriesDetailPage, { params: { tmdb_id: "1396" } }));
+      });
+      await act(async () => { resolvePoll(payload("US", lateUrl, false)); });
+      const links = screen.getAllByRole("link").map((link) => link.getAttribute("href"));
+      expect(links).toContain(gbUrl);
+      expect(links).not.toContain(usUrl);
+      expect(links).not.toContain(lateUrl);
+      expect(screen.queryByText("Updating season availability…")).not.toBeInTheDocument();
+    } finally { view.unmount(); vi.useRealTimers(); }
+  });
+
+  it("defers a mutation reload until the pending market detail completes", async () => {
+    nav.season = "1";
+    nav.country = "US";
+    let resolveMarket!: (value: ReturnType<typeof response>) => void;
+    const deferred = new Promise<ReturnType<typeof response>>((resolve) => { resolveMarket = resolve; });
+    let gbRequests = 0;
+    const payload = (country: string, url: string, watchlisted = false) => response({
+      body: { ...seriesBodyWithSeasons, offers: [], selected_season: 1,
+        is_in_watchlist: watchlisted, episode_offers: [verifiedEpisodeOffer(1, 1, url, country)] },
+    });
+    mockFetchRoutes({
+      "/api/preferences/": () => response({ body: preferencesBody }),
+      "/api/v2/unofficial/movie/1396/offers/?content_type=series": () => response({ body: unofficialBody }),
+      "/api/prime/series/1396/?current_country=US&season=1": () => payload("US", "https://example.com/us"),
+      "/api/prime/series/1396/?current_country=GB&season=1": () => ++gbRequests === 1 ? deferred : payload("GB", "https://example.com/updated-gb", true),
+      "/api/watchlist/add/": () => response({ body: { message: "added" } }),
+    });
+    const view = render(React.createElement(SeriesDetailPage, { params: { tmdb_id: "1396" } }));
+    expect(await screen.findByText("Episode 1")).toBeInTheDocument();
+    nav.country = "GB";
+    await act(async () => { view.rerender(React.createElement(SeriesDetailPage, { params: { tmdb_id: "1396" } })); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /Add to Watchlist/i })); });
+    expect(gbRequests).toBe(1);
+    expect(screen.getByText("Updating season availability…")).toBeInTheDocument();
+    await act(async () => { resolveMarket(payload("GB", "https://example.com/stale-gb")); });
+    expect(gbRequests).toBe(2);
+    expect(screen.queryByText("Updating season availability…")).not.toBeInTheDocument();
+    const links = screen.getAllByRole("link").map((link) => link.getAttribute("href"));
+    expect(links).toContain("https://example.com/updated-gb");
+    expect(links).not.toContain("https://example.com/stale-gb");
   });
 
   it("auto-selects and labels a lone season", async () => {
