@@ -44,7 +44,7 @@ from typing import Optional
 
 from django.conf import settings
 from django.db import connection, transaction
-from django.db.models import Max
+from django.db.models import Max, Q
 from django.utils import timezone
 
 from availability.domain.enums import ContentType
@@ -270,20 +270,27 @@ def stale_refresh_scopes(
     return sorted(stale)
 
 
-def _latest_checks(tmdb_ids) -> dict:
-    """Map tmdb_id -> newest default-scope ``Offer.last_seen`` for those ids.
+def _latest_checks(identities, *, country=None) -> dict:
+    """Map exact typed title identities to newest default-source observation.
 
-    Ordering follows the scope the sweep refreshes: a title another source
-    refreshed an hour ago is still worth ordering by *its own* age here.
+    A known market is a hard boundary, matching the sweep's freshness scope.
+    None retains the legacy global scope. These timestamps only order the
+    candidates; claims, freshness, quotas and revision fencing stay separate.
     """
-    rows = (
-        Offer.objects.filter(
-            tmdb_id__in=list(tmdb_ids), source__slug=DEFAULT_SOURCE_SLUG
+    identities = set(identities)
+    if not identities:
+        return {}
+    scope = Q()
+    for content_type in {content_type for _, content_type in identities}:
+        scope |= Q(
+            content_type=content_type,
+            tmdb_id__in=[tmdb_id for tmdb_id, kind in identities if kind == content_type],
         )
-        .values("tmdb_id")
-        .annotate(latest=Max("last_seen"))
-    )
-    return {row["tmdb_id"]: row["latest"] for row in rows}
+    rows = Offer.objects.filter(scope, source__slug=DEFAULT_SOURCE_SLUG)
+    if country:
+        rows = rows.filter(country__code=country.upper())
+    rows = rows.values("tmdb_id", "content_type").annotate(latest=Max("last_seen"))
+    return {(row["tmdb_id"], row["content_type"]): row["latest"] for row in rows}
 
 
 def permanently_absent_scopes(tmdb_id, country: str | None = None) -> set[str]:
@@ -328,16 +335,16 @@ def _candidate_movies(user_id, content_types):
     return watched or movie_revision_snapshot(titles)
 
 
-def _order_candidates(pairs: list[tuple[int, int]]) -> list[tuple[int, int]]:
-    """Never-checked first, then oldest canonical check first."""
-    latest = _latest_checks(tmdb_id for _movie_id, tmdb_id in pairs)
-    return sorted(
-        pairs,
-        key=lambda pair: (
-            pair[1] in latest,
-            latest.get(pair[1]) or timezone.now(),
-        ),
+def _order_candidates(candidates, *, country=None) -> list[tuple[int, int]]:
+    """Order captured typed identities: never checked first, then oldest."""
+    types = {pk: (movie.tmdb_id, movie.content_type) for pk, (movie, _) in candidates.items()}
+    latest = _latest_checks(types.values(), country=country)
+    now = timezone.now()
+    ordered = sorted(
+        types,
+        key=lambda pk: (types[pk] in latest, latest.get(types[pk]) or now),
     )
+    return [(pk, types[pk][0]) for pk in ordered]
 
 
 @dataclass
@@ -540,7 +547,7 @@ def _process_watchlist_refresh_locked(
     )
 
     candidates = _candidate_movies(user_id, content_types)
-    pairs = _order_candidates([(pk, movie.tmdb_id) for pk, (movie, _) in candidates.items()])
+    pairs = _order_candidates(candidates, country=current_country)
     summary.attempted = len(pairs)
     from .availability_report import _permanent_miss_sources
     movies_by_id = {pk: movie for pk, (movie, _) in candidates.items()}
