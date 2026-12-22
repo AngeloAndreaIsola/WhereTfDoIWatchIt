@@ -68,6 +68,20 @@ def get_title_offer_evidence(
     return _split(result.offers)
 
 
+def get_episode_offer_evidence(movie, *, season, country, now=None) -> TitleOfferEvidence:
+    if (
+        movie.content_type != "series"
+        or not isinstance(season, int)
+        or isinstance(season, bool)
+        or season < 0
+    ):
+        return _split([])
+    result = AvailabilityQueryService().get_reconciled_for_series_episodes(
+        movie.tmdb_id, season, country, now=now,
+    )
+    return _split(result.offers)
+
+
 def get_offer_evidence(movie, *, season=None, country=None) -> OfferEvidence:
     return get_title_offer_evidence(movie, season=season, country=country).confirmed_and_history
 

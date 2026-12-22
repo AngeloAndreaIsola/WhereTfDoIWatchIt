@@ -325,6 +325,11 @@ export interface PrimeSeriesResponse {
   seasons?: SeasonSummary[];
   /** Season echoed back for `?season=N`; null/absent when unfiltered. */
   selected_season?: number | null;
+  /**
+   * Episode-level offers for the selected season. Kept apart from `offers` and
+   * `purchase_offers`: these cover individual episodes only, never a full season.
+   */
+  episode_offers?: PrimeOffer[];
   /** True while this title still waits in the backend refresh queue — the page polls until it clears. */
   refresh_pending?: boolean;
   /** Status of the newest refresh request: `"pending"` / `"done"` / `"failed"`, null when never requested. */
