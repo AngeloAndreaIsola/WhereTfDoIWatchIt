@@ -40,6 +40,7 @@ from availability.sources.justwatch_client import (
     JustWatchClient,
     JustWatchPackage,
 )
+from tracker.services.title_availability_cache import record_title_attempt, record_title_completion
 from tracker.models import (
     ExternalProviderMapping,
     Movie,
@@ -62,7 +63,6 @@ from tracker.services.provider_catalogue import (
     JUSTWATCH_INTEGRATION,
     sync_provider_catalogue,
 )
-from tracker.services.title_availability_cache import record_title_attempt, record_title_completion
 
 from . import aggregator_fixtures as fx
 
@@ -111,9 +111,10 @@ class JustWatchVariantPriceAPITests(TestCase):
         if catalogue:
             service.refresh_catalogue(country="NL")
         else:
-            check = record_title_attempt(self.movie, "justwatch", "NL")
-            result = service.refresh_content(self.movie, country="NL")
-            record_title_completion(check, result, succeeded=True)
+            attempt = record_title_attempt(self.movie, "justwatch", "NL")
+            result = service.refresh_content(self.movie, country="NL",
+                identity_revision_id=attempt.identity_revision_id, attempt_token=attempt.pk)
+            record_title_completion(attempt, result, succeeded=True)
         self.assertEqual(len(post.payloads), 1)
 
     def _availability_response(self):
@@ -634,15 +635,8 @@ class JustWatchRegressionCoverageTests(TestCase):
         source = source_with(post)
         service = AvailabilityRefreshService(source=source)
 
-        req = ContentRequest(tmdb_id=90001, title="Tokyo Midnight Stories", year=2024, content_type="series")
-        result = source.fetch(req, country="JP")
-
-        # Discoveries should have content and offers
-        self.assertTrue(result.contents)
-        self.assertTrue(result.offers)
-
-        # Persist through AvailabilityRefreshService
-        refresh_res = service._persist(result, tmdb_id=90001)
+        movie = Movie.objects.create(tmdb_id=90001, title="Tokyo Midnight Stories", year=2024, content_type="series")
+        refresh_res = service.refresh_content(movie, country="JP")
         self.assertGreater(refresh_res.processed, 0)
 
         # Check ProviderContent persisted
@@ -680,7 +674,7 @@ class JustWatchRegressionCoverageTests(TestCase):
         result = source.fetch(req, country="JP")
 
         with self.assertLogs("availability.services.refresh", level="WARNING") as cm:
-            refresh_res = service._persist(result, tmdb_id=None)
+            refresh_res = service._persist_catalogue(result)
 
         # ProviderContent row is preserved
         unres_content = ProviderContent.objects.filter(provider_content_id="ts90002").first()

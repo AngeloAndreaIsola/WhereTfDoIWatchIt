@@ -137,6 +137,10 @@ from .write_barrier import writer_barrier
 
 logger = logging.getLogger(__name__)
 
+
+class RefreshIdentityChanged(RuntimeError):
+    """The title identity changed while a title targeted fetch was in flight."""
+
 #: Confidence for a mapping a source stated outright (it reported the TMDb id
 #: itself). Below a title/year match on purpose: an exact external id is the
 #: strongest *automated* evidence available, but it is still a source's claim,
@@ -262,15 +266,29 @@ class AvailabilityRefreshService:
         self.contents = content_repository or ProviderContentRepository()
         self.prices = price_repository or OfferPriceRepository()
 
-    def refresh_content(self, movie, *, country=None) -> RefreshResult:
-        """Title-targeted refresh, optionally scoped to an explicit *country*.
+    def refresh_content(self, movie, *, country=None, identity_revision_id=None, attempt_token=None):
+        """Direct callers claim locally. Queue and sweep callers supply their claim."""
+        from tracker.services.title_availability_cache import record_title_attempt, record_title_completion
 
-        ``country`` is forwarded as a scope hint only. A source that ignores
-        scope hints (Streaming Availability answers for every country in one
-        call) is unaffected, while one that cannot answer without an explicit
-        market (JustWatch) raises rather than guessing a country. Callers that
-        omit it keep the previous behaviour exactly.
-        """
+        if identity_revision_id is None and attempt_token is None:
+            attempt = record_title_attempt(movie, self.source.slug, country, track_cache=False)
+            try:
+                result = self._fetch_title(movie, country, attempt.identity_revision_id, attempt.pk)
+            except Exception:
+                record_title_completion(attempt)
+                raise
+            record_title_completion(attempt, result, succeeded=True)
+            return result
+        if identity_revision_id is None or attempt_token is None:
+            raise RefreshIdentityChanged("Incomplete title refresh claim")
+        from tracker.services.title_availability_cache import owned_attempts
+        if not owned_attempts(movie.pk, identity_revision_id, attempt_token).filter(
+            source=self.source.slug, country=country or "", published_at=None,
+        ).exists():
+            raise RefreshIdentityChanged("Invalid title refresh claim")
+        return self._fetch_title(movie, country, identity_revision_id, attempt_token)
+
+    def _fetch_title(self, movie, country, identity_revision_id, attempt_token):
         try:
             request = ContentRequest.from_content(movie)
             if country:
@@ -283,7 +301,16 @@ class AvailabilityRefreshService:
                 self.source.slug, movie.tmdb_id, exc,
             )
             raise
-        return self._persist(result, tmdb_id=movie.tmdb_id)
+        try:
+            return self._persist(
+                result, tmdb_id=movie.tmdb_id,
+                identity_revision_id=identity_revision_id,
+                movie_id=movie.pk, attempt_token=attempt_token, country=country,
+                content_type=movie.content_type,
+            )
+        except RefreshIdentityChanged as exc:
+            exc.fetch_completed = True
+            raise
 
     def refresh_catalogue(self, *, provider=None, country=None, cursor=None,
                           pages: int = 1, priority=None) -> RefreshResult:
@@ -432,7 +459,7 @@ class AvailabilityRefreshService:
                     "checkpoint_not_persisted",
                     self.source.slug, declared_country,
                 )
-        refresh_result = self._persist(result, tmdb_id=None, persist_cursor=False)
+        refresh_result = self._persist_catalogue(result, persist_cursor=False)
         # Progress is a property of the *batch*, not of the offers it happened
         # to produce: a successful batch that maps zero titles still advances
         # the checkpoint. Writing it after the offer transaction means a
@@ -784,22 +811,55 @@ class AvailabilityRefreshService:
             ],
         )
 
-    def _persist(self, result, *, tmdb_id=None, persist_cursor=True) -> RefreshResult:
-        """Persist one refresh unit behind the shared availability write barrier.
-
-        All canonical availability writes (ProviderContent, ContentMapping,
-        Offer, OfferEvidence, OfferPrice) happen inside this method.  The shared
-        advisory lock held here is what lets the remediation command prove that
-        no refresh writer can start (or finish) around its mutation;
-        ``write_barrier`` documents the protocol and its deployment limits.
-        """
+    def _persist_catalogue(self, result, *, persist_cursor=True):
         with writer_barrier(f"availability refresh for {self.source.slug}"):
-            return self._persist_locked(
-                result, tmdb_id=tmdb_id, persist_cursor=persist_cursor
-            )
+            return self._persist_locked(result, persist_cursor=persist_cursor)
+
+    def _persist(self, result, *, tmdb_id, identity_revision_id, movie_id, content_type,
+                 attempt_token=None, country=None):
+        """Hold the Movie lock from single-use claim validation through publication."""
+        with writer_barrier(f"availability refresh for {self.source.slug}"):
+            from tracker.models import Movie, MovieIdentityRevision
+            with transaction.atomic():
+                # The relink path locks this same Movie row. Holding it through
+                # persistence makes the identity check and every write one
+                # indivisible publication decision.
+                live = Movie.objects.select_for_update().get(pk=movie_id)
+                revision_matches = MovieIdentityRevision.objects.filter(
+                    pk=identity_revision_id, movie_id=movie_id,
+                    retired_at__isnull=True, tmdb_id=tmdb_id,
+                    content_type=content_type, movie__tmdb_id=tmdb_id,
+                    movie__content_type=content_type,
+                ).exists()
+                if not revision_matches or (live.tmdb_id, live.content_type) != (tmdb_id, content_type):
+                    raise RefreshIdentityChanged("Movie identity changed during refresh")
+                from tracker.services.title_availability_cache import owned_attempts
+                claim = owned_attempts(movie_id, identity_revision_id, attempt_token).filter(
+                    published_at=None, source=self.source.slug, country=country or "",
+                )
+                if not claim.update(published_at=timezone.now()):
+                    raise RefreshIdentityChanged("Invalid or consumed title publication token")
+                failed_scopes = []
+                try:
+                    with transaction.atomic():
+                        return self._persist_locked(result, tmdb_id=tmdb_id, failed_scopes=failed_scopes)
+                except Exception as exc:
+                    if not failed_scopes:
+                        raise
+                    # Canonical writes rolled back. Retain the failed run audit
+                    # under the same Movie lock, then propagate the original error.
+                    failure = exc
+                    source, _ = Source.objects.get_or_create(
+                        slug=self.source.slug, defaults={"name": self.source.name, "type": self.source.source_type},
+                    )
+                    for provider, country, mode, authoritative in failed_scopes:
+                        run = self.sync_runs.start(provider=provider, country=country, source=source,
+                                                   mode=mode, authoritative=authoritative)
+                        self.sync_runs.mark_failed(run, failure)
+            raise failure
 
     def _persist_locked(
-        self, result, *, tmdb_id=None, persist_cursor=True
+        self, result, *, tmdb_id=None, persist_cursor=True, failed_scopes=None
     ) -> RefreshResult:
         capabilities = self.source.capabilities
 
@@ -988,8 +1048,11 @@ class AvailabilityRefreshService:
         except Exception as exc:
             # The transaction has already rolled back every offer write; the
             # run rows were created outside it and are marked failed here.
-            for run, _provider, _country, _group in runs:
-                self.sync_runs.mark_failed(run, exc)
+            for run, provider, country, _group in runs:
+                if failed_scopes is None:
+                    self.sync_runs.mark_failed(run, exc)
+                else:
+                    failed_scopes.append((provider, country, result.sync_mode, may_deactivate))
             logger.exception(
                 "availability_refresh_failed source=%s tmdb_id=%s sync_runs=%s "
                 "error=%s",
@@ -1138,8 +1201,11 @@ class AvailabilityRefreshService:
                 created_count += group_created
                 updated_count += group_updated
         except Exception as exc:
-            for run, _provider, _country, _group in runs:
-                self.sync_runs.mark_failed(run, exc)
+            for run, provider, country, _group in runs:
+                if failed_scopes is None:
+                    self.sync_runs.mark_failed(run, exc)
+                else:
+                    failed_scopes.append((provider, country, result.sync_mode, may_deactivate))
             raise
 
         return created_count, updated_count, persisted_identities, [run for run, *_ in runs]

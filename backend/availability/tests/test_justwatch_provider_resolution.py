@@ -6,9 +6,9 @@ from availability.models import ContentMapping, Country, Offer
 from availability.services.refresh import AvailabilityRefreshService
 from availability.sources.justwatch import JustWatchSource
 from availability.sources.justwatch_client import JustWatchClient
+from tracker.services.title_availability_cache import record_title_attempt, record_title_completion
 from tracker.models import ExternalProviderMapping, Movie, Provider, Subscription
 from tracker.services.provider_catalogue import run_sync_provider_catalogue
-from tracker.services.title_availability_cache import record_title_attempt, record_title_completion
 
 from . import aggregator_fixtures as fx
 
@@ -67,9 +67,10 @@ class JustWatchProviderResolutionTests(TestCase):
             return fx.FakeResponse(payload=payload)
 
         service = AvailabilityRefreshService(source=JustWatchSource(client=JustWatchClient(http_post=http_post)))
-        check = record_title_attempt(movie, "justwatch", "NL")
-        result = service.refresh_content(movie, country="NL")
-        record_title_completion(check, result, succeeded=True)
+        attempt = record_title_attempt(movie, "justwatch", "NL")
+        result = service.refresh_content(movie, country="NL",
+            identity_revision_id=attempt.identity_revision_id, attempt_token=attempt.pk)
+        record_title_completion(attempt, result, succeeded=True)
         return service, result
 
     def test_all_eleven_retained_canonical_offers_persist_and_present(self):

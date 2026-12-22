@@ -28,7 +28,7 @@ import datetime as dt
 import io
 import json
 import os
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
 from django.core.management import call_command
 from django.test import TestCase
@@ -71,7 +71,7 @@ class ProcessRefreshQueueTests(TestCase):
 
         summary = process_refresh_queue(budget=5, service=service)
 
-        service.refresh_content.assert_called_once_with(movie, country=None)
+        service.refresh_content.assert_called_once_with(movie, country=None, identity_revision_id=ANY, attempt_token=ANY)
         self.assertEqual(summary["refreshed"], 1)
         self.assertEqual(summary["requests_drained"], 1)
         self.assertEqual(summary["requests_pending"], 0)
@@ -384,7 +384,7 @@ class LegacyScopeTests(TestCase):
 
         summary = process_refresh_queue(budget=5, service=service)
 
-        service.refresh_content.assert_called_once_with(movie, country=None)
+        service.refresh_content.assert_called_once_with(movie, country=None, identity_revision_id=ANY, attempt_token=ANY)
         self.assertEqual(summary["refreshed"], 1)
         self.assertEqual(
             RefreshRequest.objects.get().status, RefreshRequestStatus.DONE
@@ -635,7 +635,7 @@ class PrimeDetailPendingFlagTests(TestCase):
         # constraint is satisfied when several scopes settle in one drain.
         calls = {"n": 0}
 
-        def _settle(m, country=None):
+        def _settle(m, *, country, identity_revision_id, attempt_token):
             calls["n"] += 1
             return local_offer(m, provider_content_id=f"settled-{calls['n']}")
 

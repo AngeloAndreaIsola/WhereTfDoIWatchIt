@@ -7,12 +7,19 @@ validation, and durable identity audits. Offline fixtures only.
 """
 
 from unittest.mock import patch
+from types import SimpleNamespace
 
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from tracker.models import Availability, Movie, MovieIdentityAudit, Region, WatchlistItem
+from tracker.models import (
+    Availability, Movie, MovieIdentityAudit, MovieIdentityRevision, RefreshRequest,
+    RefreshRequestOutcome, RefreshRequestStatus, Region, WatchlistItem,
+)
 from tracker.services.enrichment import resolve_or_create_movie, sync_movie_fields
+from tracker.services.identity_revisions import current_revision
+from tracker.services.refresh_requests import request_availability_refresh
+from availability.services.refresh import AvailabilityRefreshService, RefreshIdentityChanged
 from tracker.services.tmdb import TMDbItem
 from availability.services.candidate_acceptance import safe_enrich_or_create_movie
 
@@ -178,8 +185,8 @@ class LinkTmdbGuardTests(TestCase):
         self.assertEqual(genuine.title, "Natural Born Killers")
         self.assertEqual(MovieIdentityAudit.objects.count(), 0)
 
-    def test_rekey_audited_with_override_title(self):
-        movie = Movie.objects.create(tmdb_id=999, title="Placeholder", year=None)
+    def test_same_identity_audited_with_override_title(self):
+        movie = Movie.objects.create(tmdb_id=164, title="Placeholder", year=None)
         with patch("tracker.views.TMDbClient") as mock_cls:
             mock_cls.return_value.details.return_value = _details(164, "Breakfast at Tiffany's", 1961)
             resp = self.client.post(
@@ -194,11 +201,64 @@ class LinkTmdbGuardTests(TestCase):
         self.assertEqual(movie.canonical_title, "Breakfast at Tiffany's")
         audit = MovieIdentityAudit.objects.get(movie=movie)
         self.assertEqual(audit.operation, "link")
-        self.assertEqual(audit.changes["tmdb_id"], {"old": 999, "new": 164})
+        self.assertNotIn("tmdb_id", audit.changes)
         self.assertEqual(audit.changes["title"]["new"], "My Alias")
 
+    def test_disabled_relink_preserves_identity_and_queue(self):
+        movie = Movie.objects.create(tmdb_id=999, title="Placeholder", year=None)
+        old_revision = current_revision(movie)
+        old_request = request_availability_refresh(
+            movie, source="justwatch", country="NL", if_stale=False,
+            source_configuration={},
+        )
+        historical_miss = RefreshRequest.objects.create(
+            movie=movie, identity_revision=old_revision, source="justwatch", country="NL",
+            status=RefreshRequestStatus.DONE,
+            outcome=RefreshRequestOutcome.TITLE_NOT_FOUND,
+        )
+
+        with patch("tracker.views.TMDbClient") as mock_cls:
+            mock_cls.return_value.details.return_value = _details(164, "Breakfast at Tiffany's", 1961)
+            response = self.client.post(
+                f"/api/movie/{movie.pk}/link-tmdb/", data={"tmdb_id": 164},
+                content_type="application/json",
+            )
+
+        self.assertEqual(response.status_code, 409)
+        movie.refresh_from_db()
+        old_request.refresh_from_db()
+        self.assertEqual(movie.tmdb_id, 999)
+        self.assertEqual(old_request.status, RefreshRequestStatus.PENDING)
+        self.assertEqual(current_revision(movie).pk, old_revision.pk)
+        historical_miss.refresh_from_db()
+        self.assertEqual(historical_miss.identity_revision_id, old_revision.pk)
+        self.assertFalse(MovieIdentityAudit.objects.filter(movie=movie).exists())
+
+    def test_inflight_old_identity_result_is_discarded_at_publication(self):
+        movie = Movie.objects.create(tmdb_id=999, title="Placeholder", year=None)
+        old_revision = current_revision(movie)
+        old_id = movie.tmdb_id
+
+        # Simulate the relink winning the row lock after fetch and before the
+        # availability writer enters its publication transaction.
+        old_revision.retired_at = old_revision.recorded_at
+        old_revision.save(update_fields=["retired_at"])
+        movie.tmdb_id = 164
+        movie.save(update_fields=["tmdb_id"])
+        current_revision(movie)
+
+        service = AvailabilityRefreshService(source=SimpleNamespace(slug="justwatch"))
+        with patch.object(service, "_persist_locked") as publish:
+            with self.assertRaises(RefreshIdentityChanged):
+                service._persist(
+                    object(), tmdb_id=old_id,
+                    identity_revision_id=old_revision.pk,
+                    movie_id=movie.pk, content_type="movie",
+                )
+        publish.assert_not_called()
+
     def test_relink_without_override_uses_canonical_title_and_clears_flag(self):
-        movie = Movie.objects.create(tmdb_id=999, title="Old Alias", title_is_override=True)
+        movie = Movie.objects.create(tmdb_id=164, title="Old Alias", title_is_override=True)
         with patch("tracker.views.TMDbClient") as mock_cls:
             mock_cls.return_value.details.return_value = _details(164, "Breakfast at Tiffany's", 1961)
             resp = self.client.post(
@@ -227,11 +287,10 @@ class LinkTmdbGuardTests(TestCase):
                 data={"tmdb_id": 164, "content_type": "series", "confirm_type_change": True},
                 content_type="application/json",
             )
-            self.assertEqual(resp.status_code, 200, resp.content)
+            self.assertEqual(resp.status_code, 409, resp.content)
         movie.refresh_from_db()
-        self.assertEqual(movie.content_type, "series")
-        audit = MovieIdentityAudit.objects.get(movie=movie)
-        self.assertEqual(audit.changes["content_type"], {"old": "movie", "new": "series"})
+        self.assertEqual(movie.content_type, "movie")
+        self.assertFalse(MovieIdentityAudit.objects.filter(movie=movie).exists())
 
 
 class RemoveWatchlistTypedTests(TestCase):
