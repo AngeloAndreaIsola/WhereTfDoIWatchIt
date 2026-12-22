@@ -100,16 +100,22 @@ def retire_current_revision(movie) -> MovieIdentityRevision:
     revision.save(update_fields=["retired_at"])
 
     now = timezone.now()
-    attempts = TitleRefreshAttempt.objects.filter(identity_revision=revision, settled_at=None)
+    from .title_availability_cache import TITLE_ATTEMPT_EXPIRED_ERROR, record_historical_title_completion
+
+    expired = TitleRefreshAttempt.objects.filter(
+        identity_revision=revision, settled_at__isnull=True, expires_at__lte=now,
+    ).select_related("identity_revision")
+    for attempt in expired:
+        record_historical_title_completion(attempt, error=TITLE_ATTEMPT_EXPIRED_ERROR)
+    claimed = TitleRefreshAttempt.objects.filter(
+        identity_revision=revision, settled_at__isnull=True,
+        expires_at__gt=now, request_id__isnull=False,
+    ).values("request_id")
     pending = RefreshRequest.objects.filter(identity_revision=revision, status=RefreshRequestStatus.PENDING)
     terminal = dict(status=RefreshRequestStatus.BLOCKED, blocked_reason=BlockedReason.SUPERSEDED,
                     completed_at=now)
-    pending.filter(pk__in=attempts.values("request_id")).update(
-        **terminal, attempts=F("attempts") + 1, last_error="In-flight refresh superseded",
-    )
-    TitleAvailabilityCheck.objects.filter(pk__in=attempts.values("title_check_id")).update(in_progress=False)
-    attempts.update(settled_at=now)
-    pending.update(**terminal, last_error="Superseded before claim")
+    pending.exclude(pk__in=claimed).update(**terminal, last_error="Superseded before claim")
+    TitleAvailabilityCheck.objects.filter(identity_revision=revision).update(in_progress=False)
     return revision
 
 

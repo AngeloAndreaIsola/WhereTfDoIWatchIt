@@ -105,7 +105,9 @@ from .title_availability_cache import (
     ATTEMPT_COOLDOWN,
     departure_for_source,
     eligible_aggregator_sources,
+    reconcile_expired_current_attempts,
     reserved_title_attempt,
+    record_historical_title_completion,
     record_title_completion,
     title_attempted_recently,
     title_departures,
@@ -962,15 +964,30 @@ def _has_reusable_permanent_negative(
 def _prepare_request(request, movie, revision, source, country, scope_limiter, summary,
                      rate_limit_hit, quota_circuit, permanent_negative_scopes, source_configurations):
     """Serialize local decisions with retirement. Return departures when I/O is due."""
+    now = timezone.now()
     Movie.objects.select_for_update().only("pk").get(pk=movie.pk)
     available = current_evidence(RefreshRequest.objects.filter(
         pk=request.pk, status=RefreshRequestStatus.PENDING, identity_revision=revision,
-    )).filter(~Exists(TitleRefreshAttempt.objects.filter(
+    )).annotate(expired_attempt=Exists(TitleRefreshAttempt.objects.filter(
         identity_revision=revision, source=source, country=country,
-        settled_at=None, expires_at__gt=timezone.now(),
+        settled_at=None, expires_at__lte=now,
+    ))).filter(~Exists(TitleRefreshAttempt.objects.filter(
+        identity_revision=revision, source=source, country=country,
+        settled_at=None, expires_at__gt=now,
     )))
-    if not available.exists():
+    expired_attempt = available.values_list("expired_attempt", flat=True).first()
+    if expired_attempt is None:
         return rate_limit_hit
+    if expired_attempt:
+        expiry_outcome = reconcile_expired_current_attempts(
+            movie, revision, source, country, now,
+        )
+        request.refresh_from_db()
+        if request.status != RefreshRequestStatus.PENDING:
+            if request.pk in expiry_outcome["terminal_request_ids"]:
+                summary.errors += 1
+                summary.requests_drained += 1
+            return rate_limit_hit
     if source in TITLE_AGGREGATORS:
         authorized = source in eligible_aggregator_sources([source], country, movie.content_type)
     else:
@@ -1282,6 +1299,11 @@ def _drain_one(
 
     with transaction.atomic():
         if check is not None:
+            historical = record_historical_title_completion(
+                check, succeeded=error is None, error=error,
+            )
+            if historical is not None:
+                return rate_limit_hit
             if not record_title_completion(check, result, succeeded=error is None):
                 return rate_limit_hit
         elif not isinstance(error, RateLimitExceeded):

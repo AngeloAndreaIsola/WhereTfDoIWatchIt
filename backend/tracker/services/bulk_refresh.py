@@ -100,6 +100,7 @@ from .title_availability_cache import (
     departures_for_titles,
     eligible_aggregator_sources,
     reserved_title_attempt,
+    record_historical_title_completion,
     record_title_completion,
     title_check_is_due,
     title_departures,
@@ -654,14 +655,35 @@ def _process_watchlist_refresh_locked(
                     result = refresh_content_for_revision(
                         scope_service, movie, country=current_country, revision=revision, attempt=check,
                     )
-                if record_title_completion(check, result, succeeded=True):
+                with transaction.atomic():
+                    historical = record_historical_title_completion(check, succeeded=True)
+                    completed = historical is None and record_title_completion(
+                        check, result, succeeded=True,
+                    )
+                if historical is not None:
+                    continue
+                if completed:
                     summary.refreshed += 1
-            except RateLimitExceeded:
-                record_title_completion(check)
+            except RateLimitExceeded as exc:
+                with transaction.atomic():
+                    historical = record_historical_title_completion(
+                        check, succeeded=False, error=exc,
+                    )
+                    if historical is None:
+                        record_title_completion(check)
+                if historical is not None:
+                    continue
                 summary.note_rate_limited_source(slug)
                 summary.skipped_rate_limited += 1
             except SourceQuotaExceeded as exc:
-                record_title_completion(check)
+                with transaction.atomic():
+                    historical = record_historical_title_completion(
+                        check, succeeded=False, error=exc,
+                    )
+                    if historical is None:
+                        record_title_completion(check)
+                if historical is not None:
+                    continue
                 # An upstream refusal, not our local limiter. Plan exhaustion
                 # is terminal for the rest of this tick and costs no offer
                 # write; a short rate window stays retryable and never trips
@@ -683,23 +705,29 @@ def _process_watchlist_refresh_locked(
                     )
             except UpstreamTitleNotFound as exc:
                 with transaction.atomic():
-                    if not record_title_completion(check):
-                        continue
-                    # The same scoped evidence as a queued definitive miss. The
-                    # shared history reader owns reuse and supersession policy;
-                    # transient failures never enter this evidence path.
-                    RefreshRequest.objects.create(
-                        movie=movie,
-                        identity_revision=revision,
-                        source=slug,
-                        country=current_country,
-                        priority=RefreshPriority.BACKGROUND,
-                        status=RefreshRequestStatus.DONE,
-                        outcome=RefreshRequestOutcome.TITLE_NOT_FOUND,
-                        attempts=1,
-                        requested_at=requested_at,
-                        completed_at=timezone.now(),
+                    historical = record_historical_title_completion(
+                        check, succeeded=False, error=exc,
                     )
+                    if historical is None:
+                        if not record_title_completion(check):
+                            continue
+                        # The same scoped evidence as a queued definitive miss. The
+                        # shared history reader owns reuse and supersession policy;
+                        # transient failures never enter this evidence path.
+                        RefreshRequest.objects.create(
+                            movie=movie,
+                            identity_revision=revision,
+                            source=slug,
+                            country=current_country,
+                            priority=RefreshPriority.BACKGROUND,
+                            status=RefreshRequestStatus.DONE,
+                            outcome=RefreshRequestOutcome.TITLE_NOT_FOUND,
+                            attempts=1,
+                            requested_at=requested_at,
+                            completed_at=timezone.now(),
+                        )
+                if historical is not None:
+                    continue
                 summary.skipped_upstream_missing += 1
                 logger.info(
                     "Upstream has no record of tmdb_id=%s source=%s: %s",
@@ -708,7 +736,14 @@ def _process_watchlist_refresh_locked(
             except (SourceFetchError, TimeoutError) as exc:
                 # Provider failures and timeouts consume the reserved attempt
                 # and run budget, but must not stop later watchlist titles.
-                record_title_completion(check)
+                with transaction.atomic():
+                    historical = record_historical_title_completion(
+                        check, succeeded=False, error=exc,
+                    )
+                    if historical is None:
+                        record_title_completion(check)
+                if historical is not None:
+                    continue
                 summary.errors += 1
                 logger.error(
                     "Error refreshing movie tmdb_id=%s source=%s: %s",
@@ -718,7 +753,14 @@ def _process_watchlist_refresh_locked(
                 # The attempt was already charged above. Treat unexpected
                 # exception types as failed attempts too, then continue with
                 # the remaining source/title pairs under the same budget.
-                record_title_completion(check)
+                with transaction.atomic():
+                    historical = record_historical_title_completion(
+                        check, succeeded=False, error=exc,
+                    )
+                    if historical is None:
+                        record_title_completion(check)
+                if historical is not None:
+                    continue
                 logger.exception(
                     "Unexpected error refreshing movie tmdb_id=%s source=%s: %s",
                     movie.tmdb_id, slug, exc,

@@ -301,12 +301,16 @@ class AvailabilityRefreshService:
                 self.source.slug, movie.tmdb_id, exc,
             )
             raise
-        return self._persist(
-            result, tmdb_id=movie.tmdb_id,
-            identity_revision_id=identity_revision_id,
-            movie_id=movie.pk, attempt_token=attempt_token, country=country,
-            content_type=movie.content_type,
-        )
+        try:
+            return self._persist(
+                result, tmdb_id=movie.tmdb_id,
+                identity_revision_id=identity_revision_id,
+                movie_id=movie.pk, attempt_token=attempt_token, country=country,
+                content_type=movie.content_type,
+            )
+        except RefreshIdentityChanged as exc:
+            exc.fetch_completed = True
+            raise
 
     def refresh_catalogue(self, *, provider=None, country=None, cursor=None,
                           pages: int = 1, priority=None) -> RefreshResult:
