@@ -1,6 +1,6 @@
 # #101 — Season and episode coverage, existing-evidence audit (B5-C)
 
-**Baseline:** `cfcf73b535ffcd6c3b363ab868889f240cecde01` (PR #282 merged). **Scope:** source code, existing fixture evidence and the reviewed API/UI behavior. No live queries, serving inventory, account entitlement checks, or claim of current provider catalogue coverage. Keep #101 open pending review and any separately authorized representative serving cohort.
+**Baseline:** `cfcf73b535ffcd6c3b363ab868889f240cecde01` (PR #282 merged); integrated master `51af2f82334ca93b7f92e94f25b5e4bf8e270a3d` (PR #281 merged, no serving migration). **Scope:** source code, existing fixture evidence and the reviewed API/UI behavior. No live queries, serving inventory, account entitlement checks, or claim of current provider catalogue coverage. Keep #101 open pending review and any separately authorized representative serving cohort.
 
 ## Source capability versus proven coverage
 
@@ -23,8 +23,8 @@ These are adapters, not a census of streaming services or territories. A declare
 ## API/UI contract after #282
 
 - A season selector selects a typed series, exact country and explicit season. Series and season offer surfaces remain separate from `episode_offers`; a movie sharing a numeric TMDb ID cannot contribute an episode.
-- Episode-specific links depend on explicit scoped current episode evidence, not a show/season landing link, episode ordinal alone, missing evidence, or presence elsewhere. Paid rental/purchase remain separately labelled; provider metadata does not establish a user's subscription or viewing rights.
-- Expired and conflicting rows, unrelated seasons/markets, and known typed identity collisions are not selected as episode offers. A current row does not prove every episode or even complete provider coverage.
+- Episode-link candidates require a current, typed episode-scoped offer record for the selected season/country and a nonempty provider-supplied URL. The URL is associated with that record; its actual destination (including whether it opens the episode rather than a series/season landing page) and playback have not been independently visited or verified. Episode ordinal alone, missing evidence, and presence elsewhere are insufficient. Paid rental/purchase remain separately labelled; provider metadata does not establish a user's subscription or viewing rights.
+- The API selects reconciled, currently available, recently verified episode evidence within the exact typed title, season and country; expired, stale, not-yet-started, deactivated or uncorroborated rows and known typed identity mismatches do not qualify. Reconciliation may withhold offers when a conflict invalidates their mapping/window/availability evidence, while other conflicts (for example differing quality or language facts) can remain recorded on effective offers; not every conflict excludes a row. A current row does not prove every episode or even complete provider coverage.
 - Changing season/country invalidates older responses and their links; background polls cannot invalidate a pending authoritative load. The frontend distinguishes unknown coverage from explicit scoped availability.
 
 ## Representative deterministic fixture, not serving census
