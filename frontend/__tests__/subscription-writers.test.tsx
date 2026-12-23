@@ -409,6 +409,21 @@ describe("subscription writers", () => {
     expect(getPreferenceSnapshot().revision).toBe(1);
   });
 
+  it.each([
+    ["aStEr", { ...record, name: "Old subscription name", provider: { id: 1, slug: "aster-tv", name: "Aster" } }],
+    ["ASTER-TV", { ...record, name: "Old subscription name", provider: { id: 1, slug: "aster-tv", name: "Aster" } }],
+  ])("acknowledges a provider resolved by %s even with a historical stored name", async (requested, savedRecord) => {
+    const writes = stubWrites();
+    const onSuccess = vi.fn();
+    render(<SubscriptionForm onSuccess={onSuccess} />);
+    fireEvent.change(screen.getByPlaceholderText(/service name/i), { target: { value: requested } });
+    fireEvent.click(screen.getByRole("button", { name: "Add Subscription" }));
+    await waitFor(() => expect(writes).toHaveLength(1));
+    await writes[0].answer(reply(201, savedRecord));
+    await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
+    expect(getPreferenceSnapshot().revision).toBe(1);
+  });
+
   async function expectUnconfirmed(writes: ReturnType<typeof stubWrites>) {
     expect(await screen.findByText(/Unconfirmed change for aster/)).toBeInTheDocument();
     expect(card()).toBeDisabled();
@@ -467,6 +482,8 @@ describe("subscription writers", () => {
     ["the wrong status", reply(201, selection)],
     ["a conflict without a selection", reply(409, { code: "revision_conflict" })],
     ["a partial conflict", reply(409, { code: "revision_conflict", selection: { revision: 5 } })],
+    ["a same-revision conflict", reply(409, { code: "revision_conflict", selection })],
+    ["an exact replay that must be acknowledged, not conflicted", reply(409, { code: "revision_conflict", selection: { ...selection, revision: 2 } })],
     ["a selected plan conflict without a plan ID", reply(409, { code: "revision_conflict", selection: { ...selection, plan_state: "selected", plan_id: null } })],
     ["a plan conflict without a held subscription", reply(409, { code: "revision_conflict", selection: { ...selection, holding: "no", plan_state: "selected", plan_id: "plan-a" } })],
     ["another conflict code", reply(409, { code: "other", selection })],
@@ -498,6 +515,9 @@ describe("subscription writers", () => {
   it.each([
     ["the wrong status", reply(200, record)],
     ["an empty record", reply(201)],
+    ["an unrelated unlinked record", reply(201, { ...record, name: "Other service" })],
+    ["an unrelated provider-backed record", reply(201, { ...record, provider: { id: 8, slug: "other", name: "Other service" } })],
+    ["an insufficient provider identity", reply(201, { ...record, provider: { id: 1, slug: "aster" } })],
     ["an unreadable body", unreadable(201)],
   ])("does not run the legacy form's callback for %s", async (_name, response) => {
     const writes = stubWrites();

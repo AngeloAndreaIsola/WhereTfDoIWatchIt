@@ -45,7 +45,7 @@ export function SubscriptionForm({ onSuccess }: SubscriptionFormProps) {
           throw new HttpWriteError(errMsg, res.status);
         }
         const record: unknown = await res.json().catch(() => null);
-        if (res.status !== 201 || !isCreatedSubscription(record)) {
+        if (res.status !== 201 || !isCreatedSubscription(record, trimmed)) {
           throw new Error("The server did not confirm the new subscription.");
         }
       }, REJECTS_BEFORE_MUTATION.subscriptionCreate);

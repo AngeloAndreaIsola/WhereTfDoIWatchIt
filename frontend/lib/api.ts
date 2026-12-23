@@ -1497,17 +1497,26 @@ export async function toggleProviderAccess(providerSlug: string): Promise<Provid
 }
 
 /** `SubscriptionSerializer`'s record for a subscription created without a mode. */
-export function isCreatedSubscription(value: unknown): boolean {
+export function isCreatedSubscription(value: unknown, requestedName: string): boolean {
   if (!isRecord(value)) return false;
   const { id, name, provider, access_mode } = value;
-  return (
-    isPositiveInteger(id) &&
-    typeof name === "string" &&
-    name.trim() !== "" &&
-    (provider === null ||
-      (isRecord(provider) && isPositiveInteger(provider.id) && typeof provider.slug === "string")) &&
-    access_mode === "included"
-  );
+  const requested = requestedName.trim();
+  if (!requested || !isPositiveInteger(id) ||
+      typeof name !== "string" || name.trim() === "" || access_mode !== "included") {
+    return false;
+  }
+  // An unlinked legacy row uses the exact trimmed submitted name.
+  if (provider === null) return name === requested;
+  // A linked existing row can retain a historical name. The backend resolves
+  // the submitted text against the canonical provider name or slug (iexact).
+  // Validate that identity, never the historical subscription label.
+  if (!isRecord(provider) || !isPositiveInteger(provider.id) ||
+      typeof provider.slug !== "string" || !provider.slug.trim() ||
+      typeof provider.name !== "string" || !provider.name.trim()) {
+    return false;
+  }
+  const normalized = requested.toLowerCase();
+  return provider.slug.toLowerCase() === normalized || provider.name.toLowerCase() === normalized;
 }
 
 // ─── Market-scoped subscription selection (#103) ────────────────────────────
@@ -1680,7 +1689,15 @@ export async function saveMarketSelection(
   const parsed: unknown = await res.json().catch(() => null);
   const body = isRecord(parsed) ? parsed : {};
   // Anything short of the complete typed conflict stays an unknown outcome.
-  if (res.status === 409 && body.code === "revision_conflict" && isMarketSelection(body.selection)) {
+  if (
+    res.status === 409 &&
+    body.code === "revision_conflict" &&
+    isMarketSelection(body.selection) &&
+    body.selection.revision !== input.revision &&
+    // The backend returns 200, not 409, for an identical replay one
+    // revision behind. Such a contradictory response is also uncertain.
+    !isSavedSelection(body.selection, input)
+  ) {
     throw new MarketSelectionConflictError(body.selection);
   }
   if (!res.ok) {

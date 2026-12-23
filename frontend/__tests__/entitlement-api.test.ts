@@ -49,19 +49,19 @@ describe("issue103 market selection API client", () => {
     expect(JSON.parse(String(init!.body))).toEqual(input);
   });
 
-  it("treats HTTP 409 as a conflict carrying the freshly saved selection", async () => {
+  it.each([2, 4])("treats HTTP 409 revision %i as a conflict carrying the freshly saved selection", async (revision) => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => ({
         ok: false,
         status: 409,
-        json: async () => ({ code: "revision_conflict", selection: saved }),
+        json: async () => ({ code: "revision_conflict", selection: { ...saved, revision } }),
       }))
     );
 
     const error = await saveMarketSelection("aster", "NL", input).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(MarketSelectionConflictError);
-    expect((error as MarketSelectionConflictError).selection).toEqual(saved);
+    expect((error as MarketSelectionConflictError).selection).toEqual({ ...saved, revision });
   });
 
   it("surfaces a validation failure instead of a silent overwrite", async () => {
