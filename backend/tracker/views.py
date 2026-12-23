@@ -399,7 +399,7 @@ def unified_catalog(request):
             # movie's state to an unrelated series (or vice versa). Rows with
             # a missing/invalid media type never resolve and are never
             # claimed watched. One batched read serves the whole page.
-            watched_ids = watched_identity_keys(scraped_items)
+            watched_ids = watched_identity_keys(scraped_items, user_id=user)
             keep = []
             for item in scraped_items:
                 key = identity_key(item.get("tmdb_id"), item.get("content_type"))
