@@ -12,7 +12,10 @@ from django.test import SimpleTestCase, TestCase, TransactionTestCase
 from availability.services.legacy_ingest import ingest_scraped_mapping
 from config.test_database import require_disposable_database
 from tracker.models import BlockedReason, Movie, MovieIdentityAudit, Provider, RefreshRequest, Region, ScrapedContentMapping, UserMovieData, WatchlistItem
-from tracker.services.enrichment import enrich_movie_from_tmdb, resolve_or_create_movie, sync_movie_fields
+from tracker.services.enrichment import (
+    PublicationOutcome, capture_publication_snapshot, enrich_movie_from_tmdb,
+    resolve_or_create_movie, sync_movie_fields,
+)
 from tracker.services.letterboxd import LetterboxdRow, import_rows
 from tracker.services.tmdb import TMDbItem
 from tracker.services.refresh_requests import _candidate_batch, request_availability_refresh
@@ -344,7 +347,10 @@ class QuarantineVisibilityTests(TestCase):
             with self.assertRaises(Movie.DoesNotExist):
                 resolve_or_create_movie(875001)
         tmdb.assert_not_called()
-        self.assertFalse(sync_movie_fields(self.quarantined, Mock()))
+        self.assertIsNone(capture_publication_snapshot(self.quarantined))
+        self.assertIs(
+            sync_movie_fields(self.quarantined, Mock(), snapshot=None), PublicationOutcome.FAILED,
+        )
         self.assertIsNone(request_availability_refresh(self.quarantined))
         self.assertNotIn(pending, _candidate_batch(set(), "streaming_availability"))
         pending.refresh_from_db()

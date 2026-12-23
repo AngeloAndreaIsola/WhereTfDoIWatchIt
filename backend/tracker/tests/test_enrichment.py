@@ -5,7 +5,10 @@ from django.test import TestCase, override_settings
 from unittest.mock import patch, MagicMock
 
 from tracker.models import Movie
-from tracker.services.enrichment import enrich_movie_from_tmdb, resolve_or_create_movie, sync_movie_fields
+from tracker.services.enrichment import (
+    PublicationOutcome, capture_publication_snapshot, enrich_movie_from_tmdb,
+    resolve_or_create_movie, sync_movie_fields,
+)
 from tracker.services.tmdb import TMDbItem
 
 
@@ -30,6 +33,10 @@ def _details(**kwargs):
     )
 
 
+def _sync(movie, details):
+    return sync_movie_fields(movie, details, snapshot=capture_publication_snapshot(movie))
+
+
 class SyncMovieFieldsTests(TestCase):
     def test_no_change_returns_false(self):
         movie = Movie.objects.create(
@@ -39,9 +46,9 @@ class SyncMovieFieldsTests(TestCase):
             canonical_title="A",
         )
         details = _details(
-            title="A", overview="old", poster_path="p.jpg", year=2020, rating=7.0,
+            tmdb_id=1, title="A", overview="old", poster_path="p.jpg", year=2020, rating=7.0,
         )
-        self.assertFalse(sync_movie_fields(movie, details))
+        self.assertIs(_sync(movie, details), PublicationOutcome.UNCHANGED)
         movie.refresh_from_db()
         self.assertEqual(movie.overview, "old")
 
@@ -51,8 +58,8 @@ class SyncMovieFieldsTests(TestCase):
             overview="", poster_path="", genres=[], genre_ids=[],
             cast=[], director=[], tmdb_rating=None, seasons_data=[],
         )
-        details = _details(overview="new overview")
-        self.assertTrue(sync_movie_fields(movie, details))
+        details = _details(tmdb_id=2, overview="new overview")
+        self.assertIs(_sync(movie, details), PublicationOutcome.UPDATED)
         movie.refresh_from_db()
         self.assertEqual(movie.overview, "new overview")
 
@@ -63,8 +70,8 @@ class SyncMovieFieldsTests(TestCase):
             genre_ids=[], cast=[], director=[], tmdb_rating=5.0,
             seasons_data=[], canonical_title="C",
         )
-        details = _details(title="C", overview=None, poster_path=None, rating=None)
-        self.assertFalse(sync_movie_fields(movie, details))
+        details = _details(tmdb_id=3, title="C", overview=None, poster_path=None, rating=None)
+        self.assertIs(_sync(movie, details), PublicationOutcome.UNCHANGED)
         movie.refresh_from_db()
         self.assertEqual(movie.overview, "existing")
         self.assertEqual(movie.poster_path, "existing.jpg")
@@ -77,8 +84,8 @@ class SyncMovieFieldsTests(TestCase):
             cast=[], director=[], tmdb_rating=None, seasons_data=[],
         )
         new_cast = [{"id": 1, "name": "Alice"}]
-        details = _details(cast=new_cast)
-        self.assertTrue(sync_movie_fields(movie, details))
+        details = _details(tmdb_id=4, cast=new_cast)
+        self.assertIs(_sync(movie, details), PublicationOutcome.UPDATED)
         movie.refresh_from_db()
         self.assertEqual(movie.cast, new_cast)
 
@@ -89,8 +96,8 @@ class SyncMovieFieldsTests(TestCase):
             cast=[], director=[], tmdb_rating=None, seasons_data=[],
         )
         seasons = [{"season_number": 1, "episode_count": 10}]
-        details = _details(seasons_data=seasons, content_type="series")
-        self.assertTrue(sync_movie_fields(movie, details))
+        details = _details(tmdb_id=5, seasons_data=seasons, content_type="series")
+        self.assertIs(_sync(movie, details), PublicationOutcome.UPDATED)
         movie.refresh_from_db()
         self.assertEqual(movie.seasons_data, seasons)
 
@@ -100,8 +107,8 @@ class SyncMovieFieldsTests(TestCase):
             overview="", poster_path="", genres=[], genre_ids=[],
             cast=[], director=[], tmdb_rating=None, seasons_data=[],
         )
-        details = _details(year=2020)
-        self.assertTrue(sync_movie_fields(movie, details))
+        details = _details(tmdb_id=6, year=2020)
+        self.assertIs(_sync(movie, details), PublicationOutcome.UPDATED)
         movie.refresh_from_db()
         self.assertEqual(movie.year, 2020)
 
@@ -111,8 +118,8 @@ class SyncMovieFieldsTests(TestCase):
             overview="", poster_path="", genres=[], genre_ids=[],
             cast=[], director=[], tmdb_rating=None, seasons_data=[],
         )
-        details = _details(director=["Dir One"])
-        self.assertTrue(sync_movie_fields(movie, details))
+        details = _details(tmdb_id=7, director=["Dir One"])
+        self.assertIs(_sync(movie, details), PublicationOutcome.UPDATED)
         movie.refresh_from_db()
         self.assertEqual(movie.director, ["Dir One"])
 
@@ -121,7 +128,7 @@ class EnrichMovieFromTmdbTests(TestCase):
     @override_settings(TMDB_API_KEY=TMDB_KEY)
     @patch("tracker.services.enrichment.TMDbClient")
     def test_calls_details_and_sync(self, MockClient):
-        details = _details(overview="from api", year=2021)
+        details = _details(tmdb_id=10, overview="from api", year=2021)
         instance = MockClient.return_value
         instance.is_configured.return_value = True
         instance.details.return_value = details

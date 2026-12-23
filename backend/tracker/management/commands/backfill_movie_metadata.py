@@ -13,6 +13,10 @@ Respects a daily-ish budget: each ``details`` call is 1 TMDb request. Use
 ``--limit`` to cap how many rows are processed in one run (e.g. to stay under
 free-tier rate limits) and ``--only-missing`` (default) to skip already-complete
 rows.
+
+The summary counts each processed row exactly once:
+``processed = updated + unchanged + stale_skipped + failed``. ``stale=`` is the
+legacy name of ``stale_skipped`` (same count; do not add both).
 """
 from __future__ import annotations
 
@@ -22,8 +26,10 @@ from django.core.management.base import BaseCommand
 from django.db.models import Q
 
 from ...models import Movie
-from ...services.enrichment import sync_movie_fields
-from ...services.tmdb import TMDbClient, TMDbItem
+from ...services.enrichment import (
+    PublicationOutcome, capture_publication_snapshot, sync_movie_fields,
+)
+from ...services.tmdb import TMDbClient
 
 
 class Command(BaseCommand):
@@ -92,9 +98,23 @@ class Command(BaseCommand):
         client = TMDbClient()
         processed = 0
         updated = 0
+        unchanged = 0
+        stale_skipped = 0
         failed = 0
         for movie in qs.iterator():
             processed += 1
+            # Capture before the fetch so a relink made meanwhile is rejected.
+            snapshot = capture_publication_snapshot(movie)
+            if snapshot is None:
+                # No receipt, so no fetch. The refusal does not say why, so a row
+                # relinked before capture also counts as failed, not stale.
+                failed += 1
+                self.stderr.write(
+                    self.style.WARNING(
+                        f"  skip tmdb_id={movie.tmdb_id} ({movie.title}): identity not verified"
+                    )
+                )
+                continue
             try:
                 details = client.details(movie.tmdb_id, content_type=movie.content_type)
             except Exception as exc:
@@ -105,15 +125,35 @@ class Command(BaseCommand):
                     )
                 )
                 continue
-            if isinstance(details, TMDbItem) and sync_movie_fields(movie, details):
+            outcome = sync_movie_fields(movie, details, snapshot=snapshot)
+            if outcome is PublicationOutcome.UPDATED:
                 updated += 1
                 if (processed % 25) == 0:
                     self.stdout.write(f"  ...{processed} processed, {updated} updated")
+            elif outcome is PublicationOutcome.UNCHANGED:
+                unchanged += 1
+            elif outcome is PublicationOutcome.STALE_SKIPPED:
+                stale_skipped += 1
+                self.stderr.write(
+                    self.style.WARNING(
+                        f"  stale tmdb_id={movie.tmdb_id} ({movie.title}): identity changed during fetch"
+                    )
+                )
+            elif outcome is PublicationOutcome.FAILED:
+                failed += 1
+                self.stderr.write(
+                    self.style.WARNING(
+                        f"  skip tmdb_id={movie.tmdb_id} ({movie.title}): provider result not verified"
+                    )
+                )
+            else:
+                raise AssertionError(f"unclassified publication outcome: {outcome!r}")
             if delay:
                 time.sleep(delay)
 
         self.stdout.write(
             self.style.SUCCESS(
-                f"Done. processed={processed} updated={updated} failed={failed}"
+                f"Done. processed={processed} updated={updated} failed={failed} "
+                f"stale={stale_skipped} unchanged={unchanged} stale_skipped={stale_skipped}"
             )
         )
