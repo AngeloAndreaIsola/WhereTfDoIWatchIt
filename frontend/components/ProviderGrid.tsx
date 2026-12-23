@@ -9,6 +9,7 @@ import type {
   MarketSelectionInput,
 } from "@/lib/api";
 import MarketPlanSelector from "./MarketPlanSelector";
+import { scopesOverlap, type SubscriptionWrite } from "@/lib/subscriptionWrites";
 
 export type { ProviderItem } from "@/lib/api";
 
@@ -42,6 +43,8 @@ interface ProviderGridProps {
   /** Per-slug failure text from the last press (backend `last_run_error` is the fallback). */
   refreshErrors?: Record<string, string>;
   loading?: boolean;
+  /** Unsettled or unconfirmed writes; overlapping controls stay disabled. */
+  writes?: readonly SubscriptionWrite[];
 }
 
 /** How each access mode is shown on a card, in selector order. */
@@ -73,6 +76,7 @@ export default function ProviderGrid({
   refreshPending,
   refreshErrors,
   loading = false,
+  writes = [],
 }: ProviderGridProps) {
   const [togglingSlug, setTogglingSlug] = useState<string | null>(null);
   const [modeSaving, setModeSaving] = useState<string | null>(null);
@@ -118,7 +122,16 @@ export default function ProviderGrid({
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         {providers.map((provider) => {
           const isSelected = provider.is_subscribed;
-          const isPending = togglingSlug === provider.slug || modeSaving === provider.slug;
+          const overlapping = writes.filter((w) => scopesOverlap(w, { slug: provider.slug }));
+          const isPending =
+            togglingSlug === provider.slug ||
+            modeSaving === provider.slug ||
+            overlapping.some((w) => w.state === "pending");
+          const isUncertain = overlapping.some((w) => w.state === "uncertain");
+          const isBlocked = isPending || isUncertain;
+          const marketBlocked = writes.some((w) =>
+            scopesOverlap(w, { slug: provider.slug, country: billingCountry }),
+          );
           const effectiveMode: ProviderAccessMode =
             provider.access_mode ?? (isSelected ? "included" : "none");
           const modeLabel = ACCESS_MODE_LABELS[effectiveMode] ?? "Inactive";
@@ -136,7 +149,7 @@ export default function ProviderGrid({
               <button
                 type="button"
                 onClick={() => handleToggle(provider.slug)}
-                disabled={isPending}
+                disabled={isBlocked}
                 aria-pressed={isSelected}
                 className={`flex w-full flex-col items-center justify-center rounded-xl border px-3 pb-4 pt-6 text-center transition-all duration-150 focus:outline-none focus:ring-2 focus:ring-blue-500 ${
                   isSelected
@@ -186,7 +199,7 @@ export default function ProviderGrid({
                       <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
                     </svg>
                   )}
-                  {isPending ? "Updating…" : isSelected ? modeLabel : "Inactive"}
+                  {isPending ? "Updating…" : isUncertain ? "Unconfirmed" : isSelected ? modeLabel : "Inactive"}
                 </span>
 
                 {/* Add-on channels are selectable on their own, but the card
@@ -294,7 +307,7 @@ export default function ProviderGrid({
                   onChange={(e) =>
                     handleSetMode(provider.slug, e.target.value as ProviderAccessMode)
                   }
-                  disabled={isPending}
+                  disabled={isBlocked}
                   aria-label={`Access mode for ${provider.name}`}
                   title="How do you access this service?"
                   className={`mt-1.5 w-full rounded-lg border px-2 py-1 text-[11px] focus:outline-none focus:ring-1 focus:ring-blue-500 disabled:opacity-50 ${
@@ -316,6 +329,7 @@ export default function ProviderGrid({
                    provider={provider}
                    hostNames={hostNames}
                    onSave={onSaveMarketSelection}
+                   blocked={marketBlocked}
                  />
                )}
 
@@ -357,7 +371,7 @@ export default function ProviderGrid({
                 <button
                   type="button"
                   onClick={() => handleRemove(provider.slug)}
-                  disabled={isPending}
+                  disabled={isBlocked}
                   aria-label={`Remove ${provider.name}`}
                   title="Remove source"
                   className="absolute right-2 top-2 z-10 rounded-full border border-gray-200 bg-white p-1.5 text-gray-400 transition-colors hover:border-red-300 hover:text-red-500 focus:outline-none focus:ring-2 focus:ring-red-400 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-500 dark:hover:border-red-800 dark:hover:text-red-400"

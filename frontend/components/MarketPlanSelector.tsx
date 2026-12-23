@@ -16,6 +16,8 @@ export interface MarketPlanSelectorProps {
   /** slug → display name, used to label a channel with its host platform. */
   hostNames?: Record<string, string>;
   onSave: (slug: string, input: MarketSelectionInput) => Promise<void>;
+  /** An overlapping write is unsettled or unconfirmed. */
+  blocked?: boolean;
 }
 
 type ChannelAnswer = "yes" | "no" | "unspecified";
@@ -75,6 +77,7 @@ export default function MarketPlanSelector({
   provider,
   hostNames,
   onSave,
+  blocked = false,
 }: MarketPlanSelectorProps) {
   const selection = provider.selection;
   const selectionIdentity = useMemo(() => selectionKey(selection), [selection]);
@@ -121,7 +124,7 @@ export default function MarketPlanSelector({
   const needsHolder = plan.plan_state === "selected" && draft.holding !== "yes";
 
   const handleSave = async () => {
-    if (saving || needsHolder) return;
+    if (saving || needsHolder || blocked) return;
     setSaving(true);
     setMessage("");
     setError("");
@@ -303,7 +306,7 @@ export default function MarketPlanSelector({
         <button
           type="button"
           onClick={handleSave}
-          disabled={saving || needsHolder}
+          disabled={saving || needsHolder || blocked}
           className="rounded bg-blue-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-blue-500 disabled:opacity-50"
         >
           {saving ? "Saving…" : "Save plan selection"}

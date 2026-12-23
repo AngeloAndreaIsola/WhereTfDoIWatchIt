@@ -2,7 +2,6 @@ import React from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import HomePage from "@/app/page";
 import PreferencesPage from "@/app/preferences/page";
 import WatchlistReportPage from "@/app/watchlist/report/page";
 import WatchlistPage from "@/app/watchlist/page";
@@ -70,58 +69,7 @@ describe("Frontend Unhappy-Path Test Coverage", () => {
     vi.restoreAllMocks();
   });
 
-  /* 1. Homepage */
-  describe("Homepage /", () => {
-    it("renders popular movies fetch error banner if endpoint fails", async () => {
-      mockFetch([
-        {
-          ok: false,
-          status: 500,
-          body: {},
-        },
-      ]);
-
-      const user = userEvent.setup();
-      render(React.createElement(HomePage));
-
-      const searchInput = screen.queryByPlaceholderText("Search for a movie…");
-      if (searchInput) {
-        await user.type(searchInput, "matrix");
-        await user.click(screen.getByRole("button", { name: "Search" }));
-      }
-
-      expect(
-        await screen.findByText(
-          /Failed to load popular movies \(500\)|Search failed \(500\)/
-        )
-      ).toBeInTheDocument();
-    });
-
-    it("renders empty state when movie list is empty", async () => {
-      mockFetch([
-        {
-          ok: true,
-          status: 200,
-          body: { results: [] },
-        },
-      ]);
-
-      const user = userEvent.setup();
-      render(React.createElement(HomePage));
-
-      const searchInput = screen.queryByPlaceholderText("Search for a movie…");
-      if (searchInput) {
-        await user.type(searchInput, "unknownmovie");
-        await user.click(screen.getByRole("button", { name: "Search" }));
-      }
-
-      expect(
-        await screen.findByText(
-          /No popular movies found\.|No movies found\.|No results — try a different title\./
-        )
-      ).toBeInTheDocument();
-    });
-  });
+  /* Homepage error and empty states live in watchable-homepage.test.tsx. */
 
   /* 3. Preferences Page */
   describe("Preferences /preferences", () => {

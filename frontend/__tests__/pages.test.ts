@@ -69,8 +69,7 @@ describe("frontend page smoke tests", () => {
     const input = screen.getByPlaceholderText("Search for a movie or TV series by title...");
     await user.type(input, "matrix");
 
-    const matrixCards = await screen.findAllByRole("heading", { name: "The Matrix" });
-    expect(matrixCards[0]).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /The Matrix/ })).toBeInTheDocument();
   });
 
   it("loads preferences and displays canonical uppercase values", async () => {

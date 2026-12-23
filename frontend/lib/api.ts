@@ -467,6 +467,130 @@ export async function fetchUnifiedCatalog(
   return res.json();
 }
 
+// ─── Watchable homepage ──────────────────────────────────────────────────────
+
+export type WatchableStatus = "watchable_here" | "watchable_vpn";
+
+export interface WatchableHomepageItem {
+  id: number;
+  tmdb_id: number;
+  content_type: "movie" | "series";
+  title: string;
+  year: number | null;
+  poster_path: string | null;
+  genres: TMDbGenre[];
+  tmdb_rating: number | null;
+  watchability: TitleWatchability & { status: WatchableStatus };
+}
+
+export interface WatchableHomepage {
+  results: WatchableHomepageItem[];
+  /** Server total for this lane, which may exceed the returned page. */
+  count: number;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isPositiveInteger(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) > 0;
+}
+
+function isGenre(value: unknown): value is TMDbGenre {
+  return isRecord(value) && isPositiveInteger(value.id) && typeof value.name === "string";
+}
+
+/**
+ * A row with a bad identity, type, title or status is rejected (null). Bad
+ * display-only metadata is blanked instead, so the title itself is kept.
+ */
+function parseWatchableHomepageItem(
+  value: unknown,
+  contentType: "movie" | "series"
+): WatchableHomepageItem | null {
+  if (!isRecord(value) || !isRecord(value.watchability)) return null;
+  const { id, tmdb_id, content_type, title, year, poster_path, genres, tmdb_rating } = value;
+  const status = value.watchability.status;
+  if (
+    !isPositiveInteger(id) ||
+    !isPositiveInteger(tmdb_id) ||
+    content_type !== contentType ||
+    typeof title !== "string" ||
+    !title.trim() ||
+    (status !== "watchable_here" && status !== "watchable_vpn")
+  ) {
+    return null;
+  }
+  return {
+    id,
+    tmdb_id,
+    content_type: contentType,
+    title,
+    year: isPositiveInteger(year) ? year : null,
+    poster_path: typeof poster_path === "string" ? poster_path : null,
+    genres: Array.isArray(genres) ? genres.filter(isGenre) : [],
+    tmdb_rating: typeof tmdb_rating === "number" && Number.isFinite(tmdb_rating) ? tmdb_rating : null,
+    watchability: { ...value.watchability, status },
+  };
+}
+
+/**
+ * Titles the server classified as watchable here or with VPN for one country.
+ * Rows of another type or with any other status are dropped (fail closed).
+ */
+export async function fetchWatchableHomepage(
+  contentType: "movie" | "series",
+  currentCountry: string,
+  pageSize: 24 | 48,
+  signal?: AbortSignal
+): Promise<WatchableHomepage> {
+  const params = new URLSearchParams({
+    content_type: contentType,
+    page_size: String(pageSize),
+    current_country: currentCountry,
+  });
+  const res = await fetch(`/api/homepage/?${params.toString()}`, { signal });
+
+  if (!res.ok) {
+    const body: unknown = await res.json().catch(() => null);
+    throw new Error(
+      isRecord(body) && typeof body.error === "string"
+        ? body.error
+        : `Failed to load watchable titles (${res.status})`
+    );
+  }
+
+  const body: unknown = await res.json().catch((error: unknown) => {
+    if (signal?.aborted) throw error;
+    return null;
+  });
+  if (!isRecord(body) || !Array.isArray(body.results)) {
+    throw new Error("Unexpected response while loading watchable titles");
+  }
+  const results: WatchableHomepageItem[] = [];
+  const seen = new Set<number>();
+  let rejected = false;
+  for (const row of body.results) {
+    const item = parseWatchableHomepageItem(row, contentType);
+    // A title is unique per type, so a repeat is not another available title.
+    if (!item || seen.has(item.tmdb_id)) {
+      rejected = true;
+      continue;
+    }
+    seen.add(item.tmdb_id);
+    results.push(item);
+  }
+  // The server total spans all pages. It is kept only if every row was accepted
+  // and it is a whole number consistent with the rows returned.
+  const total = body.count;
+  const count =
+    !rejected && results.length > 0 && Number.isSafeInteger(total) && (total as number) >= results.length
+      ? (total as number)
+      : results.length;
+  return { results, count };
+}
+
 /**
  * Fetch popular movies.
  */
@@ -1294,6 +1418,16 @@ export async function refreshProvider(
 
 // ─── Service access modes ───────────────────────────────────────────────────
 
+/** An error response to a write; the status tells a rejection from a 5xx. */
+export class HttpWriteError extends Error {
+  readonly status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "HttpWriteError";
+    this.status = status;
+  }
+}
+
 /** How the user holds a service (mirrors the backend Subscription.access_mode). */
 export type ProviderAccessMode = "included" | "addon" | "free" | "rent_buy" | "none";
 
@@ -1322,11 +1456,67 @@ export async function setProviderAccessMode(
       body: JSON.stringify({ access_mode: accessMode }),
     }
   );
-  const body = await res.json().catch(() => ({}));
+  const body: unknown = await res.json().catch(() => null);
   if (!res.ok) {
-    throw new Error(body.error ?? `Failed to update access (${res.status})`);
+    throw new HttpWriteError(
+      isRecord(body) && typeof body.error === "string" ? body.error : `Failed to update access (${res.status})`,
+      res.status,
+    );
   }
-  return body as ProviderAccessResult;
+  if (res.status !== 200 || !isProviderAccessResult(body, providerSlug) || body.access_mode !== accessMode) {
+    throw new Error(`Unconfirmed answer while updating access (${res.status})`);
+  }
+  return body;
+}
+
+const ACCESS_MODES: readonly unknown[] = ["included", "addon", "free", "rent_buy", "none"];
+
+/** The toggle endpoint's answer for this provider, with a self-consistent state. */
+function isProviderAccessResult(value: unknown, providerSlug: string): value is ProviderAccessResult {
+  return (
+    isRecord(value) &&
+    value.provider === providerSlug &&
+    ACCESS_MODES.includes(value.access_mode) &&
+    value.is_subscribed === (value.access_mode !== "none")
+  );
+}
+
+/** The legacy bodyless flip: the server answers with `included` or `none`. */
+export async function toggleProviderAccess(providerSlug: string): Promise<ProviderAccessResult> {
+  const res = await fetch(`/api/providers/${providerSlug}/toggle/`, { method: "POST" });
+  if (!res.ok) throw new HttpWriteError(`Toggle failed (${res.status})`, res.status);
+  const body: unknown = await res.json().catch(() => null);
+  if (
+    res.status !== 200 ||
+    !isProviderAccessResult(body, providerSlug) ||
+    (body.access_mode !== "included" && body.access_mode !== "none")
+  ) {
+    throw new Error(`Unconfirmed answer while toggling (${res.status})`);
+  }
+  return body;
+}
+
+/** `SubscriptionSerializer`'s record for a subscription created without a mode. */
+export function isCreatedSubscription(value: unknown, requestedName: string): boolean {
+  if (!isRecord(value)) return false;
+  const { id, name, provider, access_mode } = value;
+  const requested = requestedName.trim();
+  if (!requested || !isPositiveInteger(id) ||
+      typeof name !== "string" || name.trim() === "" || access_mode !== "included") {
+    return false;
+  }
+  // An unlinked legacy row uses the exact trimmed submitted name.
+  if (provider === null) return name === requested;
+  // A linked existing row can retain a historical name. The backend resolves
+  // the submitted text against the canonical provider name or slug (iexact).
+  // Validate that identity, never the historical subscription label.
+  if (!isRecord(provider) || !isPositiveInteger(provider.id) ||
+      typeof provider.slug !== "string" || !provider.slug.trim() ||
+      typeof provider.name !== "string" || !provider.name.trim()) {
+    return false;
+  }
+  const normalized = requested.toLowerCase();
+  return provider.slug.toLowerCase() === normalized || provider.name.toLowerCase() === normalized;
 }
 
 // ─── Market-scoped subscription selection (#103) ────────────────────────────
@@ -1496,16 +1686,73 @@ export async function saveMarketSelection(
       body: JSON.stringify(input),
     }
   );
-  const body = await res.json().catch(() => ({}));
-  if (res.status === 409 && body.code === "revision_conflict") {
-    throw new MarketSelectionConflictError(body.selection as MarketSelection);
+  const parsed: unknown = await res.json().catch(() => null);
+  const body = isRecord(parsed) ? parsed : {};
+  // Anything short of the complete typed conflict stays an unknown outcome.
+  if (
+    res.status === 409 &&
+    body.code === "revision_conflict" &&
+    isMarketSelection(body.selection) &&
+    body.selection.revision !== input.revision &&
+    // The backend returns 200, not 409, for an identical replay one
+    // revision behind. Such a contradictory response is also uncertain.
+    !isSavedSelection(body.selection, input)
+  ) {
+    throw new MarketSelectionConflictError(body.selection);
   }
   if (!res.ok) {
-    throw new Error(
-      body.error ?? body.detail ?? `Failed to save plan selection (${res.status})`
+    const detail = body.error ?? body.detail;
+    throw new HttpWriteError(
+      typeof detail === "string" ? detail : `Failed to save plan selection (${res.status})`,
+      res.status
     );
   }
-  return body as MarketSelection;
+  if (res.status !== 200 || !isMarketSelection(parsed) || !isSavedSelection(parsed, input)) {
+    throw new Error(`Unconfirmed answer while saving the plan selection (${res.status})`);
+  }
+  return parsed;
+}
+
+function isMarketSelection(value: unknown): value is MarketSelection {
+  if (!isRecord(value)) return false;
+  const { holding, plan_state, plan_id, plan_display_name, channels, revision } = value;
+  return (
+    (holding === "yes" || holding === "no" || holding === "unspecified") &&
+    (plan_state === "selected" || plan_state === "unspecified" || plan_state === "unsupported") &&
+    (plan_id === null || (typeof plan_id === "string" && plan_id !== "" && plan_id.trim() === plan_id && plan_id.length <= 100)) &&
+    (plan_state !== "selected" || plan_id !== null) &&
+    (plan_id === null || (holding === "yes" && plan_state !== "unspecified")) &&
+    (plan_display_name === undefined || plan_display_name === null || typeof plan_display_name === "string") &&
+    Array.isArray(channels) &&
+    channels.every(
+      (child) =>
+        isRecord(child) &&
+        typeof child.package_id === "string" &&
+        child.package_id !== "" &&
+        child.package_id.trim() === child.package_id &&
+        child.package_id.length <= 100 &&
+        (child.holding === "yes" || child.holding === "no"),
+    ) &&
+    new Set(channels.map((child) => child.package_id)).size === channels.length &&
+    Number.isSafeInteger(revision) &&
+    (revision as number) >= 0
+  );
+}
+
+/** Whether a 200 selection is what this write leaves saved on the server. */
+function isSavedSelection(saved: MarketSelection, input: MarketSelectionInput): boolean {
+  const channels = new Map(saved.channels.map((child) => [child.package_id, child.holding]));
+  return (
+    saved.holding === input.holding &&
+    saved.plan_id === input.plan_id &&
+    // A saved plan that has since been retired is rendered as unsupported.
+    (saved.plan_state === input.plan_state ||
+      (input.plan_state === "selected" && saved.plan_state === "unsupported")) &&
+    channels.size === input.channels.length &&
+    input.channels.every((child) => channels.get(child.package_id) === child.holding) &&
+    // An identical replay keeps the revision; a write advances it by one.
+    (saved.revision === input.revision || saved.revision === input.revision + 1)
+  );
 }
 
 export interface ProviderCatalogueSyncReport {

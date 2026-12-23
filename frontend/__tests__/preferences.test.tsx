@@ -1,6 +1,7 @@
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import PreferencesPage from "../app/preferences/page";
+import { preferenceResponse } from "./helpers/preferenceResponse";
 
 describe("PreferencesPage - Ranking Preferences", () => {
   beforeEach(() => {
@@ -36,7 +37,8 @@ describe("PreferencesPage - Ranking Preferences", () => {
     // Save
     const saveMock = vi.spyOn(global, "fetch").mockResolvedValueOnce({
       ok: true,
-      json: async () => ({
+      status: 200,
+      json: async () => preferenceResponse({
         ranking_preferences: {
           version: 1,
           source_priority: ["local", "official", "unofficial"],
@@ -85,7 +87,8 @@ describe("PreferencesPage - Ranking Preferences", () => {
 
     const resetMock = vi.spyOn(global, "fetch").mockResolvedValueOnce({
       ok: true,
-      json: async () => ({
+      status: 200,
+      json: async () => preferenceResponse({
         ranking_preferences: {
           version: 1,
           source_priority: ["official", "local", "unofficial"],

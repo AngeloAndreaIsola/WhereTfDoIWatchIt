@@ -1,6 +1,8 @@
 "use client";
 
 import { useState } from "react";
+import { HttpWriteError } from "@/lib/api";
+import { REJECTS_BEFORE_MUTATION, writeSubscription } from "@/lib/subscriptionWrites";
 
 export interface SubscriptionItem {
   id: number;
@@ -21,14 +23,19 @@ export function SubscriptionList({ subscriptions, onDeleteSuccess }: Subscriptio
     setDeleteError("");
 
     try {
-      const res = await fetch(`/api/subscriptions/${id}/`, {
-        method: "DELETE",
-      });
+      await writeSubscription({ slug: null }, async () => {
+        const res = await fetch(`/api/subscriptions/${id}/`, {
+          method: "DELETE",
+        });
 
-      if (!res.ok && res.status !== 204) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error(body.detail || body.error || `Failed to remove subscription (${res.status})`);
-      }
+        if (res.status !== 204) {
+          const body = await res.json().catch(() => ({}));
+          throw new HttpWriteError(
+            body.detail || body.error || `Failed to remove subscription (${res.status})`,
+            res.status,
+          );
+        }
+      }, REJECTS_BEFORE_MUTATION.subscriptionDelete);
 
       onDeleteSuccess();
     } catch (err: unknown) {

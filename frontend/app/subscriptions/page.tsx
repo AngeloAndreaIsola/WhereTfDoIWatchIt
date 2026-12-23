@@ -10,9 +10,17 @@ import {
   saveMarketSelection,
   setProviderAccessMode,
   syncProviderCatalogue,
+  toggleProviderAccess,
+  HttpWriteError,
   ProviderAccessMode,
   MarketSelectionInput,
 } from "@/lib/api";
+import { usePreferenceDraftOwner } from "@/lib/preferenceEvents";
+import {
+  REJECTS_BEFORE_MUTATION,
+  useSubscriptionWrites,
+  writeSubscription,
+} from "@/lib/subscriptionWrites";
 import { invalidateCatalogCache, invalidateWatchlistCache } from "@/lib/navigationCache";
 
 /** Fast cadence for re-reading the list right after a press. */
@@ -128,20 +136,45 @@ export default function SubscriptionsPage() {
     fetchProviders();
   }, [billingCountry, fetchProviders]);
 
+  usePreferenceDraftOwner("subscription");
+  const subscriptionWrites = useSubscriptionWrites();
+  const [writeError, setWriteError] = useState("");
+  const uncertainSlugs = Array.from(
+    new Set(
+      subscriptionWrites.filter((w) => w.state === "uncertain").map((w) => w.slug ?? "any service"),
+    ),
+  );
+
+  const reportWriteError = (action: string, err: unknown) => {
+    console.error(`Failed to ${action}:`, err);
+    setWriteError(`Failed to ${action}.`);
+  };
+
   const handleToggleProvider = async (slug: string) => {
+    setWriteError("");
     try {
-      const res = await fetch(`/api/providers/${slug}/toggle/`, { method: "POST" });
-      if (res.ok) {
-        invalidateEntitlementViews();
-        await silentFetchProviders();
-      }
+      // A toggle flips the saved state, so it is never coalesced or retried.
+      await writeSubscription({ slug }, () => toggleProviderAccess(slug), REJECTS_BEFORE_MUTATION.toggle);
     } catch (err) {
-      console.error(`Failed to toggle provider ${slug}:`, err);
+      reportWriteError(`toggle provider ${slug}`, err);
+      return;
     }
+    invalidateEntitlementViews();
+    await silentFetchProviders();
   };
 
   const handleSetAccessMode = async (slug: string, mode: ProviderAccessMode) => {
-    await setProviderAccessMode(slug, mode);
+    setWriteError("");
+    try {
+      await writeSubscription(
+        { slug },
+        () => setProviderAccessMode(slug, mode),
+        REJECTS_BEFORE_MUTATION.accessMode,
+      );
+    } catch (err) {
+      reportWriteError(`update access for ${slug}`, err);
+      return;
+    }
     invalidateEntitlementViews();
     await silentFetchProviders();
   };
@@ -168,7 +201,11 @@ export default function SubscriptionsPage() {
    * refreshes the saved state from the server.
    */
   const handleSaveMarketSelection = async (slug: string, input: MarketSelectionInput) => {
-    await saveMarketSelection(slug, billingCountry, input);
+    await writeSubscription(
+      { slug, country: billingCountry },
+      () => saveMarketSelection(slug, billingCountry, input),
+      REJECTS_BEFORE_MUTATION.marketSelection,
+    );
     invalidateEntitlementViews();
     await silentFetchProviders();
   };
@@ -269,15 +306,20 @@ export default function SubscriptionsPage() {
 
   const handleDeleteProvider = async (slug: string) => {
     if (!confirm(`Are you sure you want to remove source '${slug}'?`)) return;
+    setWriteError("");
     try {
-      const res = await fetch(`/api/providers/${slug}/`, { method: "DELETE" });
-      if (res.ok || res.status === 204) {
-        invalidateEntitlementViews();
-        await fetchProviders();
-      }
+      await writeSubscription({ slug }, async () => {
+        const res = await fetch(`/api/providers/${slug}/`, { method: "DELETE" });
+        if (res.status !== 204) {
+          throw new HttpWriteError(`Delete failed (${res.status})`, res.status);
+        }
+      }, REJECTS_BEFORE_MUTATION.providerDelete);
     } catch (err) {
-      console.error(`Failed to delete provider ${slug}:`, err);
+      reportWriteError(`delete provider ${slug}`, err);
+      return;
     }
+    invalidateEntitlementViews();
+    await fetchProviders();
   };
 
   const handleImportUrl = async (e: React.FormEvent) => {
@@ -402,6 +444,22 @@ export default function SubscriptionsPage() {
         </div>
       )}
 
+      {uncertainSlugs.length > 0 && (
+        <div
+          role="alert"
+          className="mb-6 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-800 dark:border-amber-700 dark:bg-amber-900/30 dark:text-amber-200"
+        >
+          Unconfirmed change for {uncertainSlugs.join(", ")}: the server may or may not have
+          applied it. Further changes there are blocked in this tab. Reloading the page does not
+          prove the request has finished.
+        </div>
+      )}
+      {writeError && (
+        <div className="mb-6 rounded-lg border border-red-300 bg-red-50 px-4 py-2.5 text-xs text-red-700 dark:border-red-700 dark:bg-red-900/30 dark:text-red-400">
+          {writeError}
+        </div>
+      )}
+
       {/* Loading state */}
       {loading && (
         <div className="flex items-center gap-2 py-8 text-sm text-gray-500 dark:text-gray-400">
@@ -436,6 +494,7 @@ export default function SubscriptionsPage() {
               providers={majorProviders}
               onToggle={handleToggleProvider}
               onSetAccessMode={handleSetAccessMode}
+              writes={subscriptionWrites}
               billingCountry={billingCountry}
               onSaveMarketSelection={handleSaveMarketSelection}
               hostNames={hostNames}
@@ -487,6 +546,7 @@ export default function SubscriptionsPage() {
                 providers={bvodProviders}
                 onToggle={handleToggleProvider}
                 onSetAccessMode={handleSetAccessMode}
+                writes={subscriptionWrites}
                 billingCountry={billingCountry}
                 onSaveMarketSelection={handleSaveMarketSelection}
                 hostNames={hostNames}
@@ -529,6 +589,7 @@ export default function SubscriptionsPage() {
                 providers={otherProviders}
                 onToggle={handleToggleProvider}
                 onSetAccessMode={handleSetAccessMode}
+                writes={subscriptionWrites}
                 billingCountry={billingCountry}
                 onSaveMarketSelection={handleSaveMarketSelection}
                 hostNames={hostNames}
@@ -630,6 +691,7 @@ export default function SubscriptionsPage() {
                   providers={scraperProviders}
                   onToggle={handleToggleProvider}
                   onSetAccessMode={handleSetAccessMode}
+                  writes={subscriptionWrites}
                   billingCountry={billingCountry}
                   onSaveMarketSelection={handleSaveMarketSelection}
                   hostNames={hostNames}

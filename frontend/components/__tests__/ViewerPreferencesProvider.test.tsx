@@ -5,6 +5,7 @@ import {
   useViewerPreferences,
 } from "../ViewerPreferencesProvider";
 import ViewerLanguageBuilder from "../ViewerLanguageBuilder";
+import { preferenceResponse } from "../../__tests__/helpers/preferenceResponse";
 
 function Consumer() {
   const { viewersRule, setViewersRule, loading, error } = useViewerPreferences();
@@ -27,7 +28,8 @@ describe("ViewerPreferencesProvider persistence", () => {
     const fetchMock = vi.spyOn(global, "fetch").mockImplementation(
       async (input, init) => {
         if (init?.method === "PUT") {
-          return { ok: true, json: async () => ({}) } as Response;
+          const written = JSON.parse(String(init.body));
+          return { ok: true, status: 200, json: async () => preferenceResponse(written) } as Response;
         }
         return {
           ok: true,

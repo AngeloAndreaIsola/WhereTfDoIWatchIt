@@ -35,12 +35,13 @@ describe("issue103 market selection API client", () => {
   });
 
   it("writes exact keys with an optimistic revision", async () => {
+    const answer = { ...saved, channels: input.channels };
     const fetchMock = vi.fn(
-      async (_url: unknown, _init?: RequestInit) => ({ ok: true, status: 200, json: async () => saved })
+      async (_url: unknown, _init?: RequestInit) => ({ ok: true, status: 200, json: async () => answer })
     );
     vi.stubGlobal("fetch", fetchMock);
 
-    await expect(saveMarketSelection("aster", "NL", input)).resolves.toEqual(saved);
+    await expect(saveMarketSelection("aster", "NL", input)).resolves.toEqual(answer);
 
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe("/api/subscriptions/aster/markets/NL/");
@@ -48,19 +49,19 @@ describe("issue103 market selection API client", () => {
     expect(JSON.parse(String(init!.body))).toEqual(input);
   });
 
-  it("treats HTTP 409 as a conflict carrying the freshly saved selection", async () => {
+  it.each([2, 4])("treats HTTP 409 revision %i as a conflict carrying the freshly saved selection", async (revision) => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => ({
         ok: false,
         status: 409,
-        json: async () => ({ code: "revision_conflict", selection: saved }),
+        json: async () => ({ code: "revision_conflict", selection: { ...saved, revision } }),
       }))
     );
 
     const error = await saveMarketSelection("aster", "NL", input).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(MarketSelectionConflictError);
-    expect((error as MarketSelectionConflictError).selection).toEqual(saved);
+    expect((error as MarketSelectionConflictError).selection).toEqual({ ...saved, revision });
   });
 
   it("surfaces a validation failure instead of a silent overwrite", async () => {

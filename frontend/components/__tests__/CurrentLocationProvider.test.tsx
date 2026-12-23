@@ -2,6 +2,7 @@ import React from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import { CurrentLocationProvider, useCurrentLocation } from "../CurrentLocationProvider";
+import { preferenceResponse } from "../../__tests__/helpers/preferenceResponse";
 
 function TestComponent() {
   const { currentCountry, loading, error } = useCurrentLocation();
@@ -42,7 +43,7 @@ describe("CurrentLocationProvider", () => {
         return { ok: true, status: 200, json: async () => ({ country: "IN" }) } as Response;
       }
       if (url === "/api/preferences/" && init?.method === "PUT") {
-        return { ok: true, status: 200, json: async () => ({ current_country: "IN" }) } as Response;
+        return { ok: true, status: 200, json: async () => preferenceResponse({ current_country: "IN" }) } as Response;
       }
       return { ok: false, status: 404, json: async () => ({}) } as Response;
     });

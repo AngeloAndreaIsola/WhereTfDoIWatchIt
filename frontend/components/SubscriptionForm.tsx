@@ -1,6 +1,8 @@
 "use client";
 
 import { useState } from "react";
+import { HttpWriteError, isCreatedSubscription } from "@/lib/api";
+import { REJECTS_BEFORE_MUTATION, writeSubscription } from "@/lib/subscriptionWrites";
 
 interface SubscriptionFormProps {
   onSuccess: () => void;
@@ -23,24 +25,30 @@ export function SubscriptionForm({ onSuccess }: SubscriptionFormProps) {
     setError("");
 
     try {
-      const res = await fetch("/api/subscriptions/", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ name: trimmed }),
-      });
+      await writeSubscription({ slug: null }, async () => {
+        const res = await fetch("/api/subscriptions/", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ name: trimmed }),
+        });
 
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        let errMsg = "Failed to add subscription.";
-        if (body.name && Array.isArray(body.name) && body.name.length > 0) {
-          errMsg = body.name[0];
-        } else if (body.detail || body.error) {
-          errMsg = body.detail || body.error;
+        if (!res.ok) {
+          const body = (await res.json().catch(() => null)) ?? {};
+          let errMsg = "Failed to add subscription.";
+          if (body.name && Array.isArray(body.name) && body.name.length > 0) {
+            errMsg = body.name[0];
+          } else if (body.detail || body.error) {
+            errMsg = body.detail || body.error;
+          }
+          throw new HttpWriteError(errMsg, res.status);
         }
-        throw new Error(errMsg);
-      }
+        const record: unknown = await res.json().catch(() => null);
+        if (res.status !== 201 || !isCreatedSubscription(record, trimmed)) {
+          throw new Error("The server did not confirm the new subscription.");
+        }
+      }, REJECTS_BEFORE_MUTATION.subscriptionCreate);
 
       setName("");
       onSuccess();

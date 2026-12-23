@@ -2,6 +2,13 @@
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import type { ViewersRuleNode } from "./ViewerLanguageBuilder";
+import {
+  enqueuePreferenceRowSave,
+  hasPendingPreferenceSave,
+  markPreferenceDraft,
+  settledPreferenceSaves,
+  usePreferenceDraftOwner,
+} from "@/lib/preferenceEvents";
 
 interface PreferencesData {
   audio_languages?: string[];
@@ -52,22 +59,49 @@ export function ViewerPreferencesProvider({ children }: { children: React.ReactN
   const [viewersRule, setViewersRuleState] = useState<ViewersRuleNode>(DEFAULT_VIEWERS_RULE);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const skipNextSave = useRef(false);
+  // The rule waiting to be saved. Only user edits set it: saving a default would
+  // overwrite language fields the server holds independently of the rule.
+  const [ruleToSave, setRuleToSave] = useState<ViewersRuleNode | null>(null);
+  const userEdited = useRef(false);
+  const unsentEdit = useRef<ViewersRuleNode | null>(null);
+  usePreferenceDraftOwner("viewer-language");
+
+  const saveRule = useCallback((rule: ViewersRuleNode) => {
+    const languages = extractViewerLanguages(rule);
+    let serverRule: unknown;
+    void enqueuePreferenceRowSave(
+      "viewer-language",
+      { audio_languages: languages, subtitle_languages: languages, language_rule: rule },
+      "Failed to save preferences",
+      undefined,
+      (data) => {
+        serverRule = data.language_rule;
+      },
+    ).then((result) => {
+      // An older outcome must not describe a newer edit.
+      if (result.stale || unsentEdit.current) return;
+      setError(result.status === "failed" ? result.error : null);
+      if (isViewersRuleNode(serverRule)) setViewersRuleState(serverRule);
+    });
+  }, []);
 
   useEffect(() => {
     let active = true;
 
-    fetch("/api/preferences/")
-      .then(async (response) => {
-        if (!response.ok) throw new Error(`Failed to load preferences (${response.status})`);
-        return response.json() as Promise<PreferencesData>;
-      })
+    const load = async () => {
+      // After a remount, read only once earlier saves have settled.
+      if (hasPendingPreferenceSave()) await settledPreferenceSaves();
+      if (!active) return null;
+      const response = await fetch("/api/preferences/");
+      if (!response.ok) throw new Error(`Failed to load preferences (${response.status})`);
+      return response.json() as Promise<PreferencesData>;
+    };
+
+    load()
       .then((data) => {
-        if (!active) return;
-        if (isViewersRuleNode(data.language_rule)) {
-          skipNextSave.current = true;
-          setViewersRuleState(data.language_rule);
-        }
+        // An edit made while loading is newer than what the server returned.
+        if (!active || !data || userEdited.current) return;
+        if (isViewersRuleNode(data.language_rule)) setViewersRuleState(data.language_rule);
       })
       .catch((loadError: unknown) => {
         if (active) setError(loadError instanceof Error ? loadError.message : "Failed to load preferences");
@@ -82,38 +116,32 @@ export function ViewerPreferencesProvider({ children }: { children: React.ReactN
   }, []);
 
   useEffect(() => {
-    if (loading) return;
-    if (skipNextSave.current) {
-      skipNextSave.current = false;
-      return;
-    }
+    if (loading || !ruleToSave) return;
 
     const timeout = window.setTimeout(() => {
-      const languages = extractViewerLanguages(viewersRule);
-
-      fetch("/api/preferences/", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          audio_languages: languages,
-          subtitle_languages: languages,
-          language_rule: viewersRule,
-        }),
-      })
-        .then((response) => {
-          if (!response.ok) throw new Error(`Failed to save preferences (${response.status})`);
-          setError(null);
-        })
-        .catch((saveError: unknown) => {
-          setError(saveError instanceof Error ? saveError.message : "Failed to save preferences");
-        });
+      unsentEdit.current = null;
+      saveRule(ruleToSave);
     }, 500);
 
     return () => window.clearTimeout(timeout);
-  }, [loading, viewersRule]);
+  }, [loading, ruleToSave, saveRule]);
+
+  // Unmounting inside the debounce window must not drop the user's edit.
+  useEffect(
+    () => () => {
+      const rule = unsentEdit.current;
+      unsentEdit.current = null;
+      if (rule) saveRule(rule);
+    },
+    [saveRule],
+  );
 
   const setViewersRule = useCallback((rule: ViewersRuleNode) => {
+    userEdited.current = true;
+    unsentEdit.current = rule;
     setViewersRuleState(rule);
+    setRuleToSave(rule);
+    markPreferenceDraft("viewer-language");
   }, []);
 
   return (
