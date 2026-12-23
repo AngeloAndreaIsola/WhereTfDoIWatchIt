@@ -76,6 +76,15 @@ class MovieIdentityAuditAdmin(admin.ModelAdmin):
 
 @admin.register(Movie)
 class MovieAdmin(admin.ModelAdmin):
+    """View-only (#112): the admin has no safe way to write a Movie.
+
+    Its forms carry no ownership revision and take no publication lock, so a
+    stale or edited POST could rewrite or delete another identity's row, and a
+    typed-in TMDb ID cannot be verified on add. Titles, posters and ratings are
+    edited through PATCH /api/movie/<tmdb_id>/.
+    """
+
+    actions = None
     list_display = ("id", "tmdb_id", "title", "year", "content_type", "tmdb_rating", "has_poster", "is_quarantined")
     list_filter = ("content_type", "is_quarantined")
     search_fields = ("title", "tmdb_id")
@@ -91,6 +100,15 @@ class MovieAdmin(admin.ModelAdmin):
     has_poster.boolean = True
     has_poster.short_description = "poster"
 
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
     def get_urls(self):
         urls = super().get_urls()
         custom_urls = [
@@ -103,61 +121,17 @@ class MovieAdmin(admin.ModelAdmin):
         return custom_urls + urls
 
     def link_tmdb_view(self, request, lookup):
-        """Admin view: search TMDB and link a movie to an existing DB record."""
-        from django.conf import settings
-        from .services.enrichment import resolve_or_create_movie
-        from .services.tmdb import TMDbClient
+        """Refuse the retired admin link tool for every method.
 
-        context = dict(self.admin_site.each_context(request))
-        movie = None
-        results = []
-        linked = False
-        error = None
-
-        if "link_btn" in request.POST:
-            tmdb_id = request.POST.get("tmdb_id", "").strip()
-            title_override = request.POST.get("title_override", "").strip()
-            movie_id = request.POST.get("movie_id", "").strip()
-            if movie_id and tmdb_id and tmdb_id.isdigit():
-                try:
-                    movie = Movie.objects.get(pk=int(movie_id))
-                except Movie.DoesNotExist:
-                    error = "Movie not found."
-                else:
-                    try:
-                        # resolve_or_create_movie already fetches details and
-                        # syncs every field (including content_type).
-                        movie = resolve_or_create_movie(int(tmdb_id))
-                        linked = True
-                    except Exception as exc:
-                        error = f"TMDb fetch failed: {exc}"
-            else:
-                error = "Please enter a valid TMDB ID and select a movie."
-
-        if "search_btn" in request.POST:
-            query = request.POST.get("q", "").strip()
-            movie_id = request.POST.get("movie_id", "").strip()
-            if query and movie_id:
-                try:
-                    movie = Movie.objects.get(pk=int(movie_id))
-                except Movie.DoesNotExist:
-                    error = "Movie not found."
-                else:
-                    client = TMDbClient(settings.TMDB_API_KEY)
-                    try:
-                        results = client.search(query)
-                    except Exception as exc:
-                        error = f"TMDb search failed: {exc}"
-
-        context.update({
-            "title": "Link TMDB Movie" if not movie else f"Link TMDB for '{movie}'",
-            "movie": movie,
-            "results": results,
-            "linked": linked,
-            "error": error,
+        It never relinked the selected record: it created or refreshed whichever
+        movie held the submitted TMDb ID, then reported the link as successful.
+        """
+        context = {
+            **self.admin_site.each_context(request),
+            "title": "TMDb linking is disabled",
             "opts": self.model._meta,
-        })
-        return render(request, "admin/tracker/movie/link_tmdb.html", context)
+        }
+        return render(request, "admin/tracker/movie/link_tmdb.html", context, status=403)
 
 
 @admin.register(Region)

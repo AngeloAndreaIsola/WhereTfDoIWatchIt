@@ -1,16 +1,23 @@
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
+from threading import Event
+from time import monotonic, sleep
 from unittest.mock import patch
 
-from django.test import TestCase, override_settings
+from django.db import DatabaseError, connection, connections, transaction
+from django.test import TestCase, TransactionTestCase, override_settings, skipUnlessDBFeature
 import requests
 
 from availability.domain.enums import MatchMethod
 from availability.models import ContentMapping, ProviderContent, TmdbDetailsCache
 from availability.services.legacy_ingest import legacy_scraper_source
-from tracker.models import ApiCallCounter, Movie, Provider, RefreshRequest, UserMovieData
+from tracker.models import (
+    ApiCallCounter, Movie, MovieIdentityRevision, Provider, RefreshRequest, UserMovieData,
+)
 from tracker.services import posters
+from tracker.services.identity_revisions import capture_current_revision, retire_current_revision
 
 
 def response(status=200, **details):
@@ -20,10 +27,34 @@ def response(status=200, **details):
     return result
 
 
+def tracked(**fields):
+    """A Movie with the explicit active revision that poster publication needs."""
+    movie = Movie.objects.create(**fields)
+    MovieIdentityRevision.objects.create(
+        movie=movie, origin=MovieIdentityRevision.Origin.CAPTURED,
+        tmdb_id=movie.tmdb_id, content_type=movie.content_type,
+    )
+    return movie
+
+
+def map_unofficial(tmdb_id, content_type):
+    """A scraper title with a trusted mapping, so it may also be untracked."""
+    provider = Provider.objects.create(slug="hydra", name="Hydra", category="scraper")
+    content = ProviderContent.objects.create(
+        provider=provider, provider_content_id="mapped", content_type=content_type,
+        title="Mapped",
+    )
+    ContentMapping.objects.create(
+        provider=provider, source=legacy_scraper_source(),
+        provider_content_id=content.provider_content_id, content_type=content_type,
+        tmdb_id=tmdb_id, match_method=MatchMethod.MANUAL,
+    )
+
+
 @override_settings(TMDB_API_KEY="test-only-fixture")
 class PosterHydrationTests(TestCase):
     def setUp(self):
-        self.movie = Movie.objects.create(tmdb_id=3176, title="Battle Royale", year=2000)
+        self.movie = tracked(tmdb_id=3176, title="Battle Royale", year=2000)
         self.image = "/fixture-poster.jpg"
         transport = patch("requests.sessions.Session.get")
         self.send = transport.start()
@@ -54,7 +85,7 @@ class PosterHydrationTests(TestCase):
         self.assertFalse(RefreshRequest.objects.exists())
 
     def test_catalogue_reads_hydrated_posters_and_preserves_a_saved_poster(self):
-        Movie.objects.create(tmdb_id=11013, title="Secretary", year=2002)
+        tracked(tmdb_id=11013, title="Secretary", year=2002)
         Movie.objects.create(tmdb_id=25538, title="Yi Yi", year=2000, poster_path="/yi-yi.jpg")
         self.assertEqual(self.hydrate().json()["poster_path"], self.image)
         self.send.return_value = response(id=11013, release_date="2002-01-01", poster_path="/secretary.jpg")
@@ -112,7 +143,7 @@ class PosterHydrationTests(TestCase):
         self.assertIsNone(self.hydrate().json()["poster_path"])
 
     def test_tv_collision_uses_the_series_namespace(self):
-        series = Movie.objects.create(tmdb_id=3176, content_type="series", title="Series", year=2001)
+        series = tracked(tmdb_id=3176, content_type="series", title="Series", year=2001)
         self.send.return_value = response(id=3176, first_air_date="2001-01-01", poster_path=self.image)
         self.assertEqual(self.hydrate(kind="series").json()["poster_path"], self.image)
         self.assertTrue(self.send.call_args.args[0].endswith("/tv/3176"))
@@ -139,7 +170,7 @@ class PosterHydrationTests(TestCase):
         self.send.assert_called_once()
 
     def test_http_date_backoff_blocks_other_titles_until_it_expires(self):
-        Movie.objects.create(tmdb_id=11013, title="Secretary", year=2002)
+        tracked(tmdb_id=11013, title="Secretary", year=2002)
         self.send.return_value = response(429)
         now = datetime.now(timezone.utc).replace(microsecond=0)
         self.send.return_value.headers["Retry-After"] = format_datetime(now + timedelta(seconds=90), usegmt=True)
@@ -159,7 +190,7 @@ class PosterHydrationTests(TestCase):
     def test_shared_daily_cap_and_in_flight_guard(self):
         with patch.object(posters, "try_source_lock", return_value=False):
             self.assertEqual(self.hydrate().status_code, 503)
-        Movie.objects.create(tmdb_id=11013, title="Secretary")
+        tracked(tmdb_id=11013, title="Secretary")
         with patch.object(posters, "POSTER_DAILY_LIMIT", 1):
             self.assertEqual(self.hydrate().status_code, 200)
             self.assertEqual(self.hydrate(tmdb_id=11013).status_code, 429)
@@ -167,7 +198,7 @@ class PosterHydrationTests(TestCase):
         self.send.assert_called_once()
 
     def assert_shared_rate_limit(self, first_request, expected_endpoint):
-        next_movie = Movie.objects.create(tmdb_id=11013, title="Secretary", year=2002)
+        next_movie = tracked(tmdb_id=11013, title="Secretary", year=2002)
         now = datetime.now(timezone.utc)
         self.send.return_value = response(429)
         self.send.return_value.headers["Retry-After"] = "90"
@@ -237,3 +268,215 @@ class PosterHydrationTests(TestCase):
         self.assertEqual(result.status_code, 404)
         self.assertIsNone(result.json()["poster_path"])
         self.send.assert_called_once()
+
+
+def _on_own_session(work):
+    """Run *work* on this thread's PostgreSQL session, with bounded lock waits."""
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("SET lock_timeout = '10s'")
+            cursor.execute("SET statement_timeout = '10s'")
+        return work()
+    finally:
+        connections.close_all()
+
+
+def _elsewhere(work):
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(_on_own_session, work).result(timeout=15)
+
+
+def _relink(movie_pk, tmdb_id):
+    with transaction.atomic():
+        row = Movie.objects.select_for_update().get(pk=movie_pk)
+        retire_current_revision(row)
+        row.tmdb_id = tmdb_id
+        row.save(update_fields=["tmdb_id"])
+        capture_current_revision(row)
+
+
+@skipUnlessDBFeature("has_select_for_update")
+@override_settings(TMDB_API_KEY="test-only-fixture")
+class PosterPublicationOwnershipTests(TransactionTestCase):
+    image = "/fixture-poster.jpg"
+
+    def setUp(self):
+        self.movie = tracked(tmdb_id=3176, title="Battle Royale", year=2000)
+        self.rows = Movie.objects.filter(pk=self.movie.pk)
+        transport = patch("requests.sessions.Session.get")
+        self.send = transport.start()
+        self.addCleanup(transport.stop)
+        self.send.return_value = self.found()
+
+    def found(self):
+        return response(id=3176, release_date="2000-01-01", poster_path=self.image)
+
+    def hydrate(self, observed=""):
+        return posters.hydrate_poster(3176, "movie", observed)
+
+    def during_retrieval(self, work):
+        """Commit *work* on another session while the provider call is open."""
+        def get(*args, **kwargs):
+            _elsewhere(work)
+            return self.found()
+
+        self.send.side_effect = get
+
+    def assert_refused_after_retrieval(self, work, observed=""):
+        self.during_retrieval(work)
+        self.assertEqual(self.hydrate(observed), (None, 404, 0))
+        self.send.assert_called_once()
+        self.assertFalse(Movie.objects.filter(poster_path=self.image).exists())
+
+    def assert_refused_before_lookup(self):
+        revisions = list(MovieIdentityRevision.objects.order_by("pk").values())
+        self.assertEqual(self.hydrate(), (None, 404, 0))
+        self.send.assert_not_called()
+        self.assertFalse(TmdbDetailsCache.objects.exists())
+        self.assertFalse(ApiCallCounter.objects.exists())
+        self.assertEqual(list(MovieIdentityRevision.objects.order_by("pk").values()), revisions)
+
+    def test_unchanged_ownership_publishes_without_creating_a_revision(self):
+        before = list(MovieIdentityRevision.objects.values())
+        self.assertEqual(self.hydrate(), (self.image, 200, 0))
+        self.assertEqual(self.rows.get().poster_path, self.image)
+        self.assertEqual(list(MovieIdentityRevision.objects.values()), before)
+
+    def test_unversioned_title_is_refused_even_with_a_trusted_mapping(self):
+        MovieIdentityRevision.objects.all().delete()
+        map_unofficial(3176, "movie")
+        self.assert_refused_before_lookup()
+
+    def test_retired_title_is_refused(self):
+        retire_current_revision(self.movie)
+        self.assert_refused_before_lookup()
+
+    def test_quarantined_title_is_refused(self):
+        self.rows.update(is_quarantined=True)
+        self.assert_refused_before_lookup()
+
+    def test_delete_before_lookup_does_not_fall_back_to_the_mapping(self):
+        map_unofficial(3176, "movie")
+        real = posters.try_source_lock
+
+        def delete_then_lock(slug):
+            _elsewhere(lambda: self.rows.get().delete())
+            return real(slug)
+
+        with patch.object(posters, "try_source_lock", side_effect=delete_then_lock):
+            self.assertEqual(self.hydrate(), (None, 404, 0))
+        self.send.assert_not_called()
+        self.assertFalse(TmdbDetailsCache.objects.exists())
+
+    def test_delete_during_retrieval_does_not_fall_back_to_the_mapping(self):
+        map_unofficial(3176, "movie")
+        self.assert_refused_after_retrieval(lambda: self.rows.get().delete())
+
+    def test_replacement_row_during_retrieval_is_not_published_into(self):
+        def replace():
+            self.rows.get().delete()
+            tracked(tmdb_id=3176, title="Battle Royale", year=2000)
+
+        self.assert_refused_after_retrieval(replace)
+
+    def test_quarantine_during_retrieval_is_refused(self):
+        self.assert_refused_after_retrieval(lambda: self.rows.update(is_quarantined=True))
+
+    def test_retirement_during_retrieval_is_refused(self):
+        self.assert_refused_after_retrieval(
+            lambda: retire_current_revision(self.rows.get()),
+        )
+
+    def test_identity_change_during_retrieval_is_refused(self):
+        self.assert_refused_after_retrieval(lambda: _relink(self.movie.pk, 164))
+
+    def test_aba_during_retrieval_is_refused(self):
+        def aba():
+            _relink(self.movie.pk, 164)
+            _relink(self.movie.pk, 3176)
+
+        self.assert_refused_after_retrieval(aba)
+
+    def test_year_change_during_retrieval_is_refused(self):
+        self.assert_refused_after_retrieval(lambda: self.rows.update(year=2001))
+
+    def test_stale_ownership_does_not_display_an_alternate(self):
+        self.rows.update(poster_path="/broken.jpg")
+        self.assert_refused_after_retrieval(
+            lambda: retire_current_revision(self.rows.get()), observed="/broken.jpg",
+        )
+
+    def test_stale_ownership_is_refused_even_when_lookup_returns_no_poster_or_backoff(self):
+        for result in ((None, 0), (None, 60), ("/broken.jpg", 0)):
+            with self.subTest(result=result), patch.object(posters, "_lookup") as lookup:
+                # The operation has an original valid receipt when it begins.
+                self.movie.refresh_from_db()
+                if not MovieIdentityRevision.objects.filter(movie=self.movie, retired_at=None).exists():
+                    _relink(self.movie.pk, 164)
+                    _relink(self.movie.pk, 3176)
+                self.rows.update(poster_path="/broken.jpg")
+                def retire_then_answer(*args, **kwargs):
+                    _elsewhere(lambda: retire_current_revision(self.rows.get()))
+                    return result
+                lookup.side_effect = retire_then_answer
+                self.assertEqual(self.hydrate("/broken.jpg"), (None, 404, 0))
+                lookup.assert_called_once()
+                self.assertEqual(self.rows.get().poster_path, "/broken.jpg")
+
+    def test_newer_custom_poster_is_kept_and_returned(self):
+        for observed in ("", "/broken.jpg"):
+            with self.subTest(observed=observed):
+                self.rows.update(poster_path=observed)
+                TmdbDetailsCache.objects.all().delete()
+                self.during_retrieval(lambda: self.rows.update(poster_path="/custom.jpg"))
+                self.assertEqual(self.hydrate(observed), ("/custom.jpg", 200, 0))
+                self.assertEqual(self.rows.get().poster_path, "/custom.jpg")
+
+    def test_publication_holds_the_row_lock(self):
+        real = posters.lock_publication_row
+        contended = []
+
+        def competing_lock():
+            with transaction.atomic():
+                Movie.objects.select_for_update(nowait=True).get(pk=self.movie.pk)
+
+        def lock_then_compete(receipt):
+            row = real(receipt)
+            with self.assertRaises(DatabaseError):
+                _elsewhere(competing_lock)
+            contended.append(row.pk)
+            return row
+
+        with patch.object(posters, "lock_publication_row", side_effect=lock_then_compete):
+            self.assertEqual(self.hydrate(), (self.image, 200, 0))
+        self.assertEqual(contended, [self.movie.pk])
+        self.assertEqual(self.rows.get().poster_path, self.image)
+
+    def test_publication_waits_for_a_competing_writer_then_rechecks(self):
+        started, worker = Event(), []
+
+        def publish():
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT pg_backend_pid()")
+                worker.append(cursor.fetchone()[0])
+            started.set()
+            return self.hydrate()
+
+        def blocked_by_this_session():
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT pg_backend_pid() = ANY(pg_blocking_pids(%s))", [worker[0]])
+                return cursor.fetchone()[0]
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with transaction.atomic():
+                row = Movie.objects.select_for_update().get(pk=self.movie.pk)
+                future = pool.submit(_on_own_session, publish)
+                self.assertTrue(started.wait(10))
+                deadline = monotonic() + 8
+                while not blocked_by_this_session():
+                    self.assertFalse(future.done(), "publication did not wait for the row lock")
+                    self.assertLess(monotonic(), deadline, "publication never blocked")
+                    sleep(0.02)
+                retire_current_revision(row)
+            self.assertEqual(future.result(timeout=15), (None, 404, 0))
+        self.assertEqual(self.rows.get().poster_path, "")

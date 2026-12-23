@@ -20,10 +20,217 @@ otherwise); guessing is forbidden.
    opening PK 830 (TMDb 164) can record “Breakfast at Tiffany's” as evidence
    while its display title remains “Natural Born Killers” pending repair.
 2. A manual title edit sets the override flag and changes only display fields.
-   An explicit relink without an override selects the linked TMDb title and
-   clears the flag.
+   A link reads its `title` field as follows:
+
+   | `title` sent | Meaning | Title or flag changed during the fetch |
+   |---|---|---|
+   | omitted | Reset to the TMDb title and clear the flag (legacy form). | The newer edit is kept; other metadata publishes. |
+   | `null` or blank | Explicit reset to the TMDb title. | 409 with `retryable: true`; nothing from the link is written. |
+   | non-blank string | Override with the trimmed text and set the flag. | 409 with `retryable: true`; nothing from the link is written. |
+
+   Any other type, or text longer than the column, is a 400 before the fetch.
+   A reset is refused (502) when TMDb returns no usable title. A changed
+   identity revision is a 409. The `link` audit records the persisted before
+   and after value of every field that changed.
+
+   The link detects a newer title edit by comparing values. A title or flag
+   that is edited and then restored during the fetch, within one identity
+   revision, counts as unchanged. This is accepted: there is no metadata
+   version marker. An identity that changes and changes back is always
+   rejected, because it has a new revision.
 3. Historical corrections use the guarded repair command after review and
-   approval. The command refuses a confirmed override.
+   approval. See [Guarded repair](#guarded-repair).
+
+Link and manual edit audits record the override flag under the
+`title_override` key, only when the stored flag changes. The model field and
+API responses call it `title_is_override`. Existing audit rows keep their keys.
+
+## Manual edits
+
+`PATCH /api/movie/<tmdb_id>/` changes `title`, `poster_path` and
+`tmdb_rating` (the title's TMDb rating, not a personal rating). A field that is
+omitted or `null` is left alone.
+
+- A title must be non-blank text and a poster path must be text, both within
+  the column length. A blank poster path clears the poster. A rating must be a
+  number, or numeric text, from 0 to 10. Invalid input or a non-object body is a
+  400.
+- The request fixes the movie and its identity revision before taking the row
+  lock. If either changes first, it is a 409 and nothing is written; the edit
+  never moves to another identity. Unlinked titles have no revision, so they
+  are also a 409.
+- Changes are computed from the locked row, and only changed fields are saved,
+  so concurrent edits to other fields survive. The edit and its audit commit
+  together.
+
+## First identity revision
+
+Publication and manual edits give a title its first identity revision only if,
+under the row lock, it is still visible with the identity first observed and
+has no known revision. A first revision created concurrently is shared. A
+retired known revision is refused. An unknown bucket does not block a new
+captured revision; the bucket and the requests and checks attributed to it are
+left unchanged.
+
+## Guarded repair
+
+`repair_canonical_title` corrects one row's `title` and `canonical_title`. It
+refuses a confirmed override.
+
+**Dry run** (default) is read-only, calls no provider and creates no revision.
+It also works for a title with no revision and on any configured alias given by
+`--database`; an unknown alias fails. A dry run does not show that `--apply`
+will be accepted.
+
+**Apply** (`--apply`):
+
+- Runs only on the default database alias. Any other alias is refused before
+  any query or provider call.
+- Needs an active revision matching the row's typed identity before the TMDb
+  check. An unversioned title is refused: no provider call, change, audit or
+  revision. So is a deleted, quarantined or retired one.
+- Holds no lock during the TMDb check. Afterwards one transaction locks the
+  Movie row and then the revision, requires the same revision and typed pair,
+  and writes the title and audit together. An override, or a changed title or
+  year, is refused. A relink that returns to the same pair has a new revision,
+  so it is refused too.
+- Never creates a revision.
+
+An unversioned title needs its revision captured or backfilled, as a separately
+reviewed step, before apply. The command does not do this.
+
+The fence relies on revisions. PostgreSQL rejects a change of typed identity
+while a revision is active. SQLite does not, so there a direct identity write
+that bypasses revisions and restores the pair is not detected.
+
+## Watchlist add ownership
+
+`POST /api/watchlist/add/` runs in two phases.
+
+1. **Metadata.** The title is resolved and published. Resolution returns an
+   ownership receipt: local PK, typed pair and revision PK. For an existing row
+   it is the ownership captured before the TMDb fetch. For a new row it is the
+   one the row was created with. A matching row that appears during the fetch is
+   owned as found under its row lock, and the fetched metadata is discarded.
+2. **Association.** One transaction locks the row, checks it still has the
+   receipt's ownership, then writes the membership, the personal row and the
+   refresh request. The request is tied to the receipt's revision. The newer
+   ownership is never captured in place of the receipt.
+
+Metadata from the first phase, including a new title, stays if the second phase
+fails. Membership rules are unchanged (#106): an existing membership returns
+200 with its original source and gets no personal row or refresh request; a new
+one returns 201. A new membership may queue nothing, because freshness and
+source policy still apply and enqueueing is best effort.
+
+| Response | Meaning |
+|---|---|
+| 409 `STALE_TITLE_IDENTITY`, `retryable: true` | Ownership changed during the request, including a delete, or a quarantine after resolution. Nothing was associated. |
+| 409 `TITLE_IDENTITY_UNVERIFIED`, `retryable: false` | The row's ownership cannot be verified, for example all its revisions are retired. |
+| 404 | The title was quarantined before or during resolution. |
+| 502 `PROVIDER_IDENTITY_MISMATCH`, `retryable: false` | TMDb answered for another ID or media type. No title was created and nothing was associated. |
+| 502 | TMDb failed, or a write failed. Nothing was associated. |
+
+Manual `PATCH` uses the same two 409 codes, with the same `retryable` values.
+`GET /api/watch/<tmdb_id>/` resolves for reading only; it tries the TV endpoint
+only after an HTTP 404 from the movie endpoint. A mismatched answer from either
+endpoint is 502 `PROVIDER_IDENTITY_MISMATCH`, with no fallback.
+
+## Mark watched ownership
+
+`POST /api/watched/<tmdb_id>/` calls no external provider.
+
+1. For a tracked title, the request fixes the local PK, typed pair and revision
+   PK before the write transaction.
+2. That transaction locks the Movie row first, checks the ownership, then writes
+   the personal row and the watch event. Watchlist add takes the same order;
+   writing personal state before the Movie lock deadlocks against it.
+3. A title known only from recent search is created, or found if it appeared
+   meanwhile, under its row lock. Its ownership is established before any
+   dependent write, and a refusal rolls the whole request back.
+4. After the commit, a second transaction locks the Movie row again, checks the
+   same PK, typed pair and revision, and queues the refresh request best effort
+   while holding the lock. A deleted, quarantined, relinked or retired title is
+   skipped without creating a revision. A skipped or failed enqueue does not
+   change the watch, which still succeeds.
+
+A missing or quarantined title is 404. Ownership that changes after the capture,
+including a delete or quarantine, is 409 `STALE_TITLE_IDENTITY`, `retryable:
+true`. Ownership that cannot be verified is 409 `TITLE_IDENTITY_UNVERIFIED`,
+`retryable: false`. Neither writes personal state or history.
+
+Unmarking and removing from the watchlist do not check ownership.
+
+## Poster hydration
+
+`POST /api/movie/<tmdb_id>/poster/` on a tracked title:
+
+- A stored poster that differs from the path the client saw is returned as it
+  is. This read does no lookup or write and needs no revision.
+- Otherwise the title must be visible and have an active revision matching its
+  typed identity before the cache or TMDb is consulted. An unversioned,
+  retired or quarantined title is 404. No revision is created, so a title
+  without one gets no poster until another step captures or backfills it.
+- The request keeps that local PK, typed pair, revision PK and year. No row
+  lock is held during the lookup.
+- Before a found poster is stored or returned, one transaction locks the Movie
+  row and requires the same ownership and year. A delete, quarantine,
+  retirement, relink (including A → B → A) or year change is 404 with no write.
+  A title that was tracked is never then handled as an untracked one.
+- Under the lock only an empty stored poster is filled. A newer or custom
+  poster is kept and returned.
+
+Cache entries, request budget and 429 backoff are keyed by typed TMDb
+identity and are not undone by a refusal. Untracked mapped titles and scraper
+cards are unchanged.
+
+## Metadata backfill accounting
+
+`manage.py backfill_movie_metadata` gives each processed row one outcome, so a
+completed run has
+`processed = updated + unchanged + stale_skipped + failed`.
+
+- `updated` / `unchanged`: published into the captured ownership, with or
+  without a field change.
+- `stale_skipped`: ownership changed after capture, including A → B → A.
+  Nothing is written, and it is not counted as a provider failure.
+- `failed`: the fetch raised, the result was not verified, or no receipt could
+  be captured. With no receipt there is no fetch. A capture refusal does not say
+  why, so a row relinked before its capture is also `failed`.
+
+`stale=` is the legacy name of `stale_skipped`, not a further count. An
+unexpected error outside the fetch aborts the run without a summary.
+`--dry-run` calls nothing and prints no summary.
+
+## Link responses
+
+`POST /api/movie/<pk>/link-tmdb/` only refreshes the identity a row already has.
+
+| Response | Meaning |
+|---|---|
+| 409 `TARGET_IDENTITY_CONFLICT`, `retryable: false` | Another row already owns the requested identity. |
+| 409 `IDENTITY_RELINK_DISABLED`, `retryable: false` | The request asks for another ID or media type. |
+| 409 `TITLE_EDIT_CONFLICT`, `retryable: true` | An explicit title choice lost to a newer title edit. |
+| 409 `STALE_TITLE_IDENTITY`, `retryable: true` | Ownership changed during the request. |
+| 409 `TITLE_IDENTITY_UNVERIFIED`, `retryable: false` | The row's ownership cannot be verified. |
+| 502 `PROVIDER_IDENTITY_MISMATCH`, `retryable: false` | TMDb answered for another ID or media type. |
+| 404 | The row is missing or quarantined when the request starts. |
+
+A refused link writes no metadata and no audit.
+
+## Django admin (temporary)
+
+`MovieAdmin` is view-only: no add, change, delete, bulk action or link tool.
+Its forms carry no ownership revision and take no publication lock. Restore a
+write only when that path:
+
+- carries the revision the operator saw and checks it under the row lock;
+- verifies a new or changed typed identity with TMDb before writing it, without
+  holding a lock across the request;
+- records a `MovieIdentityAudit` entry in the same transaction;
+- for delete and bulk actions, applies the same check to every row and writes
+  nothing if one fails;
+- has PostgreSQL tests for stale forms, A → B → A, quarantine and delete.
 
 ## Conflict validation
 
@@ -31,9 +238,8 @@ otherwise); guessing is forbidden.
   `(tmdb_id, content_type)` identity — a relink can never clobber or duplicate
   an existing canonical record (protects e.g. the genuine Natural Born Killers
   row, TMDb 241).
-- `link_tmdb` refuses (409) a content-type flip on a row carrying availability
-  evidence (legacy `Availability` cache or `availability.Offer` rows for the
-  current identity) unless `confirm_type_change=true` is supplied.
+- `link_tmdb` refuses (409) every change of ID or media type.
+  `confirm_type_change` does not lift this.
 - Automatic import/reconciliation paths keep their existing guards: typed
   search (#107), exact-title evidence with conflict deferral (#108), identity
   trust policy for sensitive providers (PRs #84/#85), and the conservative

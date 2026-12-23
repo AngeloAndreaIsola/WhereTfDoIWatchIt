@@ -30,6 +30,7 @@ from .models import (
     LanguageInfo,
     Movie,
     MovieIdentityAudit,
+    MovieIdentityRevision,
     MovieWatchEvent,
     Preference,
     Provider,
@@ -157,7 +158,12 @@ from .services.letterboxd import (
 from .services.ranking import rank_offers
 from .services.preferences import resolve_preferences
 from .services.identity_revisions import current_evidence
-from .services.enrichment import resolve_or_create_movie, sync_movie_fields
+from .services.enrichment import (
+    ProviderIdentityMismatch, StaleTitleIdentity, UnverifiedTitleIdentity,
+    apply_publication_metadata, capture_publication_snapshot, lock_publication_row,
+    ownership_is_unverifiable, provider_identity_matches, resolve_movie_for_association,
+    resolve_or_create_movie, usable_title,
+)
 from .services.tmdb import TMDbClient, TMDbItem, TMDbMovie
 from .services.watchlist_export import (
     FILENAME_BOTH,
@@ -3115,12 +3121,35 @@ def prime_series(request, tmdb_id: int):
 
 
 def _tmdb_missing_id(exc: BaseException) -> bool:
-    """True when a TMDb details fetch failed because the id has no entry there."""
+    """True when a TMDb details fetch failed with an actual HTTP 404."""
     response = getattr(exc, "response", None)
-    if getattr(response, "status_code", None) == 404:
-        return True
-    text = str(exc).lower()
-    return "404" in text or "not found" in text
+    return getattr(response, "status_code", None) == 404
+
+
+def _title_identity_error(code: str, *, retryable: bool) -> Response:
+    """409 for a write refused because title ownership moved or is unverifiable."""
+    body = {"error": "Movie identity changed or could not be verified",
+            "code": code, "retryable": retryable}
+    return Response(body, status=409)
+
+
+def _refused_capture_error(movie: Movie) -> Response:
+    """The 409 for *movie* after capture_publication_snapshot returned None."""
+    if ownership_is_unverifiable(movie):
+        return _title_identity_error("TITLE_IDENTITY_UNVERIFIED", retryable=False)
+    return _title_identity_error("STALE_TITLE_IDENTITY", retryable=True)
+
+
+def _provider_identity_error() -> Response:
+    """502 for a TMDb answer about another title or media type; nothing is stored."""
+    body = {"error": "TMDb returned a different identity than requested",
+            "code": "PROVIDER_IDENTITY_MISMATCH", "retryable": False}
+    return Response(body, status=502)
+
+
+def _link_refused(error: str, code: str, **details) -> Response:
+    """409 for a link that the same request cannot get past."""
+    return Response({"error": error, "code": code, "retryable": False, **details}, status=409)
 
 
 def _resolve_watch_item(tmdb_id: int) -> Movie | None:
@@ -3130,7 +3159,8 @@ def _resolve_watch_item(tmdb_id: int) -> Movie | None:
     whether the id is a movie or a series. When no row exists yet the movie
     details endpoint is tried first (historical behavior), then, if TMDb
     reports that the id does not exist as a movie, the TV endpoint. Returns
-    None when nothing could be resolved (each failure is logged).
+    None when nothing could be resolved (each failure is logged). Raises
+    ProviderIdentityMismatch, without trying the other media type.
     """
     try:
         return Movie.objects.visible().get(tmdb_id=tmdb_id)
@@ -3144,6 +3174,8 @@ def _resolve_watch_item(tmdb_id: int) -> Movie | None:
 
     try:
         return resolve_or_create_movie(tmdb_id)
+    except ProviderIdentityMismatch:
+        raise
     except Exception as movie_exc:
         logger.exception("TMDb movie resolve failed for watch redirect %s", tmdb_id)
         if not _tmdb_missing_id(movie_exc):
@@ -3151,6 +3183,8 @@ def _resolve_watch_item(tmdb_id: int) -> Movie | None:
 
     try:
         return resolve_or_create_movie(tmdb_id, content_type="series")
+    except ProviderIdentityMismatch:
+        raise
     except Exception:
         logger.exception("TMDb series resolve failed for watch redirect %s", tmdb_id)
         return None
@@ -3159,7 +3193,11 @@ def _resolve_watch_item(tmdb_id: int) -> Movie | None:
 @api_view(["GET"])
 def watch_redirect(request, tmdb_id: int):
     """Resolve top ranked watch destination for a movie or series."""
-    movie = _resolve_watch_item(tmdb_id)
+    try:
+        movie = _resolve_watch_item(tmdb_id)
+    except ProviderIdentityMismatch:
+        logger.warning("TMDb identity mismatch for watch redirect %s", tmdb_id)
+        return _provider_identity_error()
     if movie is None:
         return Response(
             {
@@ -3278,7 +3316,12 @@ def link_tmdb(request, pk: int):
 
     Request body:
         tmdb_id (int, required): the TMDb ID to link
-        title (str, optional): override title (if omitted, uses TMDb title)
+        title (str or null, optional): a non-blank string sets an override;
+            null or blank resets to the TMDb title; omitting it also resets,
+            but keeps a title edited while the link was in progress.
+
+    Every 409 carries ``code`` and ``retryable``. A TMDb answer for another
+    identity is 502 PROVIDER_IDENTITY_MISMATCH.
     """
     try:
         movie = Movie.objects.visible().get(pk=pk)
@@ -3287,17 +3330,31 @@ def link_tmdb(request, pk: int):
 
     data = request.data if isinstance(request.data, dict) else {}
     tmdb_id = data.get("tmdb_id")
-    if tmdb_id is None or not isinstance(tmdb_id, int):
+    if type(tmdb_id) is not int:
         return Response({"error": "tmdb_id is required and must be an integer"}, status=400)
+
+    title = data.get("title")
+    if title is not None and not isinstance(title, str):
+        return Response({"error": "title must be a string or null"}, status=400)
+    override_title = (title or "").strip()
+    if len(override_title) > Movie._meta.get_field("title").max_length:
+        return Response({"error": "title is too long"}, status=400)
+    # A sent title, even null or blank, is a choice that must not lose a race.
+    explicit_title = "title" in data
 
     requested_type = data.get("content_type", movie.content_type)
     if (tmdb_id, requested_type) != (movie.tmdb_id, movie.content_type):
         conflict = Movie.objects.filter(tmdb_id=tmdb_id, content_type=requested_type).exclude(pk=pk).first()
         if conflict:
-            return Response({"error": "target identity already exists on another record",
-                             "existing_movie_id": conflict.pk, "tmdb_id": tmdb_id,
-                             "content_type": requested_type}, status=409)
-        return Response({"error": "Identity-changing relinks are disabled"}, status=409)
+            return _link_refused(
+                "target identity already exists on another record", "TARGET_IDENTITY_CONFLICT",
+                existing_movie_id=conflict.pk, tmdb_id=tmdb_id, content_type=requested_type,
+            )
+        return _link_refused("Identity-changing relinks are disabled", "IDENTITY_RELINK_DISABLED")
+
+    snapshot = capture_publication_snapshot(movie)
+    if snapshot is None:
+        return _refused_capture_error(movie)
 
     client = TMDbClient(settings.TMDB_API_KEY)
     try:
@@ -3305,36 +3362,41 @@ def link_tmdb(request, pk: int):
     except Exception as exc:
         logger.exception("TMDb details fetch failed for tmdb_id=%s", tmdb_id)
         return Response({"error": f"TMDb fetch failed: {exc}"}, status=502)
+    if not provider_identity_matches(details, tmdb_id, requested_type):
+        return _provider_identity_error()
 
-    override_title = (data.get("title") or "").strip()
-    new_title = override_title or details.title
-    new_type = details.content_type or movie.content_type
+    if not override_title and not usable_title(details.title):
+        return Response({"error": "TMDb returned no usable title; nothing was changed"}, status=502)
 
     with transaction.atomic():
-        movie = Movie.objects.visible().select_for_update().get(pk=pk)
-        old_identity = {
-            "tmdb_id": movie.tmdb_id,
-            "content_type": movie.content_type,
-            "title": movie.title,
-            "year": movie.year,
+        movie = lock_publication_row(snapshot)
+        if movie is None:
+            return _title_identity_error("STALE_TITLE_IDENTITY", retryable=True)
+        title_edited = any(
+            snapshot.edited_since_capture(movie, field)
+            for field in ("title", "title_is_override")
+        )
+        # Refuse before any write, so metadata and audit are rejected together.
+        if title_edited and explicit_title:
+            return Response({"error": "Title changed during the link; review the current title and retry",
+                             "code": "TITLE_EDIT_CONFLICT", "retryable": True}, status=409)
+        fields = [field.attname for field in Movie._meta.concrete_fields]
+        before = {field: getattr(movie, field) for field in fields}
+        update_fields = apply_publication_metadata(movie, details, snapshot)
+        # An omitted title resets to the TMDb one, but yields to a newer edit.
+        if not title_edited:
+            movie.title = override_title or details.title
+            movie.title_is_override = bool(override_title)
+            update_fields += ["title", "title_is_override"]
+        if update_fields:
+            movie.save(update_fields=update_fields)
+            movie.refresh_from_db()
+        # Audits name the override flag "title_override", unlike its column.
+        changes = {
+            ("title_override" if field == "title_is_override" else field):
+                {"old": before[field], "new": getattr(movie, field)}
+            for field in fields if before[field] != getattr(movie, field)
         }
-        if (movie.tmdb_id, movie.content_type) != (details.tmdb_id, new_type):
-            return Response({"error": "Identity-changing relinks are disabled"}, status=409)
-        movie.title = new_title
-        movie.title_is_override = bool(override_title)
-        movie.canonical_title = details.title or movie.canonical_title
-        movie.year = details.year
-        sync_movie_fields(movie, details)
-        movie.save(update_fields=[
-            "title", "title_is_override", "canonical_title", "year",
-        ])
-        changes = {}
-        for field, old in old_identity.items():
-            new = getattr(movie, field)
-            if old != new:
-                changes[field] = {"old": old, "new": new}
-        if override_title:
-            changes["title_override"] = {"old": False, "new": True}
         MovieIdentityAudit.objects.create(
             movie=movie,
             movie_pk=movie.pk,
@@ -3349,52 +3411,87 @@ def link_tmdb(request, pk: int):
     }, status=status.HTTP_200_OK)
 
 
+def _manual_movie_edits(data) -> tuple[dict, str | None]:
+    """Validate the fields a manual PATCH asks to change; null means not sent.
+
+    Returns (edits, error_message).
+    """
+    edits = {}
+    for field in ("title", "poster_path"):
+        value = data.get(field)
+        if value is None:
+            continue
+        kind = "a non-empty string" if field == "title" else "a string"
+        if not isinstance(value, str) or "\x00" in value:
+            return {}, f"{field} must be {kind}"
+        value = value.strip()
+        if field == "title" and not value:
+            return {}, f"{field} must be {kind}"
+        if len(value) > Movie._meta.get_field(field).max_length:
+            return {}, f"{field} is too long"
+        edits[field] = value
+
+    rating = data.get("tmdb_rating")
+    if rating is not None:
+        try:
+            # Form bodies send numbers as text; booleans are not ratings.
+            number = float(rating) if type(rating) in (int, float, str) else math.nan
+        except (ValueError, OverflowError):
+            number = math.nan
+        if not 0 <= number <= 10:  # also refuses NaN
+            return {}, "tmdb_rating must be a number from 0 to 10"
+        edits["tmdb_rating"] = number
+    return edits, None
+
+
 def _update_movie_impl(request, tmdb_id: int):
-    """PATCH /api/movie/<tmdb_id>/ — update title and/or poster_path.
+    """PATCH /api/movie/<tmdb_id>/ — update title, poster_path and/or tmdb_rating.
 
     Identity-safe (#112): lookup is typed when movie/series share a TMDb ID
-    (``content_type`` query param or body field); a title edit is stored as a
-    flagged user override (never confused with the canonical TMDb title) and
-    every change is recorded in MovieIdentityAudit.
+    (``content_type`` query param or body field). The edit applies only to the
+    ownership period observed before the row lock, and is computed from the
+    locked row. A title edit is stored as a flagged user override (never
+    confused with the canonical TMDb title) and every change is recorded in
+    MovieIdentityAudit.
     """
-    data = request.data if isinstance(request.data, dict) else {}
+    data = request.data
+    if not isinstance(data, dict):
+        return Response({"error": "Expected a JSON object"}, status=400)
     content_type = request.GET.get("content_type") or data.get("content_type")
     movie, err = _resolve_movie_typed(tmdb_id, content_type)
     if err is not None:
+        if err.status_code == 409:  # the shared helper also serves other endpoints
+            err.data.update(code="CONTENT_TYPE_REQUIRED", retryable=False)
         return err
     assert movie is not None  # err/movie are mutually exclusive
 
-    title = data.get("title")
-    poster_path = data.get("poster_path")
-    tmdb_rating = data.get("tmdb_rating")
+    edits, problem = _manual_movie_edits(data)
+    if problem:
+        return Response({"error": problem}, status=400)
 
-    changes = {}
-    if title is not None:
-        if not isinstance(title, str) or not title.strip():
-            return Response({"error": "title must be a non-empty string"}, status=400)
-        new_title = title.strip()
-        if new_title != movie.title:
-            changes["title"] = {"old": movie.title, "new": new_title}
-            movie.title = new_title
-            # A manual title is a display override, distinct from canonical
-            # TMDb identity; enrichment preserves it until explicitly relinked.
-            if not movie.title_is_override:
-                changes["title_override"] = {"old": False, "new": True}
+    snapshot = capture_publication_snapshot(movie)
+    if snapshot is None:
+        return _refused_capture_error(movie)
+
+    with transaction.atomic():
+        movie = lock_publication_row(snapshot)
+        if movie is None:
+            return _title_identity_error("STALE_TITLE_IDENTITY", retryable=True)
+        changes = {
+            field: {"old": getattr(movie, field), "new": value}
+            for field, value in edits.items() if getattr(movie, field) != value
+        }
+        for field, change in changes.items():
+            setattr(movie, field, change["new"])
+        # A manual title is a display override, distinct from canonical TMDb
+        # identity; enrichment preserves it until explicitly relinked.
+        update_fields = list(changes)
+        if "title" in changes and not movie.title_is_override:
+            changes["title_override"] = {"old": False, "new": True}
             movie.title_is_override = True
-    if poster_path is not None:
-        new_poster = poster_path.strip()
-        if new_poster != movie.poster_path:
-            changes["poster_path"] = {"old": movie.poster_path, "new": new_poster}
-            movie.poster_path = new_poster
-    if tmdb_rating is not None:
-        new_rating = float(tmdb_rating)
-        if new_rating != movie.tmdb_rating:
-            changes["tmdb_rating"] = {"old": movie.tmdb_rating, "new": new_rating}
-            movie.tmdb_rating = new_rating
-
-    if changes:
-        with transaction.atomic():
-            movie.save()
+            update_fields.append("title_is_override")
+        if changes:
+            movie.save(update_fields=update_fields)
             MovieIdentityAudit.objects.create(
                 movie=movie,
                 movie_pk=movie.pk,
@@ -3472,12 +3569,16 @@ def add_to_watchlist(request):
     Idempotent per (user, movie) (#106): if the title already has a watchlist
     membership from any source (import or resolution), that row is reused and
     HTTP 200 is returned instead of creating a duplicate.
-    """
-    from .services.enrichment import resolve_or_create_movie
 
+    Two phases (#112). Title metadata is published first, and stays even if the
+    second phase fails. Membership, personal state and the refresh request then
+    commit together, under the row lock, only for the ownership resolved here.
+    Otherwise the response is 409 STALE_TITLE_IDENTITY (retry) or
+    TITLE_IDENTITY_UNVERIFIED (a retry cannot help).
+    """
     data = request.data if isinstance(request.data, dict) else {}
     tmdb_id = data.get("tmdb_id")
-    if not isinstance(tmdb_id, int) or tmdb_id <= 0:
+    if type(tmdb_id) is not int or tmdb_id <= 0:  # bool is an int subclass
         return Response({"error": "tmdb_id is required and must be a positive integer"}, status=400)
 
     content_type = data.get("content_type", "movie")
@@ -3485,9 +3586,16 @@ def add_to_watchlist(request):
         return Response({"error": "content_type must be 'movie' or 'series'"}, status=400)
 
     try:
-        movie = resolve_or_create_movie(tmdb_id, content_type=content_type)
+        movie, receipt = resolve_movie_for_association(tmdb_id, content_type=content_type)
     except Movie.DoesNotExist:
         return Response({"error": "Movie not found"}, status=404)
+    except StaleTitleIdentity:
+        return _title_identity_error("STALE_TITLE_IDENTITY", retryable=True)
+    except UnverifiedTitleIdentity:
+        return _title_identity_error("TITLE_IDENTITY_UNVERIFIED", retryable=False)
+    except ProviderIdentityMismatch:
+        logger.warning("TMDb identity mismatch for watchlist add %s", tmdb_id)
+        return _provider_identity_error()
     except Exception as exc:
         logger.exception("Failed to resolve/create movie for tmdb_id=%s", tmdb_id)
         return Response({"error": f"Movie lookup failed: {exc}"}, status=502)
@@ -3497,17 +3605,27 @@ def add_to_watchlist(request):
     # entered the watchlist (manual add, import, or ambiguity resolution).
     try:
         with transaction.atomic():
+            movie = lock_publication_row(receipt)
+            if movie is None:
+                return _title_identity_error("STALE_TITLE_IDENTITY", retryable=True)
             watchlist_item, created = get_or_create_watchlist_membership(
                 movie, user_id=1, source="manual"
             )
+            watchlist_item.movie = movie
             if created:
+                user_data, _ = UserMovieData.objects.get_or_create(
+                    user_id=1,
+                    movie=movie,
+                    defaults={"is_watched": False},
+                )
                 # Event-driven refresh (Phase B): local insert in the same
                 # transaction — the response never waits for a provider; the
                 # budgeted refresh run drains it later.
                 request_availability_refresh(
-                    watchlist_item.movie,
+                    movie,
                     priority=RefreshPriority.WATCHLIST,
                     country=_active_country(request),
+                    expected_revision=MovieIdentityRevision.objects.get(pk=receipt.revision_id),
                 )
 
         if not created:
@@ -3515,13 +3633,6 @@ def add_to_watchlist(request):
                 "message": "Movie already in watchlist",
                 "watchlist_item": WatchlistItemSerializer(watchlist_item).data,
             })
-
-        # Create UserMovieData entry if not exists
-        user_data, _ = UserMovieData.objects.get_or_create(
-            user_id=1,
-            movie=movie,
-            defaults={"is_watched": False},
-        )
 
         return Response({
             "message": "Movie added to watchlist",
@@ -3640,6 +3751,32 @@ def watched_list(request):
     return Response({"results": results, "pagination": pagination})
 
 
+def _queue_watched_refresh(receipt, revision, request) -> None:
+    """Best-effort refresh request for a watch that has already committed.
+
+    A separate transaction holds the Movie row lock while ownership is checked
+    and the request is written, so ownership cannot move in between. A deleted,
+    quarantined or changed title is skipped without capturing a revision.
+    Failures are logged: the watch stands.
+    """
+    try:
+        country = _active_country(request)
+        with transaction.atomic():
+            movie = lock_publication_row(receipt)
+            if movie is None:
+                return
+            # Freshness-guarded (a title checked within the stale window
+            # queues nothing); never-fetched titles bump to NEW. Local only.
+            request_availability_refresh(
+                movie,
+                priority=RefreshPriority.WATCHED,
+                country=country,
+                expected_revision=revision,
+            )
+    except Exception:
+        logger.exception("Failed to queue refresh for watched movie %s", receipt.movie_pk)
+
+
 @api_view(["POST"])
 def mark_movie_watched(request, tmdb_id: int):
     """POST /api/watched/<int:tmdb_id>/ — mark a title as watched.
@@ -3652,6 +3789,11 @@ def mark_movie_watched(request, tmdb_id: int):
         rating (float, optional): rating 1-10
         review (str, optional): review text
         rewatch (bool, optional): whether this is a rewatch (default false)
+
+    Personal state and the watch event are written only for the ownership seen
+    before the write transaction, with the Movie row locked first (#112).
+    Otherwise the response is 409 STALE_TITLE_IDENTITY (retry) or
+    TITLE_IDENTITY_UNVERIFIED (a retry cannot help).
     """
     content_type = request.query_params.get("content_type")
     movie, error = _resolve_movie_typed(tmdb_id, content_type)
@@ -3685,8 +3827,20 @@ def mark_movie_watched(request, tmdb_id: int):
         watched_date_value = timezone.now().date()
 
     try:
+        snapshot = None
+        if metadata is None:
+            snapshot = capture_publication_snapshot(movie)
+            if snapshot is None:
+                return _refused_capture_error(movie)
+
         with transaction.atomic():
-            if metadata is not None:
+            # The Movie row is locked before any dependent row, as watchlist add
+            # does. Writing personal state first deadlocks against it.
+            if metadata is None:
+                movie = lock_publication_row(snapshot)
+                if movie is None:
+                    return _title_identity_error("STALE_TITLE_IDENTITY", retryable=True)
+            else:
                 # The watch action, its events and the new local title commit together.
                 title = metadata["title"][:255]
                 movie, _ = Movie.objects.select_for_update().get_or_create(
@@ -3703,6 +3857,12 @@ def mark_movie_watched(request, tmdb_id: int):
                 # Cover a quarantined row inserted while the search cache was read.
                 if movie.is_quarantined:
                     return error
+                snapshot = capture_publication_snapshot(movie)
+                if snapshot is None:
+                    refusal = _refused_capture_error(movie)
+                    transaction.set_rollback(True)
+                    return refusal
+            revision = MovieIdentityRevision.objects.get(pk=snapshot.revision_id)
 
             # Get or create UserMovieData
             user_data, created = UserMovieData.objects.get_or_create(
@@ -3756,15 +3916,9 @@ def mark_movie_watched(request, tmdb_id: int):
                 },
             )
 
-        # Refresh-on-watch: the title just became history worth keeping
-        # accurate. Freshness-guarded (a title checked within the stale
-        # window enqueues nothing) and never-fetched titles still bump to
-        # NEW — a local insert only, the response never waits for a fetch.
-        request_availability_refresh(
-            movie,
-            priority=RefreshPriority.WATCHED,
-            country=_active_country(request),
-        )
+        # Refresh-on-watch, for the ownership the watch was recorded under. The
+        # response never waits for a fetch.
+        _queue_watched_refresh(snapshot, revision, request)
 
         return Response({
             "message": "Movie marked as watched",

@@ -4,14 +4,17 @@ from datetime import timedelta
 from math import ceil
 import re
 
+from django.db import DEFAULT_DB_ALIAS, transaction
+from django.db.models import OuterRef, Subquery
 from django.utils import timezone
 import requests
 
 from availability.models import TmdbDetailsCache
 from availability.persistence.repositories import ProviderContentRepository
 from availability.services.candidate_gateway import CandidateDiscoveryBudget, TMDbCandidateGateway
-from tracker.models import Movie
+from tracker.models import Movie, MovieIdentityRevision
 from tracker.services.bulk_refresh import release_source_lock, try_source_lock
+from tracker.services.enrichment import OwnershipReceipt, lock_publication_row
 from tracker.services.rate_limit import RateLimitExceeded, RateLimiter
 from tracker.services.tmdb import TMDbClient
 
@@ -123,17 +126,69 @@ def _lookup(tmdb_id, content_type, year):
     return poster, 0
 
 
+def _tracked_movies(tmdb_id, content_type):
+    """Movie rows, each read with its active matching revision in one statement."""
+    active = MovieIdentityRevision.objects.filter(
+        movie_id=OuterRef("pk"), retired_at=None,
+        tmdb_id=OuterRef("tmdb_id"), content_type=OuterRef("content_type"),
+    )
+    return Movie.objects.filter(tmdb_id=tmdb_id, content_type=content_type).annotate(
+        active_revision_id=Subquery(active.values("pk")[:1]),
+    )
+
+
+def _ownership(movie):
+    """The row's ownership and year, or None if unverifiable. Creates nothing."""
+    if movie.is_quarantined or movie.active_revision_id is None:
+        return None
+    receipt = OwnershipReceipt(
+        movie.pk, movie.tmdb_id, movie.content_type, movie.active_revision_id,
+    )
+    return receipt, movie.year
+
+
+def _publish_tracked(ownership, poster, observed, retry_after=0):
+    """Classify the lookup and store/display only under original ownership."""
+    receipt, year = ownership
+    with transaction.atomic(using=DEFAULT_DB_ALIAS):
+        movie = lock_publication_row(receipt)
+        if movie is None or movie.year != year:
+            return None, 404, 0
+        # Stale ownership takes precedence over an empty/unchanged/backoff
+        # lookup result. Preserve the existing result when ownership is valid.
+        if retry_after:
+            return None, 429, retry_after
+        if not poster or poster == observed:
+            return None, 200, 0
+        result = movie.poster_path
+        if not observed and not result:
+            Movie.objects.filter(pk=movie.pk).update(poster_path=poster)
+            result = poster
+    # A valid alternate can be displayed after an image error. A saved
+    # manual or pre-existing path remains the authoritative stored value.
+    return (poster if result == observed else result or None), 200, 0
+
+
 def hydrate_poster(tmdb_id, content_type, observed):
-    """Return poster path, HTTP status and client retry delay in seconds."""
+    """Return poster path, HTTP status and client retry delay in seconds.
+
+    A tracked title needs an active revision before any lookup, and keeps that
+    ownership and year for the whole request.
+    """
     if not 0 < tmdb_id <= 2_147_483_647:
         return None, 404, 0
-    movies = Movie.objects.filter(tmdb_id=tmdb_id, content_type=content_type)
+    movies = _tracked_movies(tmdb_id, content_type)
+    original = None
     movie = movies.first()
-    if movie and movie.is_quarantined:
-        return None, 404, 0
-    if movie and movie.poster_path != observed:
-        return movie.poster_path or None, 200, 0
-    if movie is None and not ProviderContentRepository().has_mapped_unofficial_identity(
+    if movie:
+        if movie.is_quarantined:
+            return None, 404, 0
+        if movie.poster_path != observed:
+            return movie.poster_path or None, 200, 0
+        original = _ownership(movie)
+        if original is None:
+            return None, 404, 0
+    elif not ProviderContentRepository().has_mapped_unofficial_identity(
         tmdb_id=tmdb_id, content_type=content_type,
     ):
         return None, 404, 0
@@ -141,34 +196,32 @@ def hydrate_poster(tmdb_id, content_type, observed):
         return None, 503, 1
     try:
         movie = movies.first()
-        if movie and movie.is_quarantined:
-            return None, 404, 0
-        if movie and movie.poster_path != observed:
-            return movie.poster_path or None, 200, 0
-        if movie is None and not ProviderContentRepository().has_mapped_unofficial_identity(
+        if movie:
+            current = _ownership(movie)
+            if movie.is_quarantined or (original and current != original):
+                return None, 404, 0
+            if movie.poster_path != observed:
+                return movie.poster_path or None, 200, 0
+            if current is None:
+                return None, 404, 0
+            original = current
+        # A request that started tracked never continues as an untracked one.
+        elif original or not ProviderContentRepository().has_mapped_unofficial_identity(
             tmdb_id=tmdb_id, content_type=content_type,
         ):
             return None, 404, 0
         # The trusted mapping establishes identity. An untracked title's
         # scraped year is display metadata and may differ from TMDb's year.
-        poster, retry_after = _lookup(tmdb_id, content_type, movie.year if movie else None)
-        if movie is None and movies.filter(is_quarantined=True).exists():
+        poster, retry_after = _lookup(tmdb_id, content_type, original[1] if original else None)
+        if original is not None:
+            return _publish_tracked(original, poster, observed, retry_after)
+        if movies.filter(is_quarantined=True).exists():
             return None, 404, 0
         if retry_after:
             return None, 429, retry_after
         if not poster or poster == observed:
             return None, 200, 0
-        if movie is None:
-            return poster, 200, 0
-        current = movies.visible().filter(pk=movie.pk, year=movie.year)
-        if not observed:
-            current.filter(poster_path="").update(poster_path=poster)
-        result = current.values_list("poster_path", flat=True).first()
-        if result is None:
-            return None, 404, 0
-        # A valid alternate can be displayed after an image error. A saved
-        # manual or pre-existing path remains the authoritative stored value.
-        return (poster if result == observed else result or None), 200, 0
+        return poster, 200, 0
     finally:
         release_source_lock(POSTER_LOCK)
 
