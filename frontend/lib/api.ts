@@ -467,6 +467,130 @@ export async function fetchUnifiedCatalog(
   return res.json();
 }
 
+// ─── Watchable homepage ──────────────────────────────────────────────────────
+
+export type WatchableStatus = "watchable_here" | "watchable_vpn";
+
+export interface WatchableHomepageItem {
+  id: number;
+  tmdb_id: number;
+  content_type: "movie" | "series";
+  title: string;
+  year: number | null;
+  poster_path: string | null;
+  genres: TMDbGenre[];
+  tmdb_rating: number | null;
+  watchability: TitleWatchability & { status: WatchableStatus };
+}
+
+export interface WatchableHomepage {
+  results: WatchableHomepageItem[];
+  /** Server total for this lane, which may exceed the returned page. */
+  count: number;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isPositiveInteger(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) > 0;
+}
+
+function isGenre(value: unknown): value is TMDbGenre {
+  return isRecord(value) && isPositiveInteger(value.id) && typeof value.name === "string";
+}
+
+/**
+ * A row with a bad identity, type, title or status is rejected (null). Bad
+ * display-only metadata is blanked instead, so the title itself is kept.
+ */
+function parseWatchableHomepageItem(
+  value: unknown,
+  contentType: "movie" | "series"
+): WatchableHomepageItem | null {
+  if (!isRecord(value) || !isRecord(value.watchability)) return null;
+  const { id, tmdb_id, content_type, title, year, poster_path, genres, tmdb_rating } = value;
+  const status = value.watchability.status;
+  if (
+    !isPositiveInteger(id) ||
+    !isPositiveInteger(tmdb_id) ||
+    content_type !== contentType ||
+    typeof title !== "string" ||
+    !title.trim() ||
+    (status !== "watchable_here" && status !== "watchable_vpn")
+  ) {
+    return null;
+  }
+  return {
+    id,
+    tmdb_id,
+    content_type: contentType,
+    title,
+    year: isPositiveInteger(year) ? year : null,
+    poster_path: typeof poster_path === "string" ? poster_path : null,
+    genres: Array.isArray(genres) ? genres.filter(isGenre) : [],
+    tmdb_rating: typeof tmdb_rating === "number" && Number.isFinite(tmdb_rating) ? tmdb_rating : null,
+    watchability: { ...value.watchability, status },
+  };
+}
+
+/**
+ * Titles the server classified as watchable here or with VPN for one country.
+ * Rows of another type or with any other status are dropped (fail closed).
+ */
+export async function fetchWatchableHomepage(
+  contentType: "movie" | "series",
+  currentCountry: string,
+  pageSize: 24 | 48,
+  signal?: AbortSignal
+): Promise<WatchableHomepage> {
+  const params = new URLSearchParams({
+    content_type: contentType,
+    page_size: String(pageSize),
+    current_country: currentCountry,
+  });
+  const res = await fetch(`/api/homepage/?${params.toString()}`, { signal });
+
+  if (!res.ok) {
+    const body: unknown = await res.json().catch(() => null);
+    throw new Error(
+      isRecord(body) && typeof body.error === "string"
+        ? body.error
+        : `Failed to load watchable titles (${res.status})`
+    );
+  }
+
+  const body: unknown = await res.json().catch((error: unknown) => {
+    if (signal?.aborted) throw error;
+    return null;
+  });
+  if (!isRecord(body) || !Array.isArray(body.results)) {
+    throw new Error("Unexpected response while loading watchable titles");
+  }
+  const results: WatchableHomepageItem[] = [];
+  const seen = new Set<number>();
+  let rejected = false;
+  for (const row of body.results) {
+    const item = parseWatchableHomepageItem(row, contentType);
+    // A title is unique per type, so a repeat is not another available title.
+    if (!item || seen.has(item.tmdb_id)) {
+      rejected = true;
+      continue;
+    }
+    seen.add(item.tmdb_id);
+    results.push(item);
+  }
+  // The server total spans all pages. It is kept only if every row was accepted
+  // and it is a whole number consistent with the rows returned.
+  const total = body.count;
+  const count =
+    !rejected && results.length > 0 && Number.isSafeInteger(total) && (total as number) >= results.length
+      ? (total as number)
+      : results.length;
+  return { results, count };
+}
+
 /**
  * Fetch popular movies.
  */
@@ -1294,6 +1418,16 @@ export async function refreshProvider(
 
 // ─── Service access modes ───────────────────────────────────────────────────
 
+/** An error response to a write; the status tells a rejection from a 5xx. */
+export class HttpWriteError extends Error {
+  readonly status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "HttpWriteError";
+    this.status = status;
+  }
+}
+
 /** How the user holds a service (mirrors the backend Subscription.access_mode). */
 export type ProviderAccessMode = "included" | "addon" | "free" | "rent_buy" | "none";
 
@@ -1324,7 +1458,7 @@ export async function setProviderAccessMode(
   );
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(body.error ?? `Failed to update access (${res.status})`);
+    throw new HttpWriteError(body.error ?? `Failed to update access (${res.status})`, res.status);
   }
   return body as ProviderAccessResult;
 }
@@ -1501,8 +1635,9 @@ export async function saveMarketSelection(
     throw new MarketSelectionConflictError(body.selection as MarketSelection);
   }
   if (!res.ok) {
-    throw new Error(
-      body.error ?? body.detail ?? `Failed to save plan selection (${res.status})`
+    throw new HttpWriteError(
+      body.error ?? body.detail ?? `Failed to save plan selection (${res.status})`,
+      res.status
     );
   }
   return body as MarketSelection;

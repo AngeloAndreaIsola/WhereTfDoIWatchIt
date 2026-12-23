@@ -3,6 +3,7 @@ import localFont from "next/font/local";
 import { cookies } from "next/headers";
 import "./globals.css";
 import { AppShell } from "@/components/AppShell";
+import { UncertainWriteWarning } from "@/components/UncertainWriteWarning";
 import { ViewerPreferencesProvider } from "@/components/ViewerPreferencesProvider";
 import { CurrentLocationProvider } from "@/components/CurrentLocationProvider";
 import { LocaleProvider } from "@/lib/i18n/LocaleProvider";
@@ -52,6 +53,7 @@ export default function RootLayout({
         <LocaleProvider initialLocale={initialLocale}>
           <ViewerPreferencesProvider>
             <CurrentLocationProvider>
+              <UncertainWriteWarning />
               <AppShell>{children}</AppShell>
             </CurrentLocationProvider>
           </ViewerPreferencesProvider>

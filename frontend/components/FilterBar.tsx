@@ -9,6 +9,14 @@ import CountrySelect, { countryName } from "./CountrySelect";
 import { useCurrentLocation } from "./CurrentLocationProvider";
 import { DurationFilter } from "./DurationFilter";
 import { CANONICAL_LANGUAGES } from "@/lib/languages";
+import {
+  enqueuePreferenceRowSave,
+  forgetSettledPreference,
+  loadPreferenceValue,
+  preferenceAckCount,
+  usePreferenceDraftOwner,
+  usePreferenceValue,
+} from "@/lib/preferenceEvents";
 
 export interface FilterState {
   q: string;
@@ -144,10 +152,11 @@ export function FilterBar({
   const [showActorDropdown, setShowActorSuggestions] = useState(false);
   const [showViewerLanguages, setShowViewerLanguages] = useState(false);
   const { viewersRule, setViewersRule, loading: viewerPreferencesLoading, error: viewerPreferencesError } = useViewerPreferences();
-  const { currentCountry, loading: currentLocationLoading, error: currentLocationError, setCurrentCountry } = useCurrentLocation();
-  const [currentLocationSaving, setCurrentLocationSaving] = useState(false);
-  const [vpnEnabled, setVpnEnabled] = useState(false);
-  const [vpnSaving, setVpnSaving] = useState(false);
+  const { currentCountry, selectedCountry, loading: currentLocationLoading, error: currentLocationError, setCurrentCountry } = useCurrentLocation();
+  usePreferenceDraftOwner("vpn");
+  const vpn = usePreferenceValue<boolean>("vpn");
+  const vpnEnabled = vpn.intent ?? vpn.applied ?? false;
+  const vpnSaving = vpn.intent !== undefined;
   const viewerSummary = viewersRule.viewers
     .map((viewer) => `${viewer.name} (${viewer.languages.join(", ") || "No languages"})`)
     .join(" · ");
@@ -183,33 +192,18 @@ export function FilterBar({
   const updateDraft = (patch: Partial<FilterState>) =>
     setDraft((current) => ({ ...current, ...patch }));
 
-  const handleCurrentLocationChange = async (country: string) => {
-    setCurrentLocationSaving(true);
-    try {
-      await setCurrentCountry(country);
-    } finally {
-      setCurrentLocationSaving(false);
-    }
+  const handleCurrentLocationChange = (country: string) => {
+    // The provider exposes the failure as `error`.
+    void setCurrentCountry(country)?.catch(() => {});
   };
 
   // VPN reach is the user's own declaration, never auto-detected: the switch
   // says "I can reach other countries' catalogues", and the candidate-country
   // list (edited on Preferences) is where they apply.
-  const handleVpnToggle = async (enabled: boolean) => {
-    setVpnEnabled(enabled);
-    setVpnSaving(true);
-    try {
-      const res = await fetch("/api/preferences/", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ vpn_enabled: enabled }),
-      });
-      if (!res.ok) throw new Error(`Failed to save VPN setting (${res.status})`);
-    } catch {
-      setVpnEnabled(!enabled); // revert on failure
-    } finally {
-      setVpnSaving(false);
-    }
+  // The switch stays usable while saving; a failed latest save falls back to
+  // the last value the server acknowledged.
+  const handleVpnToggle = (enabled: boolean) => {
+    void enqueuePreferenceRowSave("vpn", { vpn_enabled: enabled }, "Failed to save VPN setting", enabled);
   };
 
   useEffect(() => {
@@ -231,9 +225,13 @@ export function FilterBar({
   }, []);
 
   useEffect(() => {
+    forgetSettledPreference("vpn");
+    const acksAtRead = preferenceAckCount("vpn");
     fetch("/api/preferences/")
-      .then((res) => (res.ok ? res.json() : {}))
-      .then((data: { vpn_enabled?: boolean }) => setVpnEnabled(Boolean(data.vpn_enabled)))
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { vpn_enabled?: boolean } | null) => {
+        if (data) loadPreferenceValue("vpn", Boolean(data.vpn_enabled), acksAtRead);
+      })
       .catch(() => {});
   }, []);
 
@@ -334,9 +332,8 @@ export function FilterBar({
             Current Location
           </label>
           <CountrySelect
-            country={currentCountry}
+            country={selectedCountry ?? currentCountry}
             onChange={handleCurrentLocationChange}
-            disabled={currentLocationLoading || currentLocationSaving}
           />
           <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
             {currentLocationLoading ? "Determining location…" : currentCountry ? `Local results: ${countryName(currentCountry)}` : "Choose a country to prioritize local results"}
@@ -358,7 +355,6 @@ export function FilterBar({
             <input
               type="checkbox"
               checked={vpnEnabled}
-              disabled={vpnSaving}
               onChange={(e) => handleVpnToggle(e.target.checked)}
               className="h-4 w-4 rounded border-gray-300 text-emerald-600 focus:ring-emerald-500"
             />
@@ -369,6 +365,7 @@ export function FilterBar({
               ? "Other countries are treated as reachable; add regions on Preferences."
               : "Other countries' catalogues are ignored."}
           </p>
+          {vpn.error && <p role="alert" className="mt-1 text-xs text-red-600 dark:text-red-400">{vpn.error}</p>}
         </div>
 
         <div>

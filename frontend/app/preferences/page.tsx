@@ -1,6 +1,14 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+
+import {
+  enqueuePreferenceRowSave,
+  hasPendingPreferenceSave,
+  latestPreferenceSave,
+  settledPreferenceSaves,
+  usePreferenceDraftOwner,
+} from "@/lib/preferenceEvents";
 
 interface RankingPreferences {
   version: number;
@@ -36,6 +44,7 @@ const SOURCE_LABELS: Record<string, { label: string; desc: string }> = {
 };
 
 export default function PreferencesPage() {
+  usePreferenceDraftOwner("ranking");
   const [countries, setCountries] = useState("");
   const [rankingPrefs, setRankingPrefs] = useState<RankingPreferences>(DEFAULT_RANKING_PREFS);
   const [loading, setLoading] = useState(true);
@@ -43,15 +52,24 @@ export default function PreferencesPage() {
   const [savedMessage, setSavedMessage] = useState("");
   const [error, setError] = useState("");
 
+  // Fields the user has changed, and how many changes there have been.
+  const edits = useRef<Partial<RankingPreferences>>({});
+  const editCount = useRef(0);
+  const messageTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
   useEffect(() => {
-    fetch("/api/preferences/")
-      .then(async (response) => {
-        if (!response.ok) throw new Error(`Failed to load preferences (${response.status})`);
-        return response.json() as Promise<{
-          candidate_countries?: string[];
-          ranking_preferences?: Partial<RankingPreferences>;
-        }>;
-      })
+    const load = async () => {
+      // After a remount, read only once an earlier ranking save has settled.
+      if (hasPendingPreferenceSave("ranking")) await settledPreferenceSaves();
+      const response = await fetch("/api/preferences/");
+      if (!response.ok) throw new Error(`Failed to load preferences (${response.status})`);
+      return response.json() as Promise<{
+        candidate_countries?: string[];
+        ranking_preferences?: Partial<RankingPreferences>;
+      }>;
+    };
+
+    load()
       .then((data) => {
         setCountries((data.candidate_countries || []).join(", "));
         if (data.ranking_preferences) {
@@ -59,6 +77,8 @@ export default function PreferencesPage() {
             ...DEFAULT_RANKING_PREFS,
             ...data.ranking_preferences,
             source_priority: data.ranking_preferences.source_priority || DEFAULT_RANKING_PREFS.source_priority,
+            // Changes made while loading are newer than what was read.
+            ...edits.current,
           });
         }
       })
@@ -68,6 +88,13 @@ export default function PreferencesPage() {
       .finally(() => setLoading(false));
   }, []);
 
+  const editRanking = (patch: Partial<RankingPreferences>) => {
+    edits.current = { ...edits.current, ...patch };
+    editCount.current += 1;
+    setSavedMessage("");
+    setRankingPrefs((current) => ({ ...current, ...patch }));
+  };
+
   const movePriority = (index: number, direction: "up" | "down") => {
     const list = [...rankingPrefs.source_priority];
     const targetIndex = direction === "up" ? index - 1 : index + 1;
@@ -75,65 +102,60 @@ export default function PreferencesPage() {
     const temp = list[index];
     list[index] = list[targetIndex];
     list[targetIndex] = temp;
-    setRankingPrefs({ ...rankingPrefs, source_priority: list });
+    editRanking({ source_priority: list });
   };
 
-  const handleSave = async (prefsToSave?: RankingPreferences) => {
-    const payload = prefsToSave || rankingPrefs;
+  // Save and reset share one queue key: each carries the whole ranking value,
+  // and only the newest of them may update the page.
+  const submitRanking = async (
+    value: RankingPreferences | { reset: true },
+    failure: string,
+    success: string,
+  ) => {
+    const editsAtSubmit = editCount.current;
     setSaving(true);
     setError("");
     setSavedMessage("");
+    clearTimeout(messageTimer.current);
+
+    const sent: { data?: { ranking_preferences?: Partial<RankingPreferences> } } = {};
+    const queued = enqueuePreferenceRowSave(
+      "ranking",
+      { ranking_preferences: value },
+      failure,
+      value,
+      (data) => {
+        sent.data = data as typeof sent.data;
+      },
+    );
+    const id = latestPreferenceSave("ranking");
+    const superseded = () => latestPreferenceSave("ranking") !== id;
+
     try {
-      const res = await fetch("/api/preferences/", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ranking_preferences: payload }),
-      });
-      if (!res.ok) {
-        throw new Error(`Failed to save preferences (${res.status})`);
+      const result = await queued;
+      if (result.status === "failed") throw new Error(result.error);
+      const { data } = sent;
+      if (result.stale || !data || superseded()) return;
+      // Changes made after submitting stay on screen, still unsaved.
+      const unchanged = editCount.current === editsAtSubmit;
+      if (unchanged && data.ranking_preferences) {
+        edits.current = {};
+        setRankingPrefs({ ...DEFAULT_RANKING_PREFS, ...data.ranking_preferences });
       }
-      const data = await res.json();
-      if (data.ranking_preferences) {
-        setRankingPrefs({
-          ...DEFAULT_RANKING_PREFS,
-          ...data.ranking_preferences,
-        });
-      }
-      setSavedMessage("Ranking preferences saved successfully.");
-      setTimeout(() => setSavedMessage(""), 4000);
+      setSavedMessage(unchanged ? success : `${success} Newer changes are not saved yet.`);
+      messageTimer.current = setTimeout(() => setSavedMessage(""), 4000);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to save preferences");
+      if (!superseded()) setError(err instanceof Error ? err.message : failure);
     } finally {
-      setSaving(false);
+      if (!superseded()) setSaving(false);
     }
   };
 
-  const handleReset = async () => {
-    setSaving(true);
-    setError("");
-    setSavedMessage("");
-    try {
-      const res = await fetch("/api/preferences/", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ranking_preferences: { reset: true } }),
-      });
-      if (!res.ok) {
-        throw new Error(`Failed to reset preferences (${res.status})`);
-      }
-      const data = await res.json();
-      setRankingPrefs({
-        ...DEFAULT_RANKING_PREFS,
-        ...(data.ranking_preferences || {}),
-      });
-      setSavedMessage("Reset to default ranking preferences.");
-      setTimeout(() => setSavedMessage(""), 4000);
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to reset preferences");
-    } finally {
-      setSaving(false);
-    }
-  };
+  const handleSave = () =>
+    submitRanking(rankingPrefs, "Failed to save preferences", "Ranking preferences saved successfully.");
+
+  const handleReset = () =>
+    submitRanking({ reset: true }, "Failed to reset preferences", "Reset to default ranking preferences.");
 
   return (
     <main className="mx-auto max-w-3xl px-4 py-10 sm:px-6">
@@ -218,9 +240,7 @@ export default function PreferencesPage() {
             <input
               type="checkbox"
               checked={rankingPrefs.prefer_official}
-              onChange={(e) =>
-                setRankingPrefs({ ...rankingPrefs, prefer_official: e.target.checked })
-              }
+              onChange={(e) => editRanking({ prefer_official: e.target.checked })}
               className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-700"
             />
             <span>
@@ -232,9 +252,7 @@ export default function PreferencesPage() {
             <input
               type="checkbox"
               checked={rankingPrefs.prefer_local}
-              onChange={(e) =>
-                setRankingPrefs({ ...rankingPrefs, prefer_local: e.target.checked })
-              }
+              onChange={(e) => editRanking({ prefer_local: e.target.checked })}
               className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-700"
             />
             <span>
@@ -246,9 +264,7 @@ export default function PreferencesPage() {
             <input
               type="checkbox"
               checked={rankingPrefs.prefer_entitled}
-              onChange={(e) =>
-                setRankingPrefs({ ...rankingPrefs, prefer_entitled: e.target.checked })
-              }
+              onChange={(e) => editRanking({ prefer_entitled: e.target.checked })}
               className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-700"
             />
             <span>
@@ -262,7 +278,7 @@ export default function PreferencesPage() {
           <button
             type="button"
             onClick={handleReset}
-            disabled={saving || loading}
+            disabled={loading}
             className="rounded-lg border border-gray-300 bg-white px-4 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-50 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200 dark:hover:bg-gray-600 transition-all"
           >
             Reset to defaults
@@ -270,8 +286,8 @@ export default function PreferencesPage() {
 
           <button
             type="button"
-            onClick={() => handleSave()}
-            disabled={saving || loading}
+            onClick={handleSave}
+            disabled={loading}
             className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-blue-700 disabled:opacity-50 dark:bg-blue-500 dark:hover:bg-blue-600 transition-all"
           >
             {saving ? "Saving…" : "Save Ranking Preferences"}
