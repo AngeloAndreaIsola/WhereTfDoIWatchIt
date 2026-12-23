@@ -3,7 +3,7 @@
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from tracker.models import (
@@ -14,6 +14,10 @@ from tracker.services.identity_revisions import (
 )
 
 
+@override_settings(STORAGES={
+    "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+    "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
+})
 class MovieAdminTests(TestCase):
     def setUp(self):
         self.movie = Movie.objects.create(tmdb_id=999, title="Placeholder")
