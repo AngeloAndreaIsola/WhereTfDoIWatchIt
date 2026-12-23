@@ -1,6 +1,7 @@
 """Runtime helpers for typed Movie identity ownership periods."""
 from __future__ import annotations
 
+import django
 from django.db import connection, transaction
 from django.db.models import F, OuterRef, Subquery
 from django.utils import timezone
@@ -9,9 +10,47 @@ from tracker.models import (BlockedReason, Movie, MovieIdentityRevision, Refresh
                             RefreshRequestStatus, TitleAvailabilityCheck, TitleRefreshAttempt)
 
 
+# The only Django release whose stock table_names() the query below mirrors.
+_AUDITED_DJANGO_VERSION = (5, 2, 20, "final", 0)
+
+# One-name form of stock table_names(): visible ordinary, partitioned and foreign
+# tables that are not themselves partitions. The text comparison stops an
+# over-long name from being truncated to PostgreSQL's identifier length.
+_TABLE_EXISTS_SQL = """
+    SELECT EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_class c
+        LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        WHERE c.relname = %s::name
+            AND c.relname::text COLLATE "C" = %s
+            AND c.relkind IN ('f', 'p', 'r')
+            AND NOT c.relispartition
+            AND n.nspname NOT IN ('pg_catalog', 'pg_toast')
+            AND pg_catalog.pg_table_is_visible(c.oid)
+    )
+"""
+
+
 def identity_revisions_available() -> bool:
     """Whether the Stage 1 schema is present (also used by migration tests)."""
-    return MovieIdentityRevision._meta.db_table in connection.introspection.table_names()
+    table = MovieIdentityRevision._meta.db_table
+    introspection = connection.introspection
+    if (
+        connection.vendor != "postgresql"
+        or django.VERSION != _AUDITED_DJANGO_VERSION
+    ):
+        return table in introspection.table_names()
+    from django.db.backends.postgresql.introspection import DatabaseIntrospection
+    if type(introspection) is not DatabaseIntrospection or table in introspection.ignored_tables:
+        return table in introspection.table_names()
+    with connection.cursor() as cursor:
+        # Read the active connection's libpq metadata, not a cached Django
+        # version property or another SQL query. Reconnection may change it.
+        version = getattr(getattr(connection.connection, "info", None), "server_version", None)
+        if type(version) is int and 160000 <= version < 170000:
+            cursor.execute(_TABLE_EXISTS_SQL, (table, table))
+            return cursor.fetchone()[0]
+    return table in introspection.table_names()
 
 
 @transaction.atomic
