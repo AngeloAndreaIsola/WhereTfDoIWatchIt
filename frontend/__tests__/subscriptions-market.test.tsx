@@ -105,7 +105,8 @@ describe("Subscriptions page market selection", () => {
         const href = String(url);
         const method = init?.method ?? "GET";
         calls.push({ url: href, method });
-        return { ok: true, status: 200, json: async () => catalogue("NL") };
+        const saved = { ...catalogue("NL")[0].selection, plan_id: "ads", revision: 2 };
+        return { ok: true, status: 200, json: async () => (method === "PUT" ? saved : catalogue("NL")) };
       })
     );
 
@@ -130,7 +131,7 @@ describe("Subscriptions page market selection", () => {
     cacheDependentPages();
     vi.stubGlobal("fetch", vi.fn(async (_url: unknown, init?: { method?: string }) => {
       if (init?.method === "POST") {
-        const result = { is_subscribed: false, access_mode: "none" };
+        const result = { provider: "aster", is_subscribed: false, access_mode: "none" as const };
         providers = [{
           ...providers[0],
           ...result,
@@ -139,7 +140,7 @@ describe("Subscriptions page market selection", () => {
             holding: "no", plan_state: "unspecified", plan_id: null, channels: [], revision: 2,
           },
         }];
-        return { ok: true, json: async () => result };
+        return { ok: true, status: 200, json: async () => result };
       }
       return { ok: true, json: async () => providers };
     }));
@@ -159,7 +160,7 @@ describe("Subscriptions page market selection", () => {
       finishPreviousMarket = resolve;
     });
     vi.stubGlobal("fetch", vi.fn(async (url: unknown, init?: { method?: string }) => {
-      if (init?.method === "PUT") return { ok: true, json: async () => catalogue("NL")[0].selection };
+      if (init?.method === "PUT") return { ok: true, status: 200, json: async () => catalogue("NL")[0].selection };
       catalogueReads += 1;
       const country = String(url).includes("billing_country=DE") ? "DE" : "NL";
       return {
@@ -200,7 +201,8 @@ describe("Subscriptions page market selection", () => {
       vi.fn(async (_url: unknown, init?: { method?: string; body?: string }) => {
         if (init?.method === "PUT") {
           putBody = JSON.parse(init?.body || "{}");
-          return { ok: true, status: 200, json: async () => ({ ...retiredSelection, revision: 3 }) };
+          const channels = [{ package_id: "orbit", holding: "yes" }];
+          return { ok: true, status: 200, json: async () => ({ ...retiredSelection, channels, revision: 3 }) };
         }
         return { ok: true, status: 200, json: async () => [initialProvider] };
       })

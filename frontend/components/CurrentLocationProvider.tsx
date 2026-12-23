@@ -1,12 +1,14 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import {
   enqueuePreferenceRowSave,
   forgetSettledPreference,
+  hasPendingPreferenceSave,
   latestPreferenceSave,
   loadPreferenceValue,
   preferenceAckCount,
+  settledPreferenceSaves,
   usePreferenceDraftOwner,
   usePreferenceValue,
 } from "@/lib/preferenceEvents";
@@ -37,18 +39,26 @@ function saveCountry(country: string) {
 export function CurrentLocationProvider({ children }: { children: React.ReactNode }) {
   usePreferenceDraftOwner(KEY);
   const saved = usePreferenceValue<string>(KEY);
+  const appliedAtMount = useRef(saved.applied);
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
-    forgetSettledPreference(KEY);
+    const acksAtStart = preferenceAckCount(KEY);
+    // Keep an acknowledged country across this remount: an empty read may be stale.
+    const hadAcknowledgedCountry = acksAtStart > 0 && Boolean(appliedAtMount.current);
+    if (!hadAcknowledgedCountry) forgetSettledPreference(KEY);
     const savesAtStart = latestPreferenceSave(KEY);
     // A choice made while loading or detecting is newer than anything found here.
     const userChose = () => latestPreferenceSave(KEY) !== savesAtStart;
 
     async function load() {
       try {
+        // After a remount, read only once an earlier country save has settled:
+        // a read that overtakes it looks empty and detection would overwrite it.
+        if (hasPendingPreferenceSave(KEY)) await settledPreferenceSaves();
+        if (!active) return;
         const acksAtRead = preferenceAckCount(KEY);
         const preferencesResponse = await fetch("/api/preferences/");
         if (!preferencesResponse.ok) throw new Error(`Failed to load preferences (${preferencesResponse.status})`);
@@ -59,12 +69,13 @@ export function CurrentLocationProvider({ children }: { children: React.ReactNod
           if (active) loadPreferenceValue(KEY, savedCountry, acksAtRead);
           return;
         }
-        if (userChose()) return;
+        // An unmounted load is obsolete: its successor does its own detection.
+        if (!active || userChose() || hadAcknowledgedCountry || preferenceAckCount(KEY) !== acksAtStart) return;
 
         const geoResponse = await fetch("/api/geo/ip/");
         const geo = geoResponse.ok ? await geoResponse.json() : null;
         const detectedCountry = typeof geo?.country === "string" ? geo.country.toUpperCase() : "";
-        if (!detectedCountry || userChose()) return;
+        if (!detectedCountry || !active || userChose()) return;
 
         await saveCountry(detectedCountry);
       } catch (error: unknown) {

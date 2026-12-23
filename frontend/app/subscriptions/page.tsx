@@ -10,6 +10,7 @@ import {
   saveMarketSelection,
   setProviderAccessMode,
   syncProviderCatalogue,
+  toggleProviderAccess,
   HttpWriteError,
   ProviderAccessMode,
   MarketSelectionInput,
@@ -153,10 +154,7 @@ export default function SubscriptionsPage() {
     setWriteError("");
     try {
       // A toggle flips the saved state, so it is never coalesced or retried.
-      await writeSubscription({ slug }, async () => {
-        const res = await fetch(`/api/providers/${slug}/toggle/`, { method: "POST" });
-        if (!res.ok) throw new HttpWriteError(`Toggle failed (${res.status})`, res.status);
-      }, REJECTS_BEFORE_MUTATION.toggle);
+      await writeSubscription({ slug }, () => toggleProviderAccess(slug), REJECTS_BEFORE_MUTATION.toggle);
     } catch (err) {
       reportWriteError(`toggle provider ${slug}`, err);
       return;
@@ -312,7 +310,7 @@ export default function SubscriptionsPage() {
     try {
       await writeSubscription({ slug }, async () => {
         const res = await fetch(`/api/providers/${slug}/`, { method: "DELETE" });
-        if (!res.ok && res.status !== 204) {
+        if (res.status !== 204) {
           throw new HttpWriteError(`Delete failed (${res.status})`, res.status);
         }
       }, REJECTS_BEFORE_MUTATION.providerDelete);

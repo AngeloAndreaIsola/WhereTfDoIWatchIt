@@ -57,6 +57,26 @@ const reply = (status: number, body: unknown = {}): Reply => ({
   json: async () => body,
 });
 
+/** The toggle endpoint's answer. */
+const access = (mode: string) => ({
+  provider: "aster",
+  is_subscribed: mode !== "none",
+  access_mode: mode,
+});
+
+const record = { id: 7, name: "Aster", provider: null, access_mode: "included" };
+
+/** The NL card saves its current selection unchanged. */
+const selection = { holding: "yes", plan_state: "selected", plan_id: "base", channels: [], revision: 1 };
+
+const unreadable = (status: number): Reply => ({
+  ok: true,
+  status,
+  json: async () => {
+    throw new SyntaxError("Unexpected token");
+  },
+});
+
 /** Catalogue reads answer at once; each write waits until the test settles it. */
 function stubWrites(overrides: Partial<ProviderItem> = {}) {
   const writes: Array<{
@@ -127,13 +147,13 @@ describe("subscription writers", () => {
     expect(saveButton()).toBeDisabled();
     expect(getPreferenceSnapshot()).toMatchObject({ revision: 0, pending: true });
 
-    await writes[0].answer(reply(200));
+    await writes[0].answer(reply(200, access("none")));
     await waitFor(() => expect(card()).not.toBeDisabled());
     expect(getPreferenceSnapshot().revision).toBe(1);
 
     fireEvent.click(card());
     await waitFor(() => expect(writes).toHaveLength(2));
-    await writes[1].answer(reply(200));
+    await writes[1].answer(reply(200, access("included")));
     await waitFor(() => expect(getPreferenceSnapshot().revision).toBe(2));
   });
 
@@ -154,7 +174,7 @@ describe("subscription writers", () => {
 
     for (let index = 0; index < 4; index += 1) {
       await waitFor(() => expect(writes).toHaveLength(index + 1));
-      await writes[index].answer(reply(200));
+      await writes[index].answer(reply(200, access("addon")));
     }
     await all;
 
@@ -349,7 +369,7 @@ describe("subscription writers", () => {
     fireEvent.click(card());
     await waitFor(() => expect(writes).toHaveLength(1));
     view.unmount();
-    await writes[0].answer(reply(200));
+    await writes[0].answer(reply(200, access("none")));
 
     await waitFor(() =>
       expect(getPreferenceSnapshot()).toMatchObject({ revision: 1, pending: false }),
@@ -383,10 +403,137 @@ describe("subscription writers", () => {
     await waitFor(() => expect(writes).toHaveLength(1));
     expect(writes[0].init.body).toBe(JSON.stringify({ name: "Aster" }));
     expect(onSuccess).not.toHaveBeenCalled();
-    await writes[0].answer(reply(201));
+    await writes[0].answer(reply(201, record));
 
     await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
     expect(getPreferenceSnapshot().revision).toBe(1);
+  });
+
+  async function expectUnconfirmed(writes: ReturnType<typeof stubWrites>) {
+    expect(await screen.findByText(/Unconfirmed change for aster/)).toBeInTheDocument();
+    expect(card()).toBeDisabled();
+    expect(saveButton()).toBeDisabled();
+    fireEvent.click(card());
+    fireEvent.click(saveButton());
+    expect(writes).toHaveLength(1);
+    expect(getPreferenceSnapshot()).toMatchObject({ revision: 0, uncertain: "other" });
+  }
+
+  it.each([
+    ["an empty body", reply(200)],
+    ["an unreadable body", unreadable(200)],
+    ["a null body", reply(200, null)],
+    ["another provider", reply(200, { ...access("none"), provider: "other" })],
+    ["a contradictory state", reply(200, { ...access("none"), is_subscribed: true })],
+    ["a mode the flip cannot produce", reply(200, access("addon"))],
+    ["the wrong status", reply(201, access("none"))],
+  ])("does not acknowledge a toggle answered with %s", async (_name, response) => {
+    const writes = stubWrites();
+    await renderPage();
+
+    fireEvent.click(card());
+    await waitFor(() => expect(writes).toHaveLength(1));
+    await writes[0].answer(response);
+
+    await expectUnconfirmed(writes);
+  });
+
+  it.each([
+    ["another mode", reply(200, access("free"))],
+    ["a missing state", reply(200, { provider: "aster", access_mode: "addon" })],
+    ["an unreadable body", unreadable(200)],
+    ["the wrong status", reply(202, access("addon"))],
+  ])("does not acknowledge an access mode answered with %s", async (_name, response) => {
+    const writes = stubWrites();
+    await renderPage();
+
+    fireEvent.change(screen.getByLabelText("Access mode for Aster"), { target: { value: "addon" } });
+    await waitFor(() => expect(writes).toHaveLength(1));
+    await writes[0].answer(response);
+
+    await expectUnconfirmed(writes);
+  });
+
+  it.each([
+    ["an unreadable body", unreadable(200)],
+    ["a null body", reply(200, null)],
+    ["a missing revision", reply(200, { ...selection, revision: undefined })],
+    ["malformed channels", reply(200, { ...selection, channels: [null] })],
+    ["another holding", reply(200, { ...selection, holding: "no" })],
+    ["another plan state", reply(200, { ...selection, plan_state: "unspecified" })],
+    ["another plan", reply(200, { ...selection, plan_id: "ads" })],
+    ["other channels", reply(200, { ...selection, channels: [{ package_id: "orbit", holding: "yes" }] })],
+    ["an unrelated revision", reply(200, { ...selection, revision: 9 })],
+    ["the wrong status", reply(201, selection)],
+    ["a conflict without a selection", reply(409, { code: "revision_conflict" })],
+    ["a partial conflict", reply(409, { code: "revision_conflict", selection: { revision: 5 } })],
+    ["a selected plan conflict without a plan ID", reply(409, { code: "revision_conflict", selection: { ...selection, plan_state: "selected", plan_id: null } })],
+    ["a plan conflict without a held subscription", reply(409, { code: "revision_conflict", selection: { ...selection, holding: "no", plan_state: "selected", plan_id: "plan-a" } })],
+    ["another conflict code", reply(409, { code: "other", selection })],
+    ["a null error body", reply(409, null)],
+  ])("does not settle a plan save answered with %s", async (_name, response) => {
+    const writes = stubWrites();
+    await renderPage();
+
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(writes).toHaveLength(1));
+    await writes[0].answer(response);
+
+    await expectUnconfirmed(writes);
+    expect(screen.queryByText(/saved\. no source refresh|not saved: this selection/i)).toBeNull();
+  });
+
+  it("does not acknowledge a source deletion answered with anything but 204", async () => {
+    const writes = stubWrites({ is_major: false, category: "scraper" });
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    await renderPage();
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove Aster" }));
+    await waitFor(() => expect(writes).toHaveLength(1));
+    await writes[0].answer(reply(200));
+
+    await expectUnconfirmed(writes);
+  });
+
+  it.each([
+    ["the wrong status", reply(200, record)],
+    ["an empty record", reply(201)],
+    ["an unreadable body", unreadable(201)],
+  ])("does not run the legacy form's callback for %s", async (_name, response) => {
+    const writes = stubWrites();
+    const onSuccess = vi.fn();
+    render(<SubscriptionForm onSuccess={onSuccess} />);
+
+    fireEvent.change(screen.getByPlaceholderText(/service name/i), { target: { value: "Aster" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add Subscription" }));
+    await waitFor(() => expect(writes).toHaveLength(1));
+    await writes[0].answer(response);
+
+    expect(await screen.findByText(/did not confirm/)).toBeInTheDocument();
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(getPreferenceSnapshot()).toMatchObject({ revision: 0, uncertain: "other" });
+    await expect(writeSubscription({ slug: "aster" }, async () => "sent")).rejects.toThrow(
+      /unknown outcome/,
+    );
+  });
+
+  it("does not run the legacy list's callback for a DELETE answered 200", async () => {
+    const writes = stubWrites();
+    const onDeleteSuccess = vi.fn();
+    render(
+      <SubscriptionList
+        subscriptions={[{ id: 7, name: "Aster" }]}
+        onDeleteSuccess={onDeleteSuccess}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(writes).toHaveLength(1));
+    await writes[0].answer(reply(200));
+
+    expect(await screen.findByText("Failed to remove subscription (200)")).toBeInTheDocument();
+    expect(onDeleteSuccess).not.toHaveBeenCalled();
+    expect(getPreferenceSnapshot()).toMatchObject({ revision: 0, uncertain: "other" });
   });
 
   it("does not run the legacy list's callback for a failed DELETE", async () => {

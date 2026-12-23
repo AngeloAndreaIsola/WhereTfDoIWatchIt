@@ -182,6 +182,93 @@ describe("current location", () => {
     expect(api.bodies()).toEqual([{ current_country: "IN" }, { current_country: "FR" }]);
   });
 
+  it("waits for pending manual saves before reading again after a remount", async () => {
+    const api = mockApi({}, (url) => url === "/api/preferences/" || url === "/api/geo/ip/");
+    const first = renderLocation();
+    await tick();
+    await settle(api.reads[0], {});
+    await settle(api.reads[1], {});
+    click("FR");
+    await tick();
+    click("DE");
+    first.unmount();
+    renderLocation();
+    await tick();
+
+    // One save is in flight and one queued: a read now could only look empty.
+    expect(api.reads).toHaveLength(2);
+    await settle(api.puts[0]);
+    expect(api.reads).toHaveLength(2);
+    await settle(api.puts[1]);
+    expect(api.reads).toHaveLength(3);
+    await settle(api.reads[2], { current_country: "DE" });
+
+    expect(country()).toBe("DE");
+    expect(api.bodies()).toEqual([{ current_country: "FR" }, { current_country: "DE" }]);
+  });
+
+  it("does not detect over a pending country acknowledged before a stale empty remount read", async () => {
+    const api = mockApi({}, (url) => url === "/api/preferences/" || url === "/api/geo/ip/");
+    const first = renderLocation();
+    await tick();
+    await settle(api.reads[0], {});
+    await settle(api.reads[1], {});
+    click("FR");
+    await tick();
+    first.unmount();
+    renderLocation();
+    await tick();
+    await settle(api.puts[0]);
+    await settle(api.reads[2], {});
+    expect(country()).toBe("FR");
+    expect(api.reads).toHaveLength(3);
+    expect(api.bodies()).toEqual([{ current_country: "FR" }]);
+  });
+
+  it("does not detect over a previously acknowledged country on an empty remount read", async () => {
+    const api = mockApi({}, (url) => url === "/api/preferences/" || url === "/api/geo/ip/");
+    const first = renderLocation();
+    await tick();
+    await settle(api.reads[0], {});
+    await settle(api.reads[1], {});
+    click("DE");
+    await tick();
+    await settle(api.puts[0]);
+    first.unmount();
+    renderLocation();
+    await tick();
+    await settle(api.reads[2], {});
+    expect(country()).toBe("DE");
+    expect(api.reads).toHaveLength(3);
+    expect(api.bodies()).toEqual([{ current_country: "DE" }]);
+  });
+
+  it("does not detect from a read that answers after unmount", async () => {
+    const api = mockApi({}, (url) => url === "/api/preferences/");
+    const view = renderLocation();
+    view.unmount();
+    await settle(api.reads[0], {});
+
+    expect(api.urls).not.toContain("/api/geo/ip/");
+    expect(api.puts).toHaveLength(0);
+  });
+
+  it("does not save a detection that answers after unmount, but the next mount still detects", async () => {
+    const api = mockApi({}, (url) => url === "/api/geo/ip/");
+    const view = renderLocation();
+    await tick();
+    view.unmount();
+    await settle(api.reads[0], { country: "IN" });
+    expect(api.puts).toHaveLength(0);
+
+    renderLocation();
+    await tick();
+    await settle(api.reads[1], { country: "IT" });
+    await settle(api.puts[0]);
+    expect(country()).toBe("IT");
+    expect(api.bodies()).toEqual([{ current_country: "IT" }]);
+  });
+
   it("keeps the acknowledged country when the newest save fails", async () => {
     const api = mockApi({ current_country: "IT" });
     renderLocation();

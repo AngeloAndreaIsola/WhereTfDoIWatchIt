@@ -28,7 +28,7 @@ export function SubscriptionList({ subscriptions, onDeleteSuccess }: Subscriptio
           method: "DELETE",
         });
 
-        if (!res.ok && res.status !== 204) {
+        if (res.status !== 204) {
           const body = await res.json().catch(() => ({}));
           throw new HttpWriteError(
             body.detail || body.error || `Failed to remove subscription (${res.status})`,

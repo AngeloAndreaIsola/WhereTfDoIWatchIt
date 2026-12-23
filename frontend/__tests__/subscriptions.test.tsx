@@ -120,7 +120,8 @@ function stubApi(list: ProviderSeed[], refreshError?: { slug: string; error: str
         return json({ provider: slug, kind: "catalogue", source: slug, queued: true });
       }
       if (href.endsWith("/toggle/")) {
-        return json({ is_subscribed: true });
+        const slug = href.split("/api/providers/")[1]?.split("/")[0] ?? "";
+        return json({ provider: slug, is_subscribed: true, access_mode: "included" });
       }
       return json(list);
     })

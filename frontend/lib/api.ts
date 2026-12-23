@@ -1456,11 +1456,58 @@ export async function setProviderAccessMode(
       body: JSON.stringify({ access_mode: accessMode }),
     }
   );
-  const body = await res.json().catch(() => ({}));
+  const body: unknown = await res.json().catch(() => null);
   if (!res.ok) {
-    throw new HttpWriteError(body.error ?? `Failed to update access (${res.status})`, res.status);
+    throw new HttpWriteError(
+      isRecord(body) && typeof body.error === "string" ? body.error : `Failed to update access (${res.status})`,
+      res.status,
+    );
   }
-  return body as ProviderAccessResult;
+  if (res.status !== 200 || !isProviderAccessResult(body, providerSlug) || body.access_mode !== accessMode) {
+    throw new Error(`Unconfirmed answer while updating access (${res.status})`);
+  }
+  return body;
+}
+
+const ACCESS_MODES: readonly unknown[] = ["included", "addon", "free", "rent_buy", "none"];
+
+/** The toggle endpoint's answer for this provider, with a self-consistent state. */
+function isProviderAccessResult(value: unknown, providerSlug: string): value is ProviderAccessResult {
+  return (
+    isRecord(value) &&
+    value.provider === providerSlug &&
+    ACCESS_MODES.includes(value.access_mode) &&
+    value.is_subscribed === (value.access_mode !== "none")
+  );
+}
+
+/** The legacy bodyless flip: the server answers with `included` or `none`. */
+export async function toggleProviderAccess(providerSlug: string): Promise<ProviderAccessResult> {
+  const res = await fetch(`/api/providers/${providerSlug}/toggle/`, { method: "POST" });
+  if (!res.ok) throw new HttpWriteError(`Toggle failed (${res.status})`, res.status);
+  const body: unknown = await res.json().catch(() => null);
+  if (
+    res.status !== 200 ||
+    !isProviderAccessResult(body, providerSlug) ||
+    (body.access_mode !== "included" && body.access_mode !== "none")
+  ) {
+    throw new Error(`Unconfirmed answer while toggling (${res.status})`);
+  }
+  return body;
+}
+
+/** `SubscriptionSerializer`'s record for a subscription created without a mode. */
+export function isCreatedSubscription(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  const { id, name, provider, access_mode } = value;
+  return (
+    isPositiveInteger(id) &&
+    typeof name === "string" &&
+    name.trim() !== "" &&
+    (provider === null ||
+      (isRecord(provider) && isPositiveInteger(provider.id) && typeof provider.slug === "string")) &&
+    access_mode === "included"
+  );
 }
 
 // ─── Market-scoped subscription selection (#103) ────────────────────────────
@@ -1630,17 +1677,65 @@ export async function saveMarketSelection(
       body: JSON.stringify(input),
     }
   );
-  const body = await res.json().catch(() => ({}));
-  if (res.status === 409 && body.code === "revision_conflict") {
-    throw new MarketSelectionConflictError(body.selection as MarketSelection);
+  const parsed: unknown = await res.json().catch(() => null);
+  const body = isRecord(parsed) ? parsed : {};
+  // Anything short of the complete typed conflict stays an unknown outcome.
+  if (res.status === 409 && body.code === "revision_conflict" && isMarketSelection(body.selection)) {
+    throw new MarketSelectionConflictError(body.selection);
   }
   if (!res.ok) {
+    const detail = body.error ?? body.detail;
     throw new HttpWriteError(
-      body.error ?? body.detail ?? `Failed to save plan selection (${res.status})`,
+      typeof detail === "string" ? detail : `Failed to save plan selection (${res.status})`,
       res.status
     );
   }
-  return body as MarketSelection;
+  if (res.status !== 200 || !isMarketSelection(parsed) || !isSavedSelection(parsed, input)) {
+    throw new Error(`Unconfirmed answer while saving the plan selection (${res.status})`);
+  }
+  return parsed;
+}
+
+function isMarketSelection(value: unknown): value is MarketSelection {
+  if (!isRecord(value)) return false;
+  const { holding, plan_state, plan_id, plan_display_name, channels, revision } = value;
+  return (
+    (holding === "yes" || holding === "no" || holding === "unspecified") &&
+    (plan_state === "selected" || plan_state === "unspecified" || plan_state === "unsupported") &&
+    (plan_id === null || (typeof plan_id === "string" && plan_id !== "" && plan_id.trim() === plan_id && plan_id.length <= 100)) &&
+    (plan_state !== "selected" || plan_id !== null) &&
+    (plan_id === null || (holding === "yes" && plan_state !== "unspecified")) &&
+    (plan_display_name === undefined || plan_display_name === null || typeof plan_display_name === "string") &&
+    Array.isArray(channels) &&
+    channels.every(
+      (child) =>
+        isRecord(child) &&
+        typeof child.package_id === "string" &&
+        child.package_id !== "" &&
+        child.package_id.trim() === child.package_id &&
+        child.package_id.length <= 100 &&
+        (child.holding === "yes" || child.holding === "no"),
+    ) &&
+    new Set(channels.map((child) => child.package_id)).size === channels.length &&
+    Number.isSafeInteger(revision) &&
+    (revision as number) >= 0
+  );
+}
+
+/** Whether a 200 selection is what this write leaves saved on the server. */
+function isSavedSelection(saved: MarketSelection, input: MarketSelectionInput): boolean {
+  const channels = new Map(saved.channels.map((child) => [child.package_id, child.holding]));
+  return (
+    saved.holding === input.holding &&
+    saved.plan_id === input.plan_id &&
+    // A saved plan that has since been retired is rendered as unsupported.
+    (saved.plan_state === input.plan_state ||
+      (input.plan_state === "selected" && saved.plan_state === "unsupported")) &&
+    channels.size === input.channels.length &&
+    input.channels.every((child) => channels.get(child.package_id) === child.holding) &&
+    // An identical replay keeps the revision; a write advances it by one.
+    (saved.revision === input.revision || saved.revision === input.revision + 1)
+  );
 }
 
 export interface ProviderCatalogueSyncReport {

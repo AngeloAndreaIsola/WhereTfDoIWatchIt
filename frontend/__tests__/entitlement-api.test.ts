@@ -35,12 +35,13 @@ describe("issue103 market selection API client", () => {
   });
 
   it("writes exact keys with an optimistic revision", async () => {
+    const answer = { ...saved, channels: input.channels };
     const fetchMock = vi.fn(
-      async (_url: unknown, _init?: RequestInit) => ({ ok: true, status: 200, json: async () => saved })
+      async (_url: unknown, _init?: RequestInit) => ({ ok: true, status: 200, json: async () => answer })
     );
     vi.stubGlobal("fetch", fetchMock);
 
-    await expect(saveMarketSelection("aster", "NL", input)).resolves.toEqual(saved);
+    await expect(saveMarketSelection("aster", "NL", input)).resolves.toEqual(answer);
 
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe("/api/subscriptions/aster/markets/NL/");

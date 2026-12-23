@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { HttpWriteError } from "@/lib/api";
+import { HttpWriteError, isCreatedSubscription } from "@/lib/api";
 import { REJECTS_BEFORE_MUTATION, writeSubscription } from "@/lib/subscriptionWrites";
 
 interface SubscriptionFormProps {
@@ -35,7 +35,7 @@ export function SubscriptionForm({ onSuccess }: SubscriptionFormProps) {
         });
 
         if (!res.ok) {
-          const body = await res.json().catch(() => ({}));
+          const body = (await res.json().catch(() => null)) ?? {};
           let errMsg = "Failed to add subscription.";
           if (body.name && Array.isArray(body.name) && body.name.length > 0) {
             errMsg = body.name[0];
@@ -43,6 +43,10 @@ export function SubscriptionForm({ onSuccess }: SubscriptionFormProps) {
             errMsg = body.detail || body.error;
           }
           throw new HttpWriteError(errMsg, res.status);
+        }
+        const record: unknown = await res.json().catch(() => null);
+        if (res.status !== 201 || !isCreatedSubscription(record)) {
+          throw new Error("The server did not confirm the new subscription.");
         }
       }, REJECTS_BEFORE_MUTATION.subscriptionCreate);
 
