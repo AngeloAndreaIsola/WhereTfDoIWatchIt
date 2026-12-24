@@ -1191,6 +1191,13 @@ CATALOGUE_RUNNERS = {
 }
 
 
+def _release_source_lock_safely(slug: str) -> None:
+    try:
+        _release_source_lock(slug)
+    except Exception:
+        logger.exception("catalogue_refresh_unlock_failed source=%s", slug)
+
+
 def _refresh_one_source(
     slug: str,
     source,
@@ -1223,12 +1230,17 @@ def _refresh_one_source(
         )
         return result
 
-    run = RefreshRun.objects.create(service=slug, started_at=started_at)
-    # Diagnostic only. ``availability_refreshes`` is the set the claimed marker
-    # represents (it coalesces, so there is no single parent), and is empty for
-    # standalone work - an operator command or a scheduled sync.
-    if availability_refreshes:
-        attribute_refresh_run(run, availability_refreshes)
+    try:
+        with transaction.atomic():
+            run = RefreshRun.objects.create(service=slug, started_at=started_at)
+            # Diagnostic only. ``availability_refreshes`` is the set the claimed marker
+            # represents (it coalesces, so there is no single parent), and is empty for
+            # standalone work - an operator command or a scheduled sync.
+            if availability_refreshes:
+                attribute_refresh_run(run, availability_refreshes)
+    except BaseException:
+        _release_source_lock_safely(slug)
+        raise
     try:
         if slug == "rai_play":
             # A fixture-only run injects a fake transport (a ``requester``) and
@@ -1404,10 +1416,7 @@ def _refresh_one_source(
     finally:
         # Always release, on success, failure, or an unexpected record-time
         # error, so a crashed run can never wedge the source's schedule.
-        try:
-            _release_source_lock(slug)
-        except Exception:
-            logger.exception("catalogue_refresh_unlock_failed source=%s", slug)
+        _release_source_lock_safely(slug)
 
 
 def process_catalogue_refresh(
