@@ -317,13 +317,27 @@ class CandidateAcceptanceService:
             # Lock ProviderContent row to serialize concurrent attempts.
             # Do NOT use select_related with nullable foreign keys (e.g. source) on select_for_update,
             # because Postgres raises NotSupportedError: FOR UPDATE cannot be applied to nullable side of outer join.
-            locked_content = (
-                ProviderContent.objects.select_for_update()
-                .get(id=content.id)
-            )
+            try:
+                locked_content = (
+                    ProviderContent.objects.select_for_update()
+                    .get(id=content.id)
+                )
+            except ProviderContent.DoesNotExist as exc:
+                raise CandidateAcceptanceError(
+                    f"ProviderContent {provider_content_id} not found",
+                    code="PROVIDER_CONTENT_NOT_FOUND",
+                    status_code=404,
+                ) from exc
 
             # Re-fetch candidate under lock
-            locked_cand = ProviderContentCandidate.objects.select_for_update().get(id=candidate.id)
+            try:
+                locked_cand = ProviderContentCandidate.objects.select_for_update().get(id=candidate.id)
+            except ProviderContentCandidate.DoesNotExist as exc:
+                raise CandidateAcceptanceError(
+                    f"Candidate TMDb {tmdb_id} not found for ProviderContent {provider_content_id}",
+                    code="CANDIDATE_NOT_FOUND",
+                    status_code=404,
+                ) from exc
             _validate_acceptance_candidate(locked_cand, locked_content)
             if (locked_cand.tmdb_id, locked_cand.content_type) != (tmdb_id, verified_content_type):
                 raise CandidateAcceptanceError(
@@ -532,8 +546,22 @@ class CandidateRejectionService:
         with writer_barrier("candidate rejection"), transaction.atomic():
             # Same lock order as acceptance and legacy confirmation. The
             # content lock also serializes creation of a previously absent map.
-            content = ProviderContent.objects.select_for_update().get(id=content.id)
-            locked_cand = ProviderContentCandidate.objects.select_for_update().get(id=candidate.id)
+            try:
+                content = ProviderContent.objects.select_for_update().get(id=content.id)
+            except ProviderContent.DoesNotExist as exc:
+                raise CandidateAcceptanceError(
+                    f"ProviderContent {provider_content_id} not found",
+                    code="PROVIDER_CONTENT_NOT_FOUND",
+                    status_code=404,
+                ) from exc
+            try:
+                locked_cand = ProviderContentCandidate.objects.select_for_update().get(id=candidate.id)
+            except ProviderContentCandidate.DoesNotExist as exc:
+                raise CandidateAcceptanceError(
+                    f"Candidate TMDb {tmdb_id} not found for ProviderContent {provider_content_id}",
+                    code="CANDIDATE_NOT_FOUND",
+                    status_code=404,
+                ) from exc
             existing_mapping = ContentMapping.objects.select_for_update().filter(
                 provider=content.provider, provider_content_id=content.provider_content_id,
                 match_method=MatchMethod.MANUAL,
