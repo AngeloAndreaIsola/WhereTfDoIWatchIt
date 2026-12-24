@@ -294,6 +294,7 @@ def unified_catalog(request):
     include_scraper = scope.include_scraper
 
     unified_items = []
+    official_ratings = {}
     seen_identities = set()
 
     # Watched flag for the official half, read once. Official rows are Movie
@@ -355,8 +356,12 @@ def unified_catalog(request):
 
             source_ind = p_obj.source_indicator if p_obj else "Official"
 
+            official_id = f"official_{m.id or m.tmdb_id}"
+            # Preserve the typed Movie's rating without another lookup or a
+            # new response field. Native observations remain unrated.
+            official_ratings[official_id] = m.tmdb_rating
             unified_items.append({
-                "id": f"official_{m.id or m.tmdb_id}",
+                "id": official_id,
                 "tmdb_id": m.tmdb_id,
                 "source": "official",
                 "source_indicator": source_ind,
@@ -420,21 +425,33 @@ def unified_catalog(request):
     # Sort combined results if sort_by parameter is provided
     sort_by = (request.GET.get("sort_by") or request.GET.get("sort") or "").lower().strip()
     if sort_by:
-        def get_item_rating(item):
-            if item.get("source") == "official":
-                return getattr(item.get("watchability"), "tmdb_rating", None) or getattr(_unique_movie_for_tmdb(item.get("tmdb_id")), "tmdb_rating", None)
-            return None
-
         def get_item_year(item):
             return item.get("year")
 
         def get_item_title(item):
             return (item.get("title") or "").lower()
 
-        if sort_by in ("rating_desc", "rating_high"):
-            unified_items.sort(key=lambda x: (get_item_rating(x) or -1, get_item_year(x) or -1), reverse=True)
-        elif sort_by in ("rating_asc", "rating_low"):
-            unified_items.sort(key=lambda x: (get_item_rating(x) if get_item_rating(x) is not None else 999, get_item_year(x) if get_item_year(x) is not None else 9999))
+        if sort_by in ("rating_desc", "rating_high", "rating_asc", "rating_low"):
+            descending = sort_by in ("rating_desc", "rating_high")
+
+            def rating_sort_key(indexed_item):
+                index, item = indexed_item
+                rating = official_ratings.get(item["id"])
+                year = get_item_year(item)
+                # Null ratings and years trail known values in both directions;
+                # zero is a known rating. The original position preserves the
+                # deterministic order of equally ranked official and native rows.
+                return (
+                    rating is None,
+                    0 if rating is None else (-rating if descending else rating),
+                    year is None,
+                    0 if year is None else (-year if descending else year),
+                    index,
+                )
+
+            unified_items = [
+                item for _, item in sorted(enumerate(unified_items), key=rating_sort_key)
+            ]
         elif sort_by in ("year_desc", "year_newest"):
             unified_items.sort(key=lambda x: get_item_year(x) or -1, reverse=True)
         elif sort_by in ("year_asc", "year_oldest"):
