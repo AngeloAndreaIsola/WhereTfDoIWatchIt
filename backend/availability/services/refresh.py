@@ -1200,12 +1200,10 @@ class AvailabilityRefreshService:
                 )
                 created_count += group_created
                 updated_count += group_updated
-        except Exception as exc:
-            for run, provider, country, _group in runs:
-                if failed_scopes is None:
-                    self.sync_runs.mark_failed(run, exc)
-                else:
-                    failed_scopes.append((provider, country, result.sync_mode, may_deactivate))
+        except Exception:
+            # The caller owns the locked atomic transaction. All targeted
+            # writes (including SyncRuns) roll back with the original error.
+            # Do not attempt another database write in a broken transaction.
             raise
 
         return created_count, updated_count, persisted_identities, [run for run, *_ in runs]
