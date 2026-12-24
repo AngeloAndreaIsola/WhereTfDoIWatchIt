@@ -9,6 +9,7 @@ write and immediately projects it through the established ingestion bridge.
 from __future__ import annotations
 
 from availability.services.legacy_ingest import ingest_scraped_mapping
+from availability.services.write_barrier import writer_barrier
 
 from tracker.models import ScrapedContentMapping
 
@@ -50,47 +51,48 @@ def persist_scraped_item(
     if apply_match:
         from .scraper_policy import require_legacy_execution
         require_legacy_execution(provider)
-    payload = dict(item.raw_payload) if isinstance(item.raw_payload, dict) else {}
-    payload.setdefault("content_type", item.content_type)
-    native_id = provider_content_id_for_item(item)
-    defaults = {
-        "scraped_url": item.source_url,
-        "scraped_content_type": item.content_type if item.content_type in {"movie", "series"} else "movie",
-        "raw_payload": payload,
-        "is_available": item.availability,
-    }
-    if apply_match:
-        defaults.update(
-            movie=movie,
-            is_confirmed=False,
-            confidence_score=confidence,
-        )
-    identity = {"provider": provider, "scraped_content_type": defaults["scraped_content_type"]}
-    if native_id:
-        mapping = ScrapedContentMapping.objects.filter(
-            **identity, provider_content_id=native_id
-        ).first()
-        if mapping is None:
-            # Promote a prior title-keyed row in place when a later observation
-            # supplies the provider's native ID. This preserves its manual match.
+    with writer_barrier("legacy scraper ingestion"):
+        payload = dict(item.raw_payload) if isinstance(item.raw_payload, dict) else {}
+        payload.setdefault("content_type", item.content_type)
+        native_id = provider_content_id_for_item(item)
+        defaults = {
+            "scraped_url": item.source_url,
+            "scraped_content_type": item.content_type if item.content_type in {"movie", "series"} else "movie",
+            "raw_payload": payload,
+            "is_available": item.availability,
+        }
+        if apply_match:
+            defaults.update(
+                movie=movie,
+                is_confirmed=False,
+                confidence_score=confidence,
+            )
+        identity = {"provider": provider, "scraped_content_type": defaults["scraped_content_type"]}
+        if native_id:
+            mapping = ScrapedContentMapping.objects.filter(
+                **identity, provider_content_id=native_id
+            ).first()
+            if mapping is None:
+                # Promote a prior title-keyed row in place when a later observation
+                # supplies the provider's native ID. This preserves its manual match.
+                mapping = ScrapedContentMapping.objects.filter(
+                    **identity, provider_content_id="", scraped_title=item.title,
+                    scraped_year=item.year,
+                ).first()
+        else:
             mapping = ScrapedContentMapping.objects.filter(
                 **identity, provider_content_id="", scraped_title=item.title,
                 scraped_year=item.year,
             ).first()
-    else:
-        mapping = ScrapedContentMapping.objects.filter(
-            **identity, provider_content_id="", scraped_title=item.title,
-            scraped_year=item.year,
-        ).first()
-    if mapping is None:
-        mapping = ScrapedContentMapping(provider=provider)
-    mapping.scraped_title = item.title
-    mapping.scraped_year = item.year
-    mapping.scraped_content_type = defaults["scraped_content_type"]
-    if native_id:
-        mapping.provider_content_id = native_id
-    for field, value in defaults.items():
-        setattr(mapping, field, value)
-    mapping.save()
-    ingest_scraped_mapping(mapping)
-    return mapping
+        if mapping is None:
+            mapping = ScrapedContentMapping(provider=provider)
+        mapping.scraped_title = item.title
+        mapping.scraped_year = item.year
+        mapping.scraped_content_type = defaults["scraped_content_type"]
+        if native_id:
+            mapping.provider_content_id = native_id
+        for field, value in defaults.items():
+            setattr(mapping, field, value)
+        mapping.save()
+        ingest_scraped_mapping(mapping)
+        return mapping
