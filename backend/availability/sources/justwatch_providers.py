@@ -264,6 +264,19 @@ PACKAGE_SHORT_NAMES: dict[str, dict[str, str]] = {
 }
 
 
+# Explicit owner policy, not a package mapping or absence of availability.
+_NL_INTENTIONALLY_UNSUPPORTED = frozenset({"mejane", "cinemember"})
+
+
+def exclusion_reason_for_package(package, *, country: str) -> str:
+    """Distinguish reviewed NL technical packages from unknown providers."""
+    technical_name = getattr(package, "technical_name", package)
+    if (str(country or "").strip().upper() == "NL"
+            and str(technical_name or "").strip().lower() in _NL_INTENTIONALLY_UNSUPPORTED):
+        return "intentionally_unsupported_provider"
+    return ""
+
+
 def provider_slug_for_package(package) -> str:
     """Canonical provider slug for a JustWatch package, or ``""`` if unmapped.
 

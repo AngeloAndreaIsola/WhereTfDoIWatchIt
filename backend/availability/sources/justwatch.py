@@ -86,6 +86,7 @@ from .justwatch_client import (
 )
 from .justwatch_providers import (
     country_package_map,
+    exclusion_reason_for_package,
     is_addon_package,
     mapped_countries_for,
     provider_slug_for_offer,
@@ -584,6 +585,16 @@ class JustWatchSource:
         """Translate one title node's offers into canonical provider offers."""
         offers = []
         for offer in title.offers:
+            exclusion = exclusion_reason_for_package(offer.package, country=country)
+            if exclusion:
+                logger.info(
+                    "justwatch_provider_excluded reason=%s title=%s country=%s "
+                    "package=%s monetization=%s",
+                    exclusion, title.id, country,
+                    getattr(offer.package, "technical_name", None),
+                    getattr(offer, "monetization_type", None),
+                )
+                continue
             provider_slug = provider_slug_for_offer(offer, country=country)
             if not provider_slug:
                 # Unmapped JustWatch package (hundreds exist per country; we
