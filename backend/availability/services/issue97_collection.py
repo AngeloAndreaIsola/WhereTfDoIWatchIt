@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import re
 from datetime import datetime, timezone
 
 from availability.audit_identity import load_identity_manifest, normalized_title, titles_match
@@ -17,7 +18,7 @@ from availability.services.normalize import normalize_price
 from availability.services.offer_variant_projection import public_offer_variant
 from availability.sources.justwatch import JustWatchSource, justwatch_offer_type, justwatch_offer_variant
 from availability.sources.justwatch_client import GRAPHQL_URL, SEASONS_QUERY, JustWatchClient, JustWatchError
-from availability.sources.justwatch_providers import provider_slug_for_offer
+from availability.sources.justwatch_providers import exclusion_reason_for_package, provider_slug_for_offer
 
 # These two cohort labels differ from the reviewed TMDb identity manifest.
 # The typed identity and canonical year remain the manifest's.
@@ -147,12 +148,17 @@ def replay_scope(scope, search_response, *, seasons_response=None):
         "provenance": "SYNTHETIC_FIXTURE", "mock_attempts": mock_attempts,
         "replayed_at_utc": datetime.now(timezone.utc).isoformat(),
         "authoritative": False, "title_offers": [], "season_offers": [], "unresolved": [],
+        "explicit_exclusions": [],
         "season_status": "not_requested", "status": "unknown",
     }
+    def source_token(value):
+        return value if isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9_+ .-]{1,80}", value) else None
+
     def record_offers(node, output, season_number=None):
         presence = {}
-        for offer in node.offers:
-            provider = provider_slug_for_offer(offer, country=scope["country"])
+        for ordinal, offer in enumerate(node.offers, start=1):
+            exclusion = exclusion_reason_for_package(offer.package, country=scope["country"])
+            provider = "" if exclusion else provider_slug_for_offer(offer, country=scope["country"])
             offer_class = justwatch_offer_type(offer)
             observation = {
                 "tmdb_id": scope["tmdb_id"], "media_type": scope["media_type"],
@@ -161,6 +167,20 @@ def replay_scope(scope, search_response, *, seasons_response=None):
             }
             price = normalize_price(offer.retail_price_value, offer.currency, offer.retail_price)
             variant = justwatch_offer_variant(offer, price)
+            if exclusion:
+                excluded = {
+                    **observation, "ordinal": ordinal, "reason": exclusion,
+                    "package": source_token(variant.get("package")),
+                    "source_monetization": source_token(variant.get("monetization_type")),
+                    "source_presentation": source_token(variant.get("presentation_type")),
+                    "variants": [public_offer_variant(
+                        variant, provider=provider, country=scope["country"], offer_class=offer_class,
+                    )],
+                }
+                if offer_class == OfferType.UNKNOWN:
+                    excluded["offer_class_reason"] = "unknown_offer_class"
+                report["explicit_exclusions"].append(excluded)
+                continue
             if not provider or offer_class == OfferType.UNKNOWN:
                 report["unresolved"].append({
                     **observation,

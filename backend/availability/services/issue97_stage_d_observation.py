@@ -8,7 +8,7 @@ from availability.services.experiment_runner import ExperimentBlocked
 from availability.services.normalize import normalize_justwatch_offer_type, normalize_price
 from availability.sources.justwatch import OBJECT_TYPE_CONTENT_TYPES
 from availability.sources.justwatch_client import _parse_offer, _parse_title
-from availability.sources.justwatch_providers import is_addon_package, provider_slug_for_package
+from availability.sources.justwatch_providers import exclusion_reason_for_package, is_addon_package, provider_slug_for_package
 
 
 def _check_market(country, *records):
@@ -44,7 +44,7 @@ def _variant(offer):
 
 
 def _offers(raw_offers, country):
-    variants, unresolved = [], []
+    variants, unresolved, explicit_exclusions = [], [], []
     for ordinal, raw in enumerate(raw_offers, start=1):
         if not isinstance(raw, dict):
             unresolved.append({"ordinal": ordinal, "reason": "malformed_offer"})
@@ -55,7 +55,8 @@ def _offers(raw_offers, country):
                 if raw.get(field) is not None and not isinstance(raw[field], list):
                     raise ValueError("offer language or technology is not a list")
             offer = _parse_offer(raw)
-            provider = provider_slug_for_package(offer.package)
+            exclusion = exclusion_reason_for_package(offer.package, country=country)
+            provider = "" if exclusion else provider_slug_for_package(offer.package)
             offer_class = normalize_justwatch_offer_type(offer.monetization_type)
             if offer_class == OfferType.SUBSCRIPTION and is_addon_package(offer.package):
                 offer_class = OfferType.ADDON
@@ -70,8 +71,18 @@ def _offers(raw_offers, country):
             "source_monetization": _token(offer.monetization_type),
             **_variant(offer),
         }
+        if exclusion:
+            row["exclusion_reason"] = exclusion
+            excluded = {
+                "ordinal": ordinal, "reason": exclusion,
+                "package": row["package"], "source_monetization": row["source_monetization"],
+                "presentation": row["presentation"], "offer_class": offer_class,
+            }
+            if offer_class == OfferType.UNKNOWN:
+                row["offer_class_reason"] = excluded["offer_class_reason"] = "unknown_offer_class"
+            explicit_exclusions.append(excluded)
         variants.append(row)
-        if not provider or offer_class == OfferType.UNKNOWN:
+        if not exclusion and (not provider or offer_class == OfferType.UNKNOWN):
             unresolved.append({"ordinal": ordinal, "reason": "unmapped_provider_or_offer_class"})
     presence = sorted({(row["provider"], row["offer_class"]) for row in variants
                        if row["provider"] and row["offer_class"] != OfferType.UNKNOWN})
@@ -80,6 +91,7 @@ def _offers(raw_offers, country):
         "offer_variants": variants,
         "presence": [{"provider": provider, "offer_class": kind} for provider, kind in presence],
         "unresolved": unresolved,
+        "explicit_exclusions": explicit_exclusions,
     }
 
 

@@ -569,6 +569,38 @@ class StageDRunnerTests(TransactionTestCase):
         self.assertNotIn("example.invalid", json.dumps(first.evidence))
         self.assertFalse(Offer.objects.exists())
 
+    def test_intentional_exclusion_observation_preserves_checkpoint_digest(self):
+        token = self.sign_fixture(self.reviewed_scope())
+
+        def include_exclusions(body, node):
+            node["offers"] = [
+                {"monetizationType": "RENT", "package": {"technicalName": "mejane"},
+                 "presentationType": "HD", "standardWebURL": "https://example.invalid/restricted-url"}
+                for _ in range(5)
+            ] + [
+                {"monetizationType": "FLATRATE", "package": {"technicalName": "cinemember"},
+                 "presentationType": "HD"},
+                {"monetizationType": "FLATRATE", "package": {"technicalName": "netflix"}},
+            ]
+
+        self.http.side_effect = [
+            self.response(transform=include_exclusions),
+            self.response(self.policy["scopes"][1]),
+        ]
+        runner.execute(1, token, self.database)
+        response = AvailabilityStageDAttemptEvent.objects.get(kind="response", attempt__ordinal=1)
+        checkpoint = AvailabilityStageDAttemptEvent.objects.get(kind="checkpoint", attempt__ordinal=1)
+        observation = response.evidence["observation"]
+        digest = runner.manifest_digest(observation)
+        self.assertEqual(response.evidence["observation_sha256"], digest)
+        self.assertEqual(checkpoint.evidence["observation_sha256"], digest)
+        self.assertEqual([x["ordinal"] for x in observation["offer_variants"]], list(range(1, 8)))
+        self.assertEqual([x["ordinal"] for x in observation["explicit_exclusions"]], list(range(1, 7)))
+        self.assertEqual(observation["presence"], [{"provider": "netflix", "offer_class": "subscription"}])
+        self.assertEqual(observation["unresolved"], [])
+        self.assertNotIn("example.invalid", json.dumps(response.evidence))
+        self.assertFalse(Offer.objects.exists())
+
     def test_same_grant_renewal_resumes_without_minting_a_new_budget(self):
         expected = self.reviewed_scope()
         with self.assertRaisesRegex(ExperimentBlocked, "pacing window"):
