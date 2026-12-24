@@ -1341,35 +1341,55 @@ def catalogue_progress() -> list[dict]:
     correct and must not be weakened to accommodate reporting rows, so the status
     gives way instead — a never-run collector is reported as ``not_run``, a
     distinct terminal state meaning "no work of this run's here".
+    Unfinished ordinary attempts without a definitive outcome are reported as
+    terminal ``not_checked``; later unfinished attempts do not replace earlier
+    health evidence. Content counts describe the existing catalogue, not the
+    progress of the latest observed attempt. Diagnostic timestamps distinguish
+    observed attempt from the outcome used for health, without inferring liveness.
     """
     rows: list[dict] = []
     for slug in _catalogue_slugs():
         source = Source.objects.filter(slug=slug).first()
-        # Reconciled runs are skipped: they record a dead worker, not a failed
-        # source, and these rows exist for every source on every refresh.
-        last_run = (
-            RefreshRun.objects.filter(service=slug, abandoned_at__isnull=True)
-            .order_by("-started_at")
+        # The latest observed attempt and the latest definitive source outcome
+        # are different facts. An unfinished, error-free attempt proves neither
+        # success nor live worker ownership. Abandoned attempts are diagnostic
+        # only; explicit recorded failure remains evidence even without a finish.
+        history = RefreshRun.objects.filter(service=slug)
+        ordinary = history.filter(abandoned_at__isnull=True)
+        last_observed = history.order_by("-started_at", "-pk").first()
+        last_run = ordinary.order_by("-started_at", "-pk").first()
+        last_outcome = (
+            ordinary.filter(Q(finished_at__isnull=False) | ~Q(error=""))
+            .order_by("-started_at", "-pk")
             .first()
         )
         last_success = (
-            RefreshRun.objects.filter(
-                service=slug, error="", abandoned_at__isnull=True
-            )
-            .exclude(finished_at=None)
-            .order_by("-finished_at")
+            ordinary.filter(error="", finished_at__isnull=False)
+            .order_by("-finished_at", "-pk")
             .first()
         )
         contents = ProviderContent.objects.filter(source__slug=slug).count()
 
-        if last_run is None:
-            # `not_run`, not `queued`: this collector simply has no history yet.
-            # Nothing about this refresh is outstanding on it.
-            status, reason = "not_run", AvailabilityResolutionReason.COLLECTOR_NOT_RUN
-        elif last_run.error:
+        if last_outcome is None:
+            # These global history rows must never become outstanding work in
+            # an unrelated refresh: both statuses are terminal for that run.
+            if last_run is None:
+                status, reason = "not_run", AvailabilityResolutionReason.COLLECTOR_NOT_RUN
+            else:
+                status, reason = "not_checked", AvailabilityResolutionReason.NOT_CHECKED
+        elif last_outcome.error:
             status, reason = "failed", AvailabilityResolutionReason.SOURCE_UNAVAILABLE
         else:
             status, reason = "completed", ""
+
+        if last_observed is None:
+            observed_state = "never_started"
+        elif last_observed.abandoned_at is not None:
+            observed_state = "abandoned"
+        elif last_observed.finished_at is None:
+            observed_state = "failed_unfinished" if last_observed.error else "unfinished"
+        else:
+            observed_state = "failed" if last_observed.error else "completed"
 
         rows.append(
             {
@@ -1389,7 +1409,10 @@ def catalogue_progress() -> list[dict]:
                 "offers": 0,
                 "last_attempt": last_run.started_at if last_run else None,
                 "last_success": last_success.finished_at if last_success else None,
-                "error": last_run.error if last_run else "",
+                "last_observed_attempt": last_observed.started_at if last_observed else None,
+                "last_observed_attempt_state": observed_state,
+                "last_outcome_started_at": last_outcome.started_at if last_outcome else None,
+                "error": last_outcome.error if last_outcome else "",
                 "enabled": source is None or source.enabled,
             }
         )
