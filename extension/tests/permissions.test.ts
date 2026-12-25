@@ -98,3 +98,30 @@ describe('Host Permission Management and Boundaries', () => {
     expect((await new PermissionManager(api, storage).checkHostPermission(url)).hasPermission).toBe(false);
   });
 });
+
+describe('A1 persisted and browser permission are independently necessary', () => {
+  it('fresh permission check independently rejects external removal and deleted stored consent', async () => {
+    const url = 'http://mock-streaming.localhost:4173/movie/mock';
+    const origin = 'http://mock-streaming.localhost/*';
+    const key = 'wheretfdoiwatchit_site_opt_in:http://mock-streaming.localhost';
+    const grants = new Set<string>();
+    const values = new Map<string,string>();
+    const api: PermissionsAPI = {
+      contains: async (p) => p.origins?.every((o) => grants.has(o)) ?? false,
+      request: async (p) => { p.origins?.forEach((o) => grants.add(o)); return true; },
+      remove: async (p) => { p.origins?.forEach((o) => grants.delete(o)); return true; },
+    };
+    const manager = new PermissionManager(api, {
+      get: async (k) => values.get(k) ?? null,
+      set: async (k,v) => { values.set(k,v); },
+      remove: async (k) => { values.delete(k); },
+    });
+    expect(await manager.requestHostPermission(url)).toBe(true);
+    expect((await manager.checkHostPermission(url)).hasPermission).toBe(true);
+    grants.delete(origin);
+    expect((await manager.checkHostPermission(url)).hasPermission).toBe(false);
+    grants.add(origin);
+    values.delete(key);
+    expect((await manager.checkHostPermission(url)).hasPermission).toBe(false);
+  });
+});
