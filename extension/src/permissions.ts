@@ -41,6 +41,8 @@ export class PermissionManager {
         request: (perms) => chrome.permissions.request(perms),
         remove: (perms) => chrome.permissions.remove(perms),
       };
+    } else if (typeof chrome !== 'undefined') {
+      this.api = { contains: async () => false, request: async () => false, remove: async () => false };
     } else {
       // In-memory fallback / mock for offline testing
       const grantedOrigins = new Set<string>();
@@ -75,7 +77,7 @@ export class PermissionManager {
       });
       const explicitlyOptedIn = (await this.storage.get(this._consentKey(parsedUrl))) === 'granted';
       return {
-        hasPermission: hasPermission && explicitlyOptedIn,
+        hasPermission: hasPermission && explicitlyOptedIn && await this.api.contains({ origins: [originPattern] }),
         domain: parsedUrl.hostname,
       };
     } catch {

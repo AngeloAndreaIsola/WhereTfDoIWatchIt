@@ -284,7 +284,7 @@ export class HandshakeClient {
   /**
    * Send detected title metadata to the local app using the capability token.
    */
-  async sendMetadata(metadata: DetectedMetadata): Promise<{ success: boolean; message: string }> {
+  async sendMetadata(metadata: DetectedMetadata, admission: { admit: () => Promise<boolean>; isCurrent: () => boolean }): Promise<{ success: boolean; message: string }> {
     const token = await this.getStoredToken();
     if (!token) {
       throw new Error('No active capability token. Complete handshake first.');
@@ -293,6 +293,19 @@ export class HandshakeClient {
       throw new Error('Active token lacks "title:send" scope.');
     }
 
+    const refused = { success: false, message: 'The current target or permission no longer authorizes sending.' };
+    if (!admission.isCurrent() || !await admission.admit() || !admission.isCurrent()) return refused;
+    // Re-read the stored capability: an observed replacement must not receive the old send.
+    const current = await this.getStoredToken();
+    if (!current || current.token !== token.token || !current.scopes.includes('title:send') ||
+        !Number.isFinite(token.expiresAt) || Date.now() >= token.expiresAt ||
+        !Number.isFinite(current.expiresAt) || Date.now() >= current.expiresAt ||
+        !admission.isCurrent()) return refused;
+    // The capability reread itself awaited storage. Recheck target and both permissions
+    // after that load, then synchronously fence observed invalidation at dispatch.
+    if (!await admission.admit() || Date.now() >= token.expiresAt ||
+        Date.now() >= current.expiresAt || !admission.isCurrent()) return refused;
+    // No await between the final synchronous generation check above and dispatch.
     const res = await this.fetchFn(`${this.localAppOrigin}/api/extension/titles/ingest`, {
       method: 'POST',
       headers: {
@@ -305,7 +318,11 @@ export class HandshakeClient {
     });
 
     if (!res.ok) {
-      if (res.status === 401) await this.storage.remove(STORAGE_KEY_TOKEN);
+      if (res.status === 401) {
+        const stored = await this.getStoredToken();
+        // This is an observed-token check, not an atomic storage compare-and-swap.
+        if (stored?.token === token.token) await this.storage.remove(STORAGE_KEY_TOKEN);
+      }
       throw new Error(`Failed to ingest metadata: ${res.status}`);
     }
 

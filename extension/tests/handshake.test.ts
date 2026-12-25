@@ -254,7 +254,7 @@ describe('Extension to Local App Handshake & Security', () => {
         detectedAt: new Date().toISOString(),
       };
 
-      const result = await client.sendMetadata(metadata);
+      const result = await client.sendMetadata(metadata, { admit: async () => true, isCurrent: () => true });
       expect(result.success).toBe(true);
       expect(authHeader).toBe('Bearer valid-token-xyz');
       expect(credentialsSetting).toBe('omit');
@@ -287,7 +287,72 @@ describe('Extension to Local App Handshake & Security', () => {
         detectedAt: new Date().toISOString(),
       };
 
-      await expect(client.sendMetadata(metadata)).rejects.toThrow(/Active token lacks "title:send" scope/);
+      await expect(client.sendMetadata(metadata, { admit: async () => true, isCurrent: () => true })).rejects.toThrow(/Active token lacks "title:send" scope/);
     });
+  });
+});
+
+describe('A1 observed replacement capability', () => {
+  it('an older 401 ingest response cannot erase a newer stored token', async () => {
+    const key = 'wheretfdoiwatchit_capability_token';
+    const storage = new MemoryStorageAdapter();
+    const token = (value: string) => JSON.stringify({
+      token: value, issuedAt: Date.now(), expiresAt: Date.now() + 60000,
+      scopes: ['title:send'], origin: 'http://localhost:3001',
+    });
+    let started!: () => void;
+    const entered = new Promise<void>((resolve) => { started = resolve; });
+    let respond!: (response: Response) => void;
+    const response = new Promise<Response>((resolve) => { respond = resolve; });
+    const fetchFn = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => {
+      started(); return response;
+    });
+    await storage.set(key, token('old-synthetic'));
+    const client = new HandshakeClient({ localAppOrigin: 'http://localhost:3001', storage, fetchFn });
+    const pending = client.sendMetadata({
+      title: 'Mock', contentType: 'movie', sourceUrl: 'http://mock-streaming.localhost/movie/mock',
+      siteAdapterId: 'mock-streaming-adapter', detectedAt: new Date().toISOString(),
+    }, { admit: async () => true, isCurrent: () => true });
+    // The rejection handler is attached before releasing the fake fetch.
+    const rejected = expect(pending).rejects.toThrow(/401/);
+    await entered;
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect((fetchFn.mock.calls[0][1]?.headers as Record<string,string>).Authorization).toBe('Bearer old-synthetic');
+    await storage.set(key, token('replacement-synthetic'));
+    expect((await client.getStoredToken())?.token).toBe('replacement-synthetic');
+    respond(new Response('Unauthorized', { status: 401 }));
+    await rejected;
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect((await client.getStoredToken())?.token).toBe('replacement-synthetic');
+  });
+});
+
+describe('A1 admission capability revalidation', () => {
+  it.each(['expiry', 'replacement'] as const)('rejects capability %s during admission before dispatch', async (kind) => {
+    const key = 'wheretfdoiwatchit_capability_token';
+    const storage = new MemoryStorageAdapter();
+    const now = Date.now();
+    const value = (token: string) => JSON.stringify({
+      token, issuedAt: now, expiresAt: now + 60000,
+      scopes: ['title:send'], origin: 'http://localhost:3001',
+    });
+    await storage.set(key, value('old-synthetic'));
+    const fetchFn = vi.fn(async () => new Response('Unexpected dispatch', { status: 500 }));
+    const client = new HandshakeClient({ localAppOrigin: 'http://localhost:3001', storage, fetchFn });
+    const admission = vi.fn(async () => {
+      if (kind === 'expiry') vi.spyOn(Date, 'now').mockReturnValue(now + 60001);
+      else await storage.set(key, value('replacement-synthetic'));
+      return true;
+    });
+    try {
+      const result = await client.sendMetadata({
+        title: 'Mock', contentType: 'movie', sourceUrl: 'http://mock-streaming.localhost/movie/mock',
+        siteAdapterId: 'mock-streaming-adapter', detectedAt: new Date().toISOString(),
+      }, { admit: admission, isCurrent: () => true });
+      expect(admission).toHaveBeenCalledTimes(1);
+      expect(result.success).toBe(false);
+      expect(fetchFn).not.toHaveBeenCalled();
+      if (kind === 'replacement') expect((await client.getStoredToken())?.token).toBe('replacement-synthetic');
+    } finally { vi.restoreAllMocks(); }
   });
 });
