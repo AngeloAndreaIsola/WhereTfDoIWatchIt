@@ -1,11 +1,11 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { afterEach, describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import {
   DurationFilter,
   formatDurationMinutes,
   getDurationSummary,
 } from "@/components/DurationFilter";
-import { FilterBar, DEFAULT_FILTER_STATE, FilterState } from "@/components/FilterBar";
+import { FilterBar, FilterState } from "@/components/FilterBar";
 import { CurrentLocationProvider } from "@/components/CurrentLocationProvider";
 import { ViewerPreferencesProvider } from "@/components/ViewerPreferencesProvider";
 
@@ -90,13 +90,20 @@ describe("DurationFilter Component", () => {
   });
 });
 
-describe("FilterBar with Duration and Clear All", () => {
+describe("FilterBar with Duration and Reset filters", () => {
+  const expectedDefaults: FilterState = {
+    q: "", content_type: "all", genre: "", year_min: "", year_max: "",
+    actors: [], providers: [], country: "", status: "", quality: "",
+    score_min: "", sort_by: "", watched: "all", access: "",
+    duration_min: "", duration_max: "", audio_languages: "",
+    subtitle_languages: "", provider_categories: [],
+  };
   beforeEach(() => {
     vi.stubGlobal(
       "fetch",
       vi.fn().mockImplementation(async (url: string) => {
         if (url === "/api/genres/") {
-          return { ok: true, status: 200, json: async () => ({ results: [] }) };
+          return { ok: true, status: 200, json: async () => ({ results: [{ id: 28, name: "Action" }] }) };
         }
         if (url === "/api/providers/") {
           return { ok: true, status: 200, json: async () => [] };
@@ -109,6 +116,8 @@ describe("FilterBar with Duration and Clear All", () => {
     );
   });
 
+  afterEach(() => vi.unstubAllGlobals());
+
   const renderWithProviders = (filters: FilterState, onChange = vi.fn()) => {
     return render(
       <CurrentLocationProvider>
@@ -119,10 +128,10 @@ describe("FilterBar with Duration and Clear All", () => {
     );
   };
 
-  it("shows Clear all filters when active filters exist and resets on click", async () => {
+  it("Reset clears applied duration and genre exactly once", async () => {
     const onChange = vi.fn();
     const activeFilters: FilterState = {
-      ...DEFAULT_FILTER_STATE,
+      ...expectedDefaults,
       duration_min: "61",
       duration_max: "120",
       genre: "28",
@@ -130,15 +139,21 @@ describe("FilterBar with Duration and Clear All", () => {
 
     renderWithProviders(activeFilters, onChange);
 
-    const clearBtn = await screen.findByTestId("clear-all-filters-btn");
-    expect(clearBtn).toBeDefined();
-
-    fireEvent.click(clearBtn);
-    expect(onChange).toHaveBeenCalledWith(DEFAULT_FILTER_STATE);
+    const reset = screen.getByRole("button", { name: /^Reset(?: filters)?$/i });
+    expect(reset).toBeEnabled();
+    fireEvent.click(reset);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenCalledWith(expectedDefaults);
+    expect(screen.getByTestId("duration-filter-toggle")).toHaveTextContent("Any duration");
+    expect(reset).toBeDisabled();
   });
 
-  it("hides Clear all filters when default empty state", () => {
-    renderWithProviders(DEFAULT_FILTER_STATE);
-    expect(screen.queryByTestId("clear-all-filters-btn")).toBeNull();
+  it("renders a disabled Reset control when duration and all other filters are default", () => {
+    const onChange = vi.fn();
+    renderWithProviders(expectedDefaults, onChange);
+    const reset = screen.getByRole("button", { name: /^Reset(?: filters)?$/i });
+    expect(reset).toBeDisabled();
+    reset.click();
+    expect(onChange).not.toHaveBeenCalled();
   });
 });
