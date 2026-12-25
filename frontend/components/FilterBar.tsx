@@ -63,29 +63,6 @@ export const DEFAULT_FILTER_STATE: FilterState = {
   provider_categories: [],
 };
 
-/** The all-defaults value used by "Reset". content_type/watched are enums. */
-const EMPTY_FILTER_STATE: FilterState = {
-  q: "",
-  content_type: "all",
-  genre: "",
-  year_min: "",
-  year_max: "",
-  actors: [],
-  providers: [],
-  country: "",
-  status: "",
-  quality: "",
-  score_min: "",
-  sort_by: "",
-  access: "",
-  duration_min: "",
-  duration_max: "",
-  watched: "all",
-  audio_languages: "",
-  subtitle_languages: "",
-  provider_categories: [],
-};
-
 /** Field-by-field comparison; `actors` needs an id-set compare, not `===`. */
 function sameFilters(a: FilterState, b: FilterState): boolean {
   if (a === b) return true;
@@ -175,18 +152,26 @@ export function FilterBar({
   }, [filters]);
 
   const isDirty = !sameFilters(draft, applied);
+  const hasAppliedFilters = !sameFilters(applied, DEFAULT_FILTER_STATE);
+  const canReset = hasAppliedFilters || !sameFilters(draft, DEFAULT_FILTER_STATE);
 
   const handleApply = () => {
-    setApplied(draftRef.current);
-    onChange(draftRef.current);
+    const next = draftRef.current;
+    if (sameFilters(next, applied)) return;
+    setApplied(next);
+    onChange(next);
   };
 
   const handleReset = () => {
-    const cleared: FilterState = { ...EMPTY_FILTER_STATE, watched: "all" };
+    if (!canReset) return;
+    const cleared: FilterState = { ...DEFAULT_FILTER_STATE };
     setDraft(cleared);
     setApplied(cleared);
     setActorSearch("");
-    onChange(cleared);
+    setActorSuggestions([]);
+    setShowActorSuggestions(false);
+    // Draft-only edits need no parent update or result request.
+    if (hasAppliedFilters) onChange(cleared);
   };
 
   const updateDraft = (patch: Partial<FilterState>) =>
@@ -259,36 +244,6 @@ export function FilterBar({
 
   const removeActor = (id: number) => {
     updateDraft({ actors: draft.actors.filter((a) => a.id !== id) });
-  };
-
-  const hasActiveFilters = Boolean(
-    draft.q ||
-      (draft.content_type && draft.content_type !== "all") ||
-      draft.genre ||
-      draft.year_min ||
-      draft.year_max ||
-      (draft.actors && draft.actors.length > 0) ||
-      (draft.providers && draft.providers.length > 0) ||
-      draft.country ||
-      draft.status ||
-      draft.quality ||
-      draft.score_min ||
-      draft.sort_by ||
-      draft.access ||
-      draft.duration_min ||
-      draft.duration_max ||
-      (draft.watched && draft.watched !== "all") ||
-      draft.audio_languages ||
-      draft.subtitle_languages ||
-      draft.provider_categories.length > 0
-  );
-
-  const handleClearAllFilters = () => {
-    const cleared: FilterState = { ...EMPTY_FILTER_STATE, watched: "all" };
-    setDraft(cleared);
-    setApplied(cleared);
-    setActorSearch("");
-    onChange(cleared);
   };
 
   return (
@@ -713,23 +668,13 @@ export function FilterBar({
             Unapplied filter changes
           </span>
         )}
-        {hasActiveFilters && (
-          <button
-            type="button"
-            onClick={handleClearAllFilters}
-            data-testid="clear-all-filters-btn"
-            className="rounded-lg border border-red-200 px-3 py-1.5 text-sm font-medium text-red-700 hover:bg-red-50 dark:border-red-900 dark:text-red-300 dark:hover:bg-red-950"
-          >
-            Clear all filters
-          </button>
-        )}
         <button
           type="button"
           onClick={handleReset}
-          disabled={!isDirty}
+          disabled={!canReset}
           className="rounded-lg border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-800"
         >
-          Reset
+          Reset filters
         </button>
         <button
           type="button"
