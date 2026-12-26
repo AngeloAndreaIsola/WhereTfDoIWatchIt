@@ -1,6 +1,7 @@
 import { HandshakeClient } from './handshake.js';
 import { PermissionManager } from './permissions.js';
 import { AdapterRegistry } from './adapters/index.js';
+import { extractMockMetadata } from './adapters/mock_adapter.js';
 import { DetectedMetadata } from './types.js';
 import { extractMetadataFromTabDocument } from './content_extractor.js';
 import { LOCAL_APP_ORIGIN } from './config.js';
@@ -428,67 +429,7 @@ export class PopupController {
         if (parsedUrl.protocol !== 'http:' || !await this.activeMatches(tabId, url) || !this.isCurrent(generation)) return null;
         const results = await chrome.scripting.executeScript({
           target: { tabId, frameIds: [0] },
-          func: (expectedUrl: string) => {
-            const urlStr = location.href;
-            if (urlStr !== expectedUrl) return null;
-            const titleEl = document.querySelector('[data-testid="media-title"], .media-title, h1');
-            const rawTitle = titleEl?.textContent?.trim();
-            if (!rawTitle) return null;
-
-            const typeMeta = document.querySelector('meta[name="media-type"]')?.getAttribute('content');
-            let contentType: 'movie' | 'tv' | 'unknown' = 'unknown';
-            if (typeMeta === 'movie' || urlStr.includes('/movie/')) contentType = 'movie';
-            else if (typeMeta === 'tv' || typeMeta === 'episode' || urlStr.includes('/tv/')) contentType = 'tv';
-
-            const yearText = document.querySelector('[data-testid="media-year"], .media-year')?.textContent;
-            let year: number | null = null;
-            if (yearText) {
-              const m = yearText.match(/\b(19\d{2}|20\d{2})\b/);
-              if (m) year = parseInt(m[1], 10);
-            }
-
-            let season: number | null = null;
-            let episode: number | null = null;
-            let episodeTitle: string | null = null;
-            const seEl = document.querySelector('[data-testid="season-episode"], .season-episode');
-            if (seEl?.textContent) {
-              const seMatch = seEl.textContent.match(/S(\d+)\s*:\s*E(\d+)/i) ||
-                              seEl.textContent.match(/Season\s+(\d+)\s+Episode\s+(\d+)/i);
-              if (seMatch) {
-                season = parseInt(seMatch[1], 10);
-                episode = parseInt(seMatch[2], 10);
-                if (contentType === 'unknown') contentType = 'tv';
-              }
-            }
-
-            const epTitleEl = document.querySelector('[data-testid="episode-title"], .episode-title');
-            if (epTitleEl?.textContent?.trim()) {
-              episodeTitle = epTitleEl.textContent.trim();
-              if (contentType === 'unknown') contentType = 'tv';
-            }
-
-            let playbackProgress = null;
-            const video = document.querySelector('video') as HTMLMediaElement | null;
-            if (video && typeof video.currentTime === 'number' && typeof video.duration === 'number' && video.duration > 0) {
-              const duration = Math.round(video.duration);
-              const currentTime = Math.round(video.currentTime);
-              const progressPercent = Math.min(100, Math.max(0, Math.round((currentTime / duration) * 100)));
-              playbackProgress = { currentTime, duration, progressPercent };
-            }
-
-            return {
-              title: rawTitle,
-              contentType,
-              year,
-              season,
-              episode,
-              episodeTitle,
-              playbackProgress,
-              sourceUrl: urlStr,
-              siteAdapterId: 'mock-streaming-adapter',
-              detectedAt: new Date().toISOString(),
-            };
-          },
+          func: extractMockMetadata,
           args: [url],
         });
 

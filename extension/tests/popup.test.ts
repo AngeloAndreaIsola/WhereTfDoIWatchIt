@@ -3,6 +3,8 @@ import { PopupController, bootstrapPopup, updatePopupUI } from '../src/popup.js'
 import { HandshakeClient, MemoryStorageAdapter } from '../src/handshake.js';
 import { PermissionManager, PermissionsAPI } from '../src/permissions.js';
 import { AdapterRegistry } from '../src/adapters/index.js';
+import { extractMetadataFromTabDocument } from '../src/content_extractor.js';
+import type { DetectedMetadata } from '../src/types.js';
 import { MOCK_MOVIE_PAGE, MOCK_SERIES_EPISODE_PAGE } from './fixtures/mock_pages.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -386,6 +388,7 @@ describe('A1 explicit-send target and consent freshness', () => {
     const removed = event();
     const target = { id: 42, url: mockUrl, documentId: 'document-a', frameId: 0 };
     let injectedTitle = 'Inception';
+    let injectedDocument: Document | undefined;
     let omitDocumentId = false;
     let doubleResult = false;
     const query = vi.fn(async () => {
@@ -394,7 +397,7 @@ describe('A1 explicit-send target and consent freshness', () => {
     });
     const executeScript = vi.fn(async (options: any) => {
       trace.push('inject');
-      const doc = new DOMParser().parseFromString('<h1>' + injectedTitle + '</h1>', 'text/html');
+      const doc = injectedDocument ?? new DOMParser().parseFromString('<h1>' + injectedTitle + '</h1>', 'text/html');
       const location = new URL(target.url);
       // Execute the actual supplied function in a synthetic target DOM; no result stub.
       const result = new Function('document', 'location', 'args',
@@ -475,6 +478,7 @@ describe('A1 explicit-send target and consent freshness', () => {
     };
     return { storage, values, grants, target, trace, query, executeScript, api, permissionRemoved, storageChanged,
       activated, updated, removed, fetchFn, handshake, permission, controller, doc, ingestCalls, detect, refusal,
+      setDocument: (value: Document) => { injectedDocument = value; },
       setTitle: (value: string) => { injectedTitle = value; }, omitId: () => { omitDocumentId = true; },
       duplicateResult: () => { doubleResult = true; } };
   }
@@ -984,6 +988,146 @@ describe('A1 explicit-send target and consent freshness', () => {
     expect(await detecting).toBeNull();
     expect(h.executeScript).not.toHaveBeenCalled();
     await h.refusal(h.controller.sendDetectedTitle());
+  });
+
+  describe('A2 actual injected and registered mock extraction parity', () => {
+    type ExpectedFields = {
+      title: string; contentType: 'movie' | 'tv' | 'unknown'; year: number | null;
+      season: number | null; episode: number | null; episodeTitle: string | null;
+      playbackProgress: {currentTime:number;duration:number;progressPercent:number} | null;
+    };
+    const rootUrl = 'http://mock-streaming.localhost:4173';
+    const plain = '<h1>  Synthetic title  </h1>';
+    const expected = (overrides: Partial<ExpectedFields> = {}): ExpectedFields => ({
+      title: 'Synthetic title', contentType: 'unknown', year: null,
+      season: null, episode: null, episodeTitle: null, playbackProgress: null, ...overrides,
+    });
+    const documentFor = (html: string, videoValues?: readonly [unknown,unknown]) => {
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      if (videoValues) {
+        const video = doc.querySelector('video')!;
+        Object.defineProperty(video, 'currentTime', {value: videoValues[0], configurable:true});
+        Object.defineProperty(video, 'duration', {value: videoValues[1], configurable:true});
+        const second = doc.querySelectorAll('video')[1];
+        if (second) {
+          Object.defineProperty(second, 'currentTime', {value: 1, configurable:true});
+          Object.defineProperty(second, 'duration', {value: 2, configurable:true});
+        }
+      }
+      return doc;
+    };
+    const shape = (metadata: DetectedMetadata | null, fields: ExpectedFields | null, url: string) => {
+      if (fields === null) {
+        expect.soft(metadata).toBeNull();
+        return;
+      }
+      expect.soft(metadata).not.toBeNull();
+      if (!metadata) return;
+      const {detectedAt, ...rest} = metadata;
+      // Judge the raw number values before any serialization; JSON would conceal NaN/Infinity.
+      if (metadata.playbackProgress !== null && metadata.playbackProgress !== undefined) {
+        expect.soft(Object.values(metadata.playbackProgress).every(Number.isFinite)).toBe(true);
+      }
+      expect.soft(typeof detectedAt).toBe('string');
+      expect.soft(Number.isFinite(Date.parse(detectedAt))).toBe(true);
+      if (Number.isFinite(Date.parse(detectedAt))) expect.soft(new Date(detectedAt).toISOString()).toBe(detectedAt);
+      expect.soft(rest).toEqual({...fields, sourceUrl:url, siteAdapterId:'mock-streaming-adapter'});
+    };
+    async function compare(urlSuffix: string, html: string, fields: ExpectedFields | null, videoValues?: readonly [unknown,unknown]) {
+      const h = await setup();
+      h.target.url = rootUrl + urlSuffix;
+      const targetDoc = documentFor(html, videoValues);
+      // A deliberately different popup DOM must never be the extraction source.
+      const decoy = h.doc.createElement('h1');
+      decoy.textContent = 'Popup decoy';
+      h.doc.body.appendChild(decoy);
+      h.setDocument(targetDoc);
+      const grantsBefore = h.api.request.mock.calls.length;
+      const injected = await h.controller.detectActiveTabTitle();
+      const registry = new AdapterRegistry();
+      registry.enableAdapter('mock-streaming-adapter');
+      const adapter = registry.getAdapterForUrl(new URL(h.target.url))!;
+      expect(adapter).not.toBeNull();
+      const registered = adapter.extract(targetDoc, new URL(h.target.url));
+      const preview = extractMetadataFromTabDocument(targetDoc, h.target.url, [adapter]);
+      // Both paths must meet independent expected fields, even if they agree with each other.
+      shape(injected, fields, h.target.url);
+      shape(registered, fields, h.target.url);
+      shape(preview, fields, h.target.url);
+      const withoutClock = (m: DetectedMetadata | null) => {
+        if (!m) return null;
+        const {detectedAt, ...rest} = m;
+        return rest;
+      };
+      expect.soft(withoutClock(injected)).toEqual(withoutClock(registered));
+      expect.soft(withoutClock(preview)).toEqual(withoutClock(registered));
+      expect(h.executeScript).toHaveBeenCalled();
+      expect(h.executeScript.mock.calls[0][0].target).toEqual({tabId: h.target.id, frameIds:[0]});
+      expect(h.executeScript.mock.calls[0][0].args).toEqual([h.target.url]);
+      expect(h.api.request.mock.calls.length).toBe(grantsBefore);
+      expect(h.ingestCalls()).toHaveLength(0);
+    }
+
+    it.each([
+      {name:'movie exact fields and first video', suffix:'/movie/example', html:plain+'<span class="media-year">2010</span><video></video><video></video>',
+        fields:expected({contentType:'movie',year:2010,playbackProgress:{currentTime:3600,duration:8880,progressPercent:41}}), video:[3600,8880] as const},
+      {name:'series Sx:Ey fields', suffix:'/tv/example', html:plain+'<span class="media-year">2013</span><span class="season-episode">S5:E14</span><span class="episode-title">  Ozymandias </span><video></video>',
+        fields:expected({contentType:'tv',year:2013,season:5,episode:14,episodeTitle:'Ozymandias',playbackProgress:{currentTime:1200,duration:2820,progressPercent:43}}), video:[1200,2820] as const},
+      {name:'alternate episode syntax infers tv', suffix:'/watch/example', html:plain+'<span class="season-episode">Season 5 Episode 14</span>',
+        fields:expected({contentType:'tv',season:5,episode:14})},
+      {name:'episode title alone infers tv', suffix:'/watch/example', html:plain+'<span class="episode-title"> Pilot </span>',
+        fields:expected({contentType:'tv',episodeTitle:'Pilot'})},
+      {name:'no type signals stays unknown', suffix:'/watch/example', html:plain, fields:expected()},
+      {name:'movie meta wins tv path', suffix:'/tv/example', html:'<meta name="media-type" content="movie">'+plain, fields:expected({contentType:'movie'})},
+      {name:'movie path wins tv meta', suffix:'/movie/example', html:'<meta name="media-type" content="tv">'+plain, fields:expected({contentType:'movie'})},
+      {name:'episode pathname alone is tv', suffix:'/episode/example', html:plain, fields:expected({contentType:'tv'})},
+      {name:'query movie substring is not classification', suffix:'/watch/example?next=/movie/no', html:plain, fields:expected()},
+      {name:'query tv substring is not classification', suffix:'/watch/example?next=/tv/no', html:plain, fields:expected()},
+      {name:'hash movie substring is not classification', suffix:'/watch/example#next=/movie/no', html:plain, fields:expected()},
+      {name:'tv pathname wins misleading movie query', suffix:'/tv/example?next=/movie/no', html:plain, fields:expected({contentType:'tv'})},
+      {name:'movie pathname remains movie with episode query', suffix:'/movie/example?next=/episode/no', html:plain, fields:expected({contentType:'movie'})},
+      {name:'malformed optional fields stay null', suffix:'/watch/example', html:plain+'<span class="media-year">1899 or 2100</span><span class="season-episode">Sx:Ey</span><span class="episode-title">  </span>', fields:expected()},
+      {name:'oversized season invalidates pair', suffix:'/watch/example', html:plain+'<span class="season-episode">S9007199254740993:E2</span>', fields:expected()},
+      {name:'oversized episode invalidates pair', suffix:'/watch/example', html:plain+'<span class="season-episode">S1:E9007199254740993</span>', fields:expected()},
+      {name:'season zero preserved', suffix:'/watch/example', html:plain+'<span class="season-episode">S0:E2</span>', fields:expected({contentType:'tv',season:0,episode:2})},
+      {name:'alternate title selector trimmed', suffix:'/watch/example', html:'<span data-testid="media-title"> Synthetic title </span>', fields:expected()},
+      {name:'absent title returns null', suffix:'/watch/example', html:'<p>No title selector</p>', fields:null},
+      {name:'blank title returns null', suffix:'/watch/example', html:'<h1>   </h1>', fields:null},
+    ])('A2 metadata: $name', async ({suffix,html,fields,video}) => compare(suffix,html,fields,video));
+
+    it.each([
+      {name:'zero valid position', time:0,duration:100,progress:{currentTime:0,duration:100,progressPercent:0}},
+      {name:'fraction rounding', time:12.6,duration:30.4,progress:{currentTime:13,duration:30,progressPercent:43}},
+      {name:'finite overrun extraction only', time:120,duration:100,progress:{currentTime:120,duration:100,progressPercent:100}},
+      {name:'positive duration rounded to zero', time:0.2,duration:0.4,progress:null},
+      {name:'zero duration', time:0,duration:0,progress:null},
+      {name:'negative duration', time:1,duration:-20,progress:null},
+      {name:'NaN duration', time:1,duration:NaN,progress:null},
+      {name:'infinite duration', time:1,duration:Infinity,progress:null},
+      {name:'negative time', time:-1,duration:100,progress:null},
+      {name:'NaN time', time:NaN,duration:100,progress:null},
+      {name:'positive infinite time', time:Infinity,duration:100,progress:null},
+      {name:'negative infinite time', time:-Infinity,duration:100,progress:null},
+      {name:'nonnumeric time', time:'2',duration:100,progress:null},
+      {name:'nonnumeric duration', time:2,duration:'100',progress:null},
+      {name:'unsafe rounded time', time:Number.MAX_SAFE_INTEGER+1,duration:100,progress:null},
+      {name:'unsafe rounded duration', time:1,duration:Number.MAX_SAFE_INTEGER+1,progress:null},
+    ])('A2 playback: $name', async ({time,duration,progress}) => {
+      await compare('/watch/example',plain+'<video></video>',expected({playbackProgress:progress}),[time,duration]);
+    });
+
+    it('A2 actual captured function refuses an unsupported synthetic host before reading DOM', async () => {
+      const h = await setup();
+      await h.detect();
+      const {func} = h.executeScript.mock.calls[0][0];
+      const unsupported = 'http://unsupported.localhost/movie/mock';
+      const querySelector = vi.fn(() => null);
+      const result = new Function('document','location','args',
+        'return ('+func.toString()+')(...args);')({querySelector},new URL(unsupported),[unsupported]);
+      expect.soft(result).toBeNull();
+      expect(querySelector).not.toHaveBeenCalled();
+      expect(h.ingestCalls()).toHaveLength(0);
+    });
   });
 
 });
