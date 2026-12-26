@@ -99,3 +99,35 @@ describe('Title and Metadata Detection with SiteAdapter', () => {
     expect(registry.getAdapterForUrl(url)).toBeNull();
   });
 });
+
+
+describe('A2 registered mock extractor independent numeric controls', () => {
+  const url = new URL('http://mock-streaming.localhost/watch/example');
+  const adapter = new MockStreamingAdapter();
+  it.each([
+    {name:'positive duration rounded to zero', time:0.2,duration:0.4},
+    {name:'nonfinite duration', time:1,duration:Infinity},
+    {name:'nonfinite time', time:NaN,duration:100},
+    {name:'negative time', time:-1,duration:100},
+    {name:'unsafe rounded time', time:Number.MAX_SAFE_INTEGER+1,duration:100},
+    {name:'unsafe rounded duration', time:1,duration:Number.MAX_SAFE_INTEGER+1},
+  ])('A2 preview rejects $name before serialization', ({time,duration}) => {
+    const doc = new DOMParser().parseFromString('<h1>Mock title</h1><video></video>', 'text/html');
+    const video = doc.querySelector('video')!;
+    Object.defineProperty(video,'currentTime',{value:time});
+    Object.defineProperty(video,'duration',{value:duration});
+    const result = adapter.extract(doc,url);
+    expect(result?.title).toBe('Mock title');
+    if (result?.playbackProgress) expect.soft(Object.values(result.playbackProgress).every(Number.isFinite)).toBe(true);
+    expect(result?.playbackProgress).toBeNull();
+  });
+
+  it.each(['S9007199254740993:E2','S1:E9007199254740993'])('A2 preview rejects unsafe season/episode pair %s', (label) => {
+    const doc = new DOMParser().parseFromString('<h1>Mock title</h1><span class="season-episode">'+label+'</span>','text/html');
+    const result = adapter.extract(doc,url);
+    expect(result?.title).toBe('Mock title');
+    expect(result?.season).toBeNull();
+    expect(result?.episode).toBeNull();
+    expect(result?.contentType).toBe('unknown');
+  });
+});
