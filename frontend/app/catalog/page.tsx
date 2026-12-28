@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback, useMemo, useRef, Suspense } from "react";
+import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef, Suspense } from "react";
 import Link from "next/link";
 import TitlePoster from "@/components/TitlePoster";
 import { PosterInventory } from "@/components/PosterInventory";
@@ -37,13 +37,7 @@ function isTypedScraperCard(item: UnifiedCatalogItem): item is TypedScraperCard 
   return item.source === "scraper" && item.tmdb_id === null && item.provider !== null;
 }
 
-function CatalogPageClient() {
-  const router = useRouter();
-  const pathname = usePathname();
-  const searchParams = useSearchParams();
-  const { currentCountry } = useCurrentLocation();
-
-  const initialUrlState = useMemo(() => {
+function parseCatalogURL(searchParams: URLSearchParams) {
     const q = searchParams.get("q") || "";
     const content_type = searchParams.get("content_type") || "all";
     const genre = searchParams.get("genre") || "";
@@ -101,7 +95,92 @@ function CatalogPageClient() {
       },
       page: initialPage,
     };
-  }, [searchParams]);
+}
+
+function buildCatalogQuery(filters: FilterState, page: number) {
+    const params = new URLSearchParams();
+    if (filters.q) params.set("q", filters.q);
+    if (filters.content_type && filters.content_type !== "all") {
+      params.set("content_type", filters.content_type);
+    }
+    if (filters.genre) params.set("genre", filters.genre);
+    if (filters.year_min) params.set("year_min", filters.year_min);
+    if (filters.year_max) params.set("year_max", filters.year_max);
+    if (filters.providers && filters.providers.length > 0) {
+      params.set("providers", filters.providers.join(","));
+    }
+    if (filters.country) params.set("country", filters.country);
+    if (filters.status) params.set("status", filters.status);
+    if (filters.quality) params.set("quality", filters.quality);
+    if (filters.score_min) params.set("score_min", filters.score_min);
+    if (filters.sort_by) params.set("sort_by", filters.sort_by);
+    if (filters.watched && filters.watched !== "all") {
+      params.set("watched", filters.watched);
+    }
+    if (filters.audio_languages) params.set("audio_languages", filters.audio_languages);
+    if (filters.subtitle_languages) params.set("subtitle_languages", filters.subtitle_languages);
+    if (filters.provider_categories.length > 0) {
+      params.set("provider_categories", filters.provider_categories.join(","));
+    }
+    if (filters.access) params.set("access", filters.access);
+    if (filters.duration_min) params.set("duration_min", filters.duration_min);
+    if (filters.duration_max) params.set("duration_max", filters.duration_max);
+    if (filters.actors && filters.actors.length > 0) {
+      params.set("actors", JSON.stringify(filters.actors));
+    }
+    if (page > 1) {
+      params.set("page", page.toString());
+    }
+
+    return params.toString();
+}
+function catalogReportParams(filters: FilterState, page: number, currentCountry: string) {
+      const params: Record<string, string> = {
+        page: page.toString(),
+        page_size: "24",
+      };
+      if (filters.q) params.q = filters.q;
+      if (filters.content_type !== "all") params.content_type = filters.content_type;
+      if (filters.genre) params.genre = filters.genre;
+      if (filters.year_min) params.year_min = filters.year_min;
+      if (filters.year_max) params.year_max = filters.year_max;
+      if (filters.providers && filters.providers.length > 0) {
+        params.providers = filters.providers.join(",");
+      }
+      if (filters.status) params.status = filters.status;
+      if (filters.quality) params.quality = filters.quality;
+      if (filters.score_min) params.score_min = filters.score_min;
+      if (filters.sort_by) params.sort_by = filters.sort_by;
+      if (filters.watched && filters.watched !== "all") {
+        params.watched = filters.watched;
+      }
+      if (filters.audio_languages) params.audio_languages = filters.audio_languages;
+      if (filters.subtitle_languages) params.subtitle_languages = filters.subtitle_languages;
+      if (filters.provider_categories.length > 0) {
+        params.provider_categories = filters.provider_categories.join(",");
+      }
+      if (filters.access) params.access = filters.access;
+      if (filters.duration_min) params.duration_min = filters.duration_min;
+      if (filters.duration_max) params.duration_max = filters.duration_max;
+      if (filters.country) params.country = filters.country;
+      if (filters.actors && filters.actors.length > 0) {
+        params.actor_id = filters.actors.map((a) => a.id).join(",");
+      }
+      if (currentCountry) params.current_country = currentCountry;
+
+      return params;
+}
+const catalogSignature = (filters: FilterState, page: number, country: string) => JSON.stringify(catalogReportParams(filters, page, country));
+const CATALOG_OWNED_KEYS = ["q", "content_type", "genre", "year_min", "year_max", "providers", "country", "status", "quality", "score_min", "sort_by", "watched", "audio_languages", "subtitle_languages", "provider_categories", "access", "duration_min", "duration_max", "actors", "page"];
+
+function CatalogPageClient() {
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const { currentCountry } = useCurrentLocation();
+
+  const rawQuery = searchParams.toString();
+  const initialUrlState = useMemo(() => parseCatalogURL(new URLSearchParams(rawQuery)), [rawQuery]);
 
   const initialCatalogCacheKey = useMemo(
     () =>
@@ -136,19 +215,67 @@ function CatalogPageClient() {
     hasPrevious: cachedCatalog?.paginationInfo?.hasPrevious ?? false,
   });
   const [loading, setLoading] = useState(!cachedCatalog);
-  const [loadedPosterPage, setLoadedPosterPage] = useState(cachedCatalog ? initialCatalogCacheKey : null);
+  const [loadedPosterPage, setLoadedPosterPage] = useState(cachedCatalog ? catalogSignature(cachedCatalog.filters, cachedCatalog.page, currentCountry) : null);
+  const [loadedCacheKey, setLoadedCacheKey] = useState(cachedCatalog ? initialCatalogCacheKey : null);
 
-  const catalogCacheKey = useMemo(
-    () => JSON.stringify({ filters, page, country: currentCountry }),
-    [filters, page, currentCountry]
-  );
-
-  const catalogCacheKeyRef = useRef(catalogCacheKey);
-  catalogCacheKeyRef.current = catalogCacheKey;
+  const reportSignature = catalogSignature(filters, page, currentCountry);
+  const activeRef = useRef({ filters, page, country: currentCountry });
+  const observedRef = useRef({ raw: rawQuery, pathname, router });
+  const mountedRef = useRef(false);
+  const renderedCacheKeyRef = useRef<string | null>(cachedCatalog ? initialCatalogCacheKey : null);
   const restoredScrollRef = useRef(false);
   const skipInitialCatalogFetchRef = useRef(!!cachedCatalog);
   const abortRef = useRef<AbortController | null>(null);
   const fetchGenerationRef = useRef(0);
+
+  const invalidateRequest = useCallback(() => {
+    fetchGenerationRef.current += 1;
+    abortRef.current?.abort();
+  }, []);
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; invalidateRequest(); };
+  }, [invalidateRequest]);
+
+  // Distinct committed observations are authoritative; local UI intents are
+  // optimistic until the next distinct observation. No router-ack inference.
+  const transition = useCallback((nextFilters: FilterState, nextPage: number, local: boolean) => {
+    if (!mountedRef.current) return;
+    const prior = activeRef.current;
+    const target = buildCatalogQuery(nextFilters, nextPage);
+    if (nextPage === prior.page && target === buildCatalogQuery(prior.filters, prior.page)) return;
+    if (catalogSignature(nextFilters, nextPage, prior.country) !== catalogSignature(prior.filters, prior.page, prior.country)) invalidateRequest();
+    activeRef.current = { ...prior, filters: nextFilters, page: nextPage };
+    setFilters(nextFilters);
+    setPage(nextPage);
+    if (local) {
+      const observed = observedRef.current;
+      const state = parseCatalogURL(new URLSearchParams(observed.raw));
+      if (nextPage === state.page && target === buildCatalogQuery(state.filters, state.page)) return;
+      const merged = new URLSearchParams(observed.raw);
+      CATALOG_OWNED_KEYS.forEach(key => merged.delete(key));
+      new URLSearchParams(target).forEach((value, key) => merged.append(key, value));
+      const query = merged.toString();
+      observed.router.replace(query ? `${observed.pathname}?${query}` : observed.pathname, { scroll: false });
+    }
+  }, [invalidateRequest]);
+
+  useLayoutEffect(() => {
+    const distinct = rawQuery !== observedRef.current.raw || pathname !== observedRef.current.pathname;
+    observedRef.current = { raw: rawQuery, pathname, router };
+    if (activeRef.current.country !== currentCountry) {
+      invalidateRequest();
+      activeRef.current = { ...activeRef.current, country: currentCountry };
+    }
+    if (distinct) {
+      const next = parseCatalogURL(new URLSearchParams(rawQuery));
+      transition(next.filters, next.page, false);
+    }
+  }, [rawQuery, pathname, router, currentCountry, transition, invalidateRequest]);
+
+  useLayoutEffect(() => {
+    if (!loading && loadedCacheKey) renderedCacheKeyRef.current = loadedCacheKey;
+  }, [loading, loadedCacheKey]);
 
   // Unofficial scrape panel state
   const [providers, setProviders] = useState<UnofficialProvider[]>([]);
@@ -192,102 +319,29 @@ function CatalogPageClient() {
       .catch(() => {});
   }, []);
 
-  // Sync state to URL search params whenever filters or page change
-  useEffect(() => {
-    const params = new URLSearchParams();
-    if (filters.q) params.set("q", filters.q);
-    if (filters.content_type && filters.content_type !== "all") {
-      params.set("content_type", filters.content_type);
-    }
-    if (filters.genre) params.set("genre", filters.genre);
-    if (filters.year_min) params.set("year_min", filters.year_min);
-    if (filters.year_max) params.set("year_max", filters.year_max);
-    if (filters.providers && filters.providers.length > 0) {
-      params.set("providers", filters.providers.join(","));
-    }
-    if (filters.country) params.set("country", filters.country);
-    if (filters.status) params.set("status", filters.status);
-    if (filters.quality) params.set("quality", filters.quality);
-    if (filters.score_min) params.set("score_min", filters.score_min);
-    if (filters.sort_by) params.set("sort_by", filters.sort_by);
-    if (filters.watched && filters.watched !== "all") {
-      params.set("watched", filters.watched);
-    }
-    if (filters.audio_languages) params.set("audio_languages", filters.audio_languages);
-    if (filters.subtitle_languages) params.set("subtitle_languages", filters.subtitle_languages);
-    if (filters.provider_categories.length > 0) {
-      params.set("provider_categories", filters.provider_categories.join(","));
-    }
-    if (filters.access) params.set("access", filters.access);
-    if (filters.duration_min) params.set("duration_min", filters.duration_min);
-    if (filters.duration_max) params.set("duration_max", filters.duration_max);
-    if (filters.actors && filters.actors.length > 0) {
-      params.set("actors", JSON.stringify(filters.actors));
-    }
-    if (page > 1) {
-      params.set("page", page.toString());
-    }
-
-    const queryString = params.toString();
-    const newUrl = queryString ? `${pathname}?${queryString}` : pathname;
-    router.replace(newUrl, { scroll: false });
-  }, [filters, page, pathname, router]);
-
-  const handleFilterChange = (newFilters: FilterState) => {
-    setFilters(newFilters);
-    setPage(1);
+  const handleFilterChange = (next: FilterState) => {
+    const names = new Map(activeRef.current.filters.actors.map(actor => [actor.id, actor.name]));
+    transition({ ...next, actors: next.actors.map(actor => ({ ...actor, name: names.get(actor.id) ?? actor.name })) }, 1, true);
   };
+  const handlePageChange = (nextPage: number) => transition(activeRef.current.filters, nextPage, true);
 
   const loadCatalog = useCallback(() => {
-      const key = catalogCacheKey;
+      if (!mountedRef.current) return;
+      const { filters, page, country: currentCountry } = activeRef.current;
+      const key = JSON.stringify({ filters, page, country: currentCountry });
       const requestEpoch = getCatalogCacheEpoch();
-
+      const signature = catalogSignature(filters, page, currentCountry);
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
       const generation = ++fetchGenerationRef.current;
-
+      const valid = () => mountedRef.current && !controller.signal.aborted && generation === fetchGenerationRef.current && requestEpoch === getCatalogCacheEpoch() && signature === catalogSignature(activeRef.current.filters, activeRef.current.page, activeRef.current.country);
       setLoading(true);
-      const params: Record<string, string> = {
-        page: page.toString(),
-        page_size: "24",
-      };
-      if (filters.q) params.q = filters.q;
-      if (filters.content_type !== "all") params.content_type = filters.content_type;
-      if (filters.genre) params.genre = filters.genre;
-      if (filters.year_min) params.year_min = filters.year_min;
-      if (filters.year_max) params.year_max = filters.year_max;
-      if (filters.providers && filters.providers.length > 0) {
-        params.providers = filters.providers.join(",");
-      }
-      if (filters.status) params.status = filters.status;
-      if (filters.quality) params.quality = filters.quality;
-      if (filters.score_min) params.score_min = filters.score_min;
-      if (filters.sort_by) params.sort_by = filters.sort_by;
-      if (filters.watched && filters.watched !== "all") {
-        params.watched = filters.watched;
-      }
-      if (filters.audio_languages) params.audio_languages = filters.audio_languages;
-      if (filters.subtitle_languages) params.subtitle_languages = filters.subtitle_languages;
-      if (filters.provider_categories.length > 0) {
-        params.provider_categories = filters.provider_categories.join(",");
-      }
-      if (filters.access) params.access = filters.access;
-      if (filters.duration_min) params.duration_min = filters.duration_min;
-      if (filters.duration_max) params.duration_max = filters.duration_max;
-      if (filters.country) params.country = filters.country;
-      if (filters.actors && filters.actors.length > 0) {
-        params.actor_id = filters.actors.map((a) => a.id).join(",");
-      }
-      if (currentCountry) params.current_country = currentCountry;
+      const params = catalogReportParams(filters, page, currentCountry);
 
       fetchUnifiedCatalog(params, controller.signal)
         .then((data) => {
-          if (
-            controller.signal.aborted ||
-            generation !== fetchGenerationRef.current ||
-            requestEpoch !== getCatalogCacheEpoch()
-          ) {
+          if (!valid()) {
             return;
           }
           const nextItems = data.results || [];
@@ -297,7 +351,8 @@ function CatalogPageClient() {
             hasPrevious: !!data.has_previous,
           };
           setItems(nextItems);
-          setLoadedPosterPage(key);
+          setLoadedPosterPage(signature);
+          setLoadedCacheKey(key);
           setPaginationInfo(nextPagination);
           catalogPageCache.set({
             key,
@@ -310,21 +365,22 @@ function CatalogPageClient() {
           });
         })
         .catch(() => {
-          if (controller.signal.aborted || generation !== fetchGenerationRef.current) {
+          if (!valid()) {
             return;
           }
           setItems([]);
         })
         .finally(() => {
-          if (!controller.signal.aborted && generation === fetchGenerationRef.current) {
+          if (valid()) {
             setLoading(false);
           }
         });
     },
-    [filters, page, currentCountry, catalogCacheKey]
+    []
   );
 
   useEffect(() => {
+    if (reportSignature !== catalogSignature(activeRef.current.filters, activeRef.current.page, activeRef.current.country)) return;
     if (skipInitialCatalogFetchRef.current) {
       skipInitialCatalogFetchRef.current = false;
       return;
@@ -333,23 +389,23 @@ function CatalogPageClient() {
     return () => {
       abortRef.current?.abort();
     };
-  }, [loadCatalog]);
+  }, [loadCatalog, reportSignature]);
 
   // Restore scroll position when a cached page is rendered immediately.
   useEffect(() => {
     if (restoredScrollRef.current) return;
     if (loading) return;
-    const cached = catalogPageCache.get(catalogCacheKey) as { scrollY: number } | undefined;
+    const cached = (loadedCacheKey ? catalogPageCache.get(loadedCacheKey) : undefined) as { scrollY: number } | undefined;
     if (cached) {
       window.scrollTo(0, cached.scrollY || 0);
       restoredScrollRef.current = true;
     }
-  }, [loading, catalogCacheKey]);
+  }, [loading, loadedCacheKey]);
 
   // Persist scroll position for the cached entry on unmount.
   useEffect(() => {
     return () => {
-      catalogPageCache.updateScroll(catalogCacheKeyRef.current, window.scrollY);
+      if (renderedCacheKeyRef.current) catalogPageCache.updateScroll(renderedCacheKeyRef.current, window.scrollY);
     };
   }, []);
 
@@ -386,15 +442,17 @@ function CatalogPageClient() {
         scrapeProvider,
         scrapeQuery || undefined
       );
-      setScrapeResult(`Scraped ${data.count} item(s) from ${scrapeProvider}`);
       invalidateCatalogCache();
+      if (!mountedRef.current) return;
+      setScrapeResult(`Scraped ${data.count} item(s) from ${scrapeProvider}`);
       loadCatalog();
     } catch (err) {
+      if (!mountedRef.current) return;
       setScrapeResult(
         `Error: ${err instanceof Error ? err.message : String(err)}`
       );
     } finally {
-      setScraping(false);
+      if (mountedRef.current) setScraping(false);
     }
   };
 
@@ -526,7 +584,7 @@ function CatalogPageClient() {
           </p>
         </div>
       ) : (
-        <PosterInventory titles={items} active={loadedPosterPage === catalogCacheKey}>
+        <PosterInventory titles={items} active={loadedPosterPage === reportSignature}>
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
             {items.map((item) => {
               const watchRes = item.watchability || {};
@@ -691,7 +749,7 @@ function CatalogPageClient() {
             totalPages={paginationInfo.totalPages}
             hasNext={paginationInfo.hasNext}
             hasPrevious={paginationInfo.hasPrevious}
-            onPageChange={setPage}
+            onPageChange={handlePageChange}
           />
         </PosterInventory>
       )}
