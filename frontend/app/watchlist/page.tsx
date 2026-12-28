@@ -1,13 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useCallback, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import TitlePoster from "@/components/TitlePoster";
 import { PosterInventory } from "@/components/PosterInventory";
 import { useSearchParams, useRouter } from "next/navigation";
 import { FilterBar, FilterState } from "@/components/FilterBar";
 import { useCurrentLocation } from "@/components/CurrentLocationProvider";
-import { watchlistPageCache, invalidateWatchlistCache, invalidateCatalogCache } from "@/lib/navigationCache";
+import { watchlistPageCache, invalidateWatchlistCache, invalidateCatalogCache, getWatchlistCacheEpoch } from "@/lib/navigationCache";
 import { VpnWatchModal } from "@/components/VpnWatchModal";
 import { WhyCantIWatchModal, ExcludedOffer } from "@/components/WhyCantIWatchModal";
 import { Pagination } from "@/components/Pagination";
@@ -83,12 +83,8 @@ const buildWatchlistQuery = (filters: FilterState, page: number): string => {
   return params.toString();
 };
 
-export default function WatchlistPage() {
-  const router = useRouter();
-  const searchParams = useSearchParams();
-  const { currentCountry } = useCurrentLocation();
-
-  const parseFiltersFromURL = (sp: URLSearchParams): FilterState => {
+const WATCHLIST_OWNED_KEYS = ["q", "type", "genre", "year_min", "year_max", "providers", "country", "status", "quality", "score_min", "sort_by", "watched", "access", "duration_min", "duration_max", "actor_id", "page"];
+const parseFiltersFromURL = (sp: URLSearchParams): FilterState => {
     const providers = sp.get("providers");
     const actors = sp.getAll("actor_id");
     return {
@@ -117,11 +113,46 @@ export default function WatchlistPage() {
     };
   };
 
-  const initialWatchlistFilters = parseFiltersFromURL(
-    new URLSearchParams(searchParams?.toString() || "")
-  );
-  const initialWatchlistPage =
-    Number(new URLSearchParams(searchParams?.toString() || "").get("page") || "1") || 1;
+function parseWatchlistURL(raw: string) {
+  const params = new URLSearchParams(raw);
+  return { filters: parseFiltersFromURL(params), page: Number(params.get("page") || "1") || 1 };
+}
+function watchlistReportParams(filters: FilterState, page: number, currentCountry: string) {
+    const params = new URLSearchParams();
+    params.set("page", page.toString());
+    params.set("page_size", "24");
+    if (filters.q) params.set("q", filters.q);
+    if (filters.content_type !== "all") params.set("type", filters.content_type);
+    if (filters.genre) params.set("genre", filters.genre);
+    if (filters.year_min) params.set("year_min", filters.year_min);
+    if (filters.year_max) params.set("year_max", filters.year_max);
+    if (filters.providers && filters.providers.length > 0) {
+      params.set("provider", filters.providers.join(","));
+    }
+    if (filters.status) params.set("status", filters.status);
+    if (filters.score_min) params.set("score_min", filters.score_min);
+    if (filters.sort_by) params.set("sort_by", filters.sort_by);
+    if (filters.watched && filters.watched !== "all")
+      params.set("watched", filters.watched);
+    if (filters.access) params.set("access", filters.access);
+    if (filters.duration_min) params.set("duration_min", filters.duration_min);
+    if (filters.duration_max) params.set("duration_max", filters.duration_max);
+    filters.actors.forEach((a) => params.append("actor_id", a.id.toString()));
+    if (currentCountry) params.set("current_country", currentCountry);
+
+    return params;
+}
+const watchlistSignature = (filters: FilterState, page: number, country: string) => watchlistReportParams(filters, page, country).toString();
+
+export default function WatchlistPage() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const { currentCountry } = useCurrentLocation();
+
+  const rawQuery = searchParams?.toString() || "";
+  const initial = parseWatchlistURL(rawQuery);
+  const initialWatchlistFilters = initial.filters;
+  const initialWatchlistPage = initial.page;
 
   const watchlistCacheKey = JSON.stringify({
     filters: initialWatchlistFilters,
@@ -150,9 +181,10 @@ export default function WatchlistPage() {
     hasPrevious: cachedWatchlist?.paginationInfo?.hasPrevious ?? false,
   });
   const [loading, setLoading] = useState(!cachedWatchlist);
-  const [loadedPosterPage, setLoadedPosterPage] = useState(cachedWatchlist ? watchlistCacheKey : null);
+  const [loadedPosterPage, setLoadedPosterPage] = useState(cachedWatchlist ? watchlistSignature(cachedWatchlist.filters, cachedWatchlist.page, currentCountry) : null);
+  const [loadedCacheKey, setLoadedCacheKey] = useState(cachedWatchlist ? watchlistCacheKey : null);
   const posterTitles = useMemo(() => items.map((row) => row.movie), [items]);
-  const activePageKey = JSON.stringify({ filters, page, country: currentCountry });
+  const reportSignature = watchlistSignature(filters, page, currentCountry);
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [pendingWatched, setPendingWatched] = useState<string | null>(null);
@@ -160,10 +192,62 @@ export default function WatchlistPage() {
   const [leavingSoonRefreshKey, setLeavingSoonRefreshKey] = useState(0);
   const abortRef = useRef<AbortController | null>(null);
   const fetchGenerationRef = useRef(0);
-  const watchlistCacheKeyRef = useRef(watchlistCacheKey);
-  watchlistCacheKeyRef.current = watchlistCacheKey;
+  const activeRef = useRef({ filters, page, country: currentCountry });
+  const observedRef = useRef({ raw: rawQuery, router });
+  const mountedRef = useRef(false);
+  const refreshRevisionRef = useRef(0);
+  const renderedCacheKeyRef = useRef<string | null>(cachedWatchlist ? watchlistCacheKey : null);
   const restoredScrollRef = useRef(false);
   const skipInitialWatchlistFetchRef = useRef(!!cachedWatchlist);
+
+  const invalidateRequest = useCallback(() => {
+    fetchGenerationRef.current += 1;
+    abortRef.current?.abort();
+  }, []);
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; invalidateRequest(); };
+  }, [invalidateRequest]);
+
+  const transition = useCallback((nextFilters: FilterState, nextPage: number, local: boolean) => {
+    if (!mountedRef.current) return;
+    const prior = activeRef.current;
+    const target = buildWatchlistQuery(nextFilters, nextPage);
+    if (nextPage === prior.page && target === buildWatchlistQuery(prior.filters, prior.page)) return;
+    if (watchlistSignature(nextFilters, nextPage, prior.country) !== watchlistSignature(prior.filters, prior.page, prior.country)) invalidateRequest();
+    activeRef.current = { ...prior, filters: nextFilters, page: nextPage };
+    setFilters(nextFilters);
+    setPage(nextPage);
+    if (local) {
+      const observed = observedRef.current;
+      const state = parseWatchlistURL(observed.raw);
+      if (nextPage === state.page && target === buildWatchlistQuery(state.filters, state.page)) return;
+      const merged = new URLSearchParams(observed.raw);
+      WATCHLIST_OWNED_KEYS.forEach(key => merged.delete(key));
+      new URLSearchParams(target).forEach((value, key) => merged.append(key, value));
+      const query = merged.toString();
+      observed.router.replace(query ? `/watchlist/?${query}` : "/watchlist/", { scroll: false });
+    }
+  }, [invalidateRequest]);
+
+  // An actual committed snapshot, not inferred router provenance, owns the
+  // route. Compare with active intent; equivalent reports stay in flight.
+  useLayoutEffect(() => {
+    const distinct = rawQuery !== observedRef.current.raw;
+    observedRef.current = { raw: rawQuery, router };
+    if (activeRef.current.country !== currentCountry) {
+      invalidateRequest();
+      activeRef.current = { ...activeRef.current, country: currentCountry };
+    }
+    if (distinct) {
+      const next = parseWatchlistURL(rawQuery);
+      transition(next.filters, next.page, false);
+    }
+  }, [rawQuery, router, currentCountry, transition, invalidateRequest]);
+
+  useLayoutEffect(() => {
+    if (!loading && loadedCacheKey) renderedCacheKeyRef.current = loadedCacheKey;
+  }, [loading, loadedCacheKey]);
 
   const [vpnModalState, setVpnModalState] = useState<{
     isOpen: boolean;
@@ -189,65 +273,57 @@ export default function WatchlistPage() {
     excludedOffers: [],
   });
 
-  // Keep URL in sync with filters
-  useEffect(() => {
-    const qs = buildWatchlistQuery(filters, page);
-    const newUrl = qs ? `/watchlist/?${qs}` : "/watchlist/";
-    router.replace(newUrl, { scroll: false });
-  }, [filters, page, router]);
-
   const refreshWatchlistData = () => {
     invalidateWatchlistCache();
     invalidateCatalogCache();
-    setPage(1);
-    setFilters({ ...filters });
+    if (!mountedRef.current) return;
+    // Reset-class completion follows the latest active query, not the
+    // initiating render. Revalidation also occurs when page 1 is unchanged.
+    invalidateRequest();
+    refreshRevisionRef.current += 1;
+    transition(activeRef.current.filters, 1, true);
+    setRefreshKey(refreshRevisionRef.current);
     setLeavingSoonRefreshKey((key) => key + 1);
   };
 
-  const handleSetFilters = (newFilters: FilterState) => {
-    setPage(1);
-    setFilters(newFilters);
+  const handleSetFilters = (next: FilterState) => {
+    const names = new Map(activeRef.current.filters.actors.map(actor => [actor.id, actor.name]));
+    const reconciled = { ...next, actors: next.actors.map(actor => ({ ...actor, name: names.get(actor.id) ?? actor.name })) };
+    // An explicit consumer callback with unchanged applied state still supports
+    // the existing refresh/error contract; it never retries a URL replace.
+    // Real FilterBar suppresses no-op Apply/Reset callbacks itself.
+    if (activeRef.current.page === 1 && buildWatchlistQuery(reconciled, 1) === buildWatchlistQuery(activeRef.current.filters, activeRef.current.page)) {
+      invalidateRequest();
+      refreshRevisionRef.current += 1;
+      setRefreshKey(refreshRevisionRef.current);
+      return;
+    }
+    transition(reconciled, 1, true);
   };
+  const handlePageChange = (nextPage: number) => transition(activeRef.current.filters, nextPage, true);
 
   // Re-reads the currently filtered query. Every request has an
   // AbortController and a generation number: a response arriving after a
   // newer request (or after a mutation) is discarded instead of overwriting
   // fresher rows.
   useEffect(() => {
+    if (reportSignature !== watchlistSignature(activeRef.current.filters, activeRef.current.page, activeRef.current.country) || refreshKey !== refreshRevisionRef.current) return;
     if (skipInitialWatchlistFetchRef.current) {
       skipInitialWatchlistFetchRef.current = false;
       return;
     }
-
-    const key = activePageKey;
-
+    const { filters, page, country: currentCountry } = activeRef.current;
+    const key = JSON.stringify({ filters, page, country: currentCountry });
+    const requestEpoch = getWatchlistCacheEpoch();
+    const signature = watchlistSignature(filters, page, currentCountry);
+    const revision = refreshRevisionRef.current;
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
     const generation = ++fetchGenerationRef.current;
-
+    const valid = () => mountedRef.current && !controller.signal.aborted && generation === fetchGenerationRef.current && requestEpoch === getWatchlistCacheEpoch() && revision === refreshRevisionRef.current && signature === watchlistSignature(activeRef.current.filters, activeRef.current.page, activeRef.current.country);
     setLoading(true);
-    const params = new URLSearchParams();
-    params.set("page", page.toString());
-    params.set("page_size", "24");
-    if (filters.q) params.set("q", filters.q);
-    if (filters.content_type !== "all") params.set("type", filters.content_type);
-    if (filters.genre) params.set("genre", filters.genre);
-    if (filters.year_min) params.set("year_min", filters.year_min);
-    if (filters.year_max) params.set("year_max", filters.year_max);
-    if (filters.providers && filters.providers.length > 0) {
-      params.set("provider", filters.providers.join(","));
-    }
-    if (filters.status) params.set("status", filters.status);
-    if (filters.score_min) params.set("score_min", filters.score_min);
-    if (filters.sort_by) params.set("sort_by", filters.sort_by);
-    if (filters.watched && filters.watched !== "all")
-      params.set("watched", filters.watched);
-    if (filters.access) params.set("access", filters.access);
-    if (filters.duration_min) params.set("duration_min", filters.duration_min);
-    if (filters.duration_max) params.set("duration_max", filters.duration_max);
-    filters.actors.forEach((a) => params.append("actor_id", a.id.toString()));
-    if (currentCountry) params.set("current_country", currentCountry);
+    const params = watchlistReportParams(filters, page, currentCountry);
 
     setError(null);
     const resPromise = fetch(`/api/watchlist/report/?${params.toString()}`, {
@@ -273,10 +349,7 @@ export default function WatchlistPage() {
         return res.json();
       })
       .then((data) => {
-        if (
-          controller.signal.aborted ||
-          generation !== fetchGenerationRef.current
-        ) {
+        if (!valid()) {
           return;
         }
         // Handle array response for backwards compatibility or report wrapper
@@ -286,11 +359,12 @@ export default function WatchlistPage() {
         // A mutation can remove the final row of a page. Move to the last
         // valid page instead of stranding the user on an empty one.
         if (page > totalPages) {
-          setPage(totalPages);
+          transition(activeRef.current.filters, totalPages, true);
           return;
         }
         setItems(reportList);
-        setLoadedPosterPage(key);
+        setLoadedPosterPage(signature);
+        setLoadedCacheKey(key);
         setPaginationInfo({
           totalPages,
           hasNext: !!p.has_next,
@@ -312,10 +386,7 @@ export default function WatchlistPage() {
         });
       })
       .catch((err: Error) => {
-        if (
-          controller.signal.aborted ||
-          generation !== fetchGenerationRef.current
-        ) {
+        if (!valid()) {
           return;
         }
         setError(err.message || "Failed to load watchlist");
@@ -323,35 +394,28 @@ export default function WatchlistPage() {
         // erase what the user was looking at.
       })
       .finally(() => {
-        if (
-          !controller.signal.aborted &&
-          generation === fetchGenerationRef.current
-        ) {
+        if (valid()) {
           setLoading(false);
         }
       });
     return () => controller.abort();
-  }, [activePageKey, page, filters, currentCountry, refreshKey]);
+  }, [reportSignature, refreshKey, transition]);
 
   // Restore scroll position when a cached page is rendered immediately.
   useEffect(() => {
     if (restoredScrollRef.current) return;
     if (loading) return;
-    const key = JSON.stringify({ filters, page, country: currentCountry });
-    const cached = watchlistPageCache.get(key) as { scrollY: number } | undefined;
+    const cached = (loadedCacheKey ? watchlistPageCache.get(loadedCacheKey) : undefined) as { scrollY: number } | undefined;
     if (cached) {
       window.scrollTo(0, cached.scrollY || 0);
       restoredScrollRef.current = true;
     }
-  }, [loading, filters, page, currentCountry]);
+  }, [loading, loadedCacheKey]);
 
   // Persist scroll position for the cached entry on unmount.
   useEffect(() => {
     return () => {
-      watchlistPageCache.updateScroll(
-        watchlistCacheKeyRef.current,
-        window.scrollY
-      );
+      if (renderedCacheKeyRef.current) watchlistPageCache.updateScroll(renderedCacheKeyRef.current, window.scrollY);
     };
   }, []);
 
@@ -406,7 +470,10 @@ export default function WatchlistPage() {
   const revalidateWatchedMutation = () => {
     invalidateWatchlistCache();
     invalidateCatalogCache();
-    setRefreshKey((key) => key + 1);
+    if (!mountedRef.current) return;
+    invalidateRequest();
+    refreshRevisionRef.current += 1;
+    setRefreshKey(refreshRevisionRef.current);
   };
 
   const handleMarkWatched = async (tmdbId: number, contentType: "movie" | "series") => {
@@ -419,11 +486,11 @@ export default function WatchlistPage() {
       revalidateWatchedMutation();
     } catch (err) {
       // Preserve the previous rows; only report the failure.
-      setActionError(
+      if (mountedRef.current) setActionError(
         err instanceof Error ? err.message : "Failed to mark as watched"
       );
     } finally {
-      setPendingWatched(null);
+      if (mountedRef.current) setPendingWatched(null);
     }
   };
 
@@ -434,11 +501,11 @@ export default function WatchlistPage() {
       await unmarkMovieWatched(tmdbId, contentType);
       revalidateWatchedMutation();
     } catch (err) {
-      setActionError(
+      if (mountedRef.current) setActionError(
         err instanceof Error ? err.message : "Failed to unmark as watched"
       );
     } finally {
-      setPendingWatched(null);
+      if (mountedRef.current) setPendingWatched(null);
     }
   };
 
@@ -543,7 +610,7 @@ export default function WatchlistPage() {
           </p>
         </div>
       ) : (
-        <PosterInventory titles={posterTitles} active={loadedPosterPage === activePageKey}>
+        <PosterInventory titles={posterTitles} active={loadedPosterPage === reportSignature}>
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
             {items.map((row, idx) => {
               const movie = row.movie || {};
@@ -732,7 +799,7 @@ export default function WatchlistPage() {
             totalPages={paginationInfo.totalPages}
             hasNext={paginationInfo.hasNext}
             hasPrevious={paginationInfo.hasPrevious}
-            onPageChange={setPage}
+            onPageChange={handlePageChange}
           />
         </PosterInventory>
       )}
