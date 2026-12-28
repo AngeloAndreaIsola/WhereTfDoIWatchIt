@@ -1072,7 +1072,7 @@ class MappingRepository:
         return resolved
 
     def summaries_for_provider_content(self, observations) -> dict:
-        """Bulk mapping read: ``{(provider_id, pcid): (tmdb_id, confidence, match_method)}``.
+        """Bulk mapping read: ``{(provider_id, pcid): (tmdb_id, confidence, match_method, content_type)}``.
 
         Same keys and cross-match guards as ``trusted_for_provider_content``,
         carrying the provenance the unified catalogue's unofficial section
@@ -1092,7 +1092,7 @@ class MappingRepository:
         )
         return {
             (row.provider_id, row.provider_content_id): (
-                row.tmdb_id, row.confidence, row.match_method
+                row.tmdb_id, row.confidence, row.match_method, row.content_type
             )
             for row in rows
             if (row.provider_id, row.provider_content_id) in keys

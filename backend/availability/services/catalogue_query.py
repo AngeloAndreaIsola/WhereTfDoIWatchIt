@@ -40,6 +40,18 @@ from ..persistence.repositories import (
     MappingRepository,
     ProviderContentRepository,
 )
+from .normalize import normalize_content_type
+
+
+def _top_level_identity_type(value):
+    """Normalize only movie/series identities; children and unknowns do not resolve."""
+    try:
+        normalized = normalize_content_type(str(value or ""))
+    except (TypeError, ValueError):
+        return None
+    if normalized in (ContentType.MOVIE, ContentType.SERIES):
+        return normalized
+    return None
 
 
 def _upper_languages(values) -> list[str]:
@@ -177,6 +189,7 @@ class ProviderCatalogueQueryService:
         exclude_tmdb_ids: Optional[set[int]] = None,
         provider_categories: Optional[set[str]] = None,
         currently_available: Optional[bool] = True,
+        require_typed_mapping: bool = False,
     ) -> list[UnofficialCatalogueEntry]:
         """Unofficial catalogue entries for the unified catalogue read path.
 
@@ -192,7 +205,9 @@ class ProviderCatalogueQueryService:
         ``Provider`` categories and ``currently_available`` is tri-state
         (``None`` skips the availability filter — the legacy
         ``available=false`` answer); both default to the unified-catalogue
-        behaviour.
+        behaviour. When requested, ``require_typed_mapping`` admits only
+        mappings whose recognized top-level type matches the native
+        observation. Legacy callers retain the default resolution behavior.
 
         Local-only like every other method in this service: no source, HTTP
         client, or refresh module is reachable, and a stale row is answered
@@ -207,7 +222,10 @@ class ProviderCatalogueQueryService:
             provider_categories=provider_categories,
             currently_available=currently_available,
         )
-        return self._unofficial_entries(rows, exclude_tmdb_ids=exclude_tmdb_ids)
+        return self._unofficial_entries(
+            rows, exclude_tmdb_ids=exclude_tmdb_ids,
+            require_typed_mapping=require_typed_mapping,
+        )
 
     def list_for_tmdb(
         self,
@@ -232,7 +250,8 @@ class ProviderCatalogueQueryService:
         return self._unofficial_entries(rows)
 
     def _unofficial_entries(
-        self, rows, *, exclude_tmdb_ids: Optional[set[int]] = None
+        self, rows, *, exclude_tmdb_ids: Optional[set[int]] = None,
+        require_typed_mapping: bool = False,
     ) -> list[UnofficialCatalogueEntry]:
         """Assemble entries for evaluated rows in one bulk mapping query."""
         if not rows:
@@ -241,7 +260,16 @@ class ProviderCatalogueQueryService:
         entries = []
         for row in rows:
             key = (row.provider_id, row.provider_content_id)
-            tmdb_id, confidence, match_method = summaries.get(key, (None, None, ""))
+            tmdb_id, confidence, match_method, mapping_type = summaries.get(
+                key, (None, None, "", None)
+            )
+            if require_typed_mapping:
+                observation_type = _top_level_identity_type(row.content_type)
+                resolved_type = _top_level_identity_type(mapping_type)
+                if observation_type is None or resolved_type is None or observation_type != resolved_type:
+                    # An incompatible mapping contributes no canonical
+                    # attribution. Keep the native observation and provenance.
+                    tmdb_id, confidence, match_method = None, None, ""
             if tmdb_id is not None and exclude_tmdb_ids and tmdb_id in exclude_tmdb_ids:
                 continue
             metadata = row.metadata if isinstance(row.metadata, dict) else {}
