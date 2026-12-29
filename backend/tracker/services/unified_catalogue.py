@@ -144,6 +144,7 @@ def unofficial_catalogue_items(
         country=country or None,
         year_min=_digit(params.get("year_min")),
         year_max=_digit(params.get("year_max")),
+        require_typed_mapping=True,
     )
     if exclude_identities:
         entries = [
