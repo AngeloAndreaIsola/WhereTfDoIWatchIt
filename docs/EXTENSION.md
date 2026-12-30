@@ -24,6 +24,89 @@ npm run serve:mock   # http://mock-streaming.localhost:4173/
 
 Pages: `movie.html` (The Test Film, 2024, 12/60s = 20%), `episode.html` (Example Series, 2021, S02:E03), `no-video.html` (The Silent Test, 2025, no video element), and `index.html` (catalog). `mock-60s.mp4` is the shared 60-second source.
 
+## Watched progress (mock adapter only)
+
+This is a tested contract, not a finished feature. No popup, content script or background code uses it yet, so the packaged extension does not observe playback, show proposals or send watched events. The code is in `extension/src/watched_progress.ts` (pure evaluation) and `extension/src/watched_tracker.ts` (permission, session and user decisions).
+
+### Observation
+
+`PlaybackObservation` in `extension/src/types.ts` is one sample of the player:
+
+| Field | If missing or unclear |
+| --- | --- |
+| `adapterId`, `adapterVersion` | Always set by the adapter. |
+| `providerTitleId` | `null` when absent, malformed or when the page shows several. No progress and no proposal. |
+| `title` | No observation without a title or above 255 characters. Two titles under one provider id: no proposal. |
+| `mediaType` | `unknown` when absent or when the page metadata, path and episode label disagree. No progress and no proposal. |
+| `season`, `episode` | `null` for a film. For a series, both are required; otherwise there is no progress and no proposal. |
+| `positionSeconds` | No observation without a finite position of zero or more. |
+| `durationSeconds` | `null` when missing, zero, negative or infinite. That sample adds no played time. |
+| `observedAtMs` | Time of the sample, from the extension's clock. |
+| `sessionId` | Random id created by the extension. It survives a page reload as long as the caller keeps the same tracker. |
+
+A page with no video, several videos or a visible-advert marker (`data-testid="advert"`) gives no observation. An unknown page, a malformed page or an adapter exception also gives none, and the error does not reach the page.
+
+### Threshold
+
+A title is proposed as watched when at least `WATCHED_THRESHOLD` (0.9, or 90 percent) of its duration was actually played. The position alone never counts.
+
+- Time counts between two neighbouring samples of the same title when the position moved forward no faster than 2.1x real time and the samples are at most 30 seconds apart. Pauses, larger seeks and longer gaps add nothing. A skip small enough to look like fast playback cannot be told apart and does count.
+- Replayed parts count once.
+- The longest duration seen is taken as the title's duration, and only time played against it (within one second) counts. Shorter adverts and growing live durations therefore add nothing.
+- Titles shorter than 120 seconds are never proposed, because they are more likely adverts or trailers. The 60-second fixture video therefore never produces a proposal; the tests set a longer duration.
+
+The event key is built from adapter id, media type, provider title id, season, episode and session id. Duplicates and out-of-order samples do not change the result, and the same viewing always has the same key. A film and a series with the same number have different keys.
+
+### Confirm, reject and undo
+
+A proposal changes nothing until the user decides:
+
+- **Confirm** returns an event with `action: "watched"`.
+- **Reject** drops the proposal. It does not come back in the same session.
+- **Undo** of a confirmation returns the same event with `action: "retracted"` and the same key. The title is not proposed again in that session. Undo is available only while the session is in memory; later changes belong in the app.
+
+### Privacy
+
+- Every sample and decision first checks the enabled adapter, the recorded opt-in and the browser's host permission. If one is missing, the page is not read and everything held is deleted.
+- `stop()` deletes everything at once and cancels a check in progress. The code that connects the tracker must call it from `chrome.permissions.onRemoved`, on opt-out and when the tab closes.
+- Observations contain only the fields above: no URL, history or other page text.
+- Data is held in memory only, never in extension storage. A title's observations are deleted when the user decides; the decision itself, with the confirmed proposal for undo, is kept for the session. Everything is deleted on `stop()`, or at the first call made more than four hours after the last observation. There is no timer, so idle data can stay in memory until that call or until the extension context ends. At most 5,000 observations are kept.
+
+### Sending: backend follow-up
+
+Nothing is sent. The payload for a future endpoint is the `WatchedEvent` returned by confirm and undo:
+
+```json
+{
+  "action": "watched",
+  "eventKey": "[\"mock-streaming-adapter\",\"tv\",\"1001\",2,3,\"<session id>\"]",
+  "adapterId": "mock-streaming-adapter",
+  "adapterVersion": "1",
+  "providerTitleId": "1001",
+  "title": "Example Series",
+  "mediaType": "tv",
+  "season": 2,
+  "episode": 3,
+  "durationSeconds": 2820,
+  "playedSeconds": 2600,
+  "sessionId": "<session id>"
+}
+```
+
+`POST /api/extension/titles/ingest` cannot accept it: it requires a source URL, has no field for an event key, action or provider title id, and creates a new record on every call. The backend would need:
+
+1. A separate endpoint and capability scope for watched events.
+2. A unique constraint on user and event key, so that repeats are ignored.
+3. A retraction that undoes only the watched entry created by the same key, including when it arrives first or twice.
+4. Conservative matching from provider title id to a canonical title, with user confirmation when it is ambiguous.
+
+### Missing before a real site can be supported
+
+- The backend work above, and a retry rule for events that could not be delivered.
+- A user interface for proposals and undo, and code that samples the player and calls `stop()`. Sampling must be at most 30 seconds apart, also in background tabs.
+- A session that survives a service worker restart, if the tracker runs there.
+- A reviewed adapter per site: stable title ids, advert and live detection, and page changes without a reload.
+- An owner decision on each site's terms and its new host permission, followed by real-browser verification.
 
 ## Local app connection
 
