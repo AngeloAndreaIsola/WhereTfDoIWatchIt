@@ -2116,6 +2116,30 @@ export async function unmarkMovieWatched(
   return res.json();
 }
 
+export interface SetRatingResponse {
+  message: string;
+  /** Null when a rating was cleared for a title without any personal data. */
+  user_data: UserMovieData | null;
+}
+
+/** Set (1 to 10) or clear (null) the viewer's rating; watched state is untouched. */
+export async function setPersonalRating(
+  tmdbId: number,
+  rating: number | null,
+  contentType: "movie" | "series"
+): Promise<SetRatingResponse> {
+  const res = await fetch(`/api/rating/${tmdbId}/?content_type=${contentType}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ rating }),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new HttpWriteError(body.error ?? `Failed to save rating (${res.status})`, res.status);
+  }
+  return res.json();
+}
+
 export async function removeWatchlistItem(
   tmdbId: number,
   contentType?: "movie" | "series"

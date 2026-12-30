@@ -11,6 +11,7 @@ import AvailabilityState from "@/components/AvailabilityState";
 import SourceReportedOffers from "@/components/SourceReportedOffers";
 import LastKnownOffers from "@/components/LastKnownOffers";
 import CastList from "@/components/CastList";
+import RatingEditor, { useRatedUserData } from "@/components/RatingEditor";
 import type { PrimeOffer, PrimeSeriesResponse, UnofficialMovieOffer } from "@/lib/api";
 import { invalidateCatalogCache, invalidateWatchlistCache } from "@/lib/navigationCache";
 import { isAccessibleEntitlementOffer } from "@/lib/entitlement";
@@ -97,6 +98,7 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
   // episode rows can never be rendered for a different title/season/market.
   const [scopedData, setScopedData] = useState<ScopedSeriesData | null>(null);
   const data = scopedData?.data ?? null;
+  const { userData, recordRating } = useRatedUserData(tmdbId, data?.user_data);
   const loadedScope = scopedData?.scope ?? null;
   const [preferences, setPreferences] = useState<{ audio_languages: string[]; subtitle_languages: string[] }>({
     audio_languages: [],
@@ -673,19 +675,23 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
                 )}
 
                 {/* User Data & History */}
-                {data.user_data && (
+                {userData?.is_watched && (
                   <div className="mt-3 flex flex-wrap items-center gap-3 text-xs">
-                    {data.user_data.is_watched && (
-                      <span className="rounded-full bg-emerald-100 px-3 py-1 font-semibold text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300">
-                        ✓ Watched
-                      </span>
-                    )}
-                    {data.user_data.rating != null && (
-                      <span className="rounded-full bg-amber-100 px-3 py-1 font-semibold text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">
-                        ★ Rating: {data.user_data.rating} / 10
-                      </span>
-                    )}
+                    <span className="rounded-full bg-emerald-100 px-3 py-1 font-semibold text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300">
+                      ✓ Watched
+                    </span>
                   </div>
+                )}
+
+                {/* Rating needs a local title; search-only pages have no id */}
+                {data.series.id != null && (
+                  <RatingEditor
+                    key={tmdbId}
+                    tmdbId={tmdbId}
+                    contentType="series"
+                    rating={userData?.rating}
+                    onSaved={recordRating}
+                  />
                 )}
 
                 {/* Manual Watchlist / Watched Management Buttons */}
@@ -706,7 +712,7 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
                     </button>
                   )}
 
-                  {data.user_data?.is_watched ? (
+                  {userData?.is_watched ? (
                     <button
                       onClick={handleUnmarkWatched}
                       className="px-4 py-2 text-sm font-medium rounded-lg border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-800/30 transition-colors"
@@ -727,9 +733,9 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
                 )}
 
                 {/* Review if present */}
-                {data.user_data?.review && (
+                {userData?.review && (
                   <div className="mt-3 rounded-lg border border-gray-100 bg-gray-50 p-3 text-xs italic text-gray-700 dark:border-gray-700 dark:bg-gray-700/50 dark:text-gray-300">
-                    &ldquo;{data.user_data.review}&rdquo;
+                    &ldquo;{userData.review}&rdquo;
                   </div>
                 )}
 
