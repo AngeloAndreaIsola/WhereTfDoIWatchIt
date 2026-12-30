@@ -1,5 +1,7 @@
 # Delegation Plan
 
+> **Historical notice:** this document is historical. Jules is no longer available, and no task in it is an active assignment. The delegated worker sections below reflect a past working arrangement only.
+
 This document tracks side-feature work that can be delegated to Jules/Codex Cloud/Devin while main development continues in Claude Code connected to Omniroute.
 
 ## Working model
@@ -29,9 +31,9 @@ Before assigning new work, rebase it on latest `master`, inspect the current cod
 
 ---
 
-# Active delegation queue (as of 2026-08-21)
+# Historical delegation queue (2026-08-21)
 
-> This is the current set of delegatable work. Everything below the **"Historical file restrictions"** heading (Tasks 7–15) is retained as history only.
+> Tasks 16–21 were proposals as of 2026-08-21. The batch suggestions below are historical. Tasks 7–15 were already complete.
 > The core integration path — **Prime MVP hardening (CC-1..CC-3 in `docs/PRIME_MVP_HARDENING.md`)** and **editable preferences end-to-end** — stays with Claude Code + Omniroute and is **not** delegated.
 
 **Context:** Phases 0–4 plus a Prime Video MVP are merged. Product direction is **Prime-first**: extend the Prime path; keep watchlist/subscriptions/multi-provider working but secondary; delete nothing.
@@ -468,7 +470,7 @@ Those restrictions are no longer active because Task 4 has merged.
 
 ---
 
-# Delegation queue
+# Historical delegation queue — completed Tasks 7–15
 
 ## Task 7 — Frontend app shell, report page integration, and smoke tests
 
@@ -1357,7 +1359,7 @@ These avoided Task 4 backend files:
 
 ---
 
-# Delegation quality checklist
+# Historical delegation quality checklist
 
 Before sending a Jules task, confirm:
 
@@ -1370,7 +1372,7 @@ Before sending a Jules task, confirm:
 - The task is big enough to justify one of the daily task slots.
 - The task does not overlap another parallel task's files.
 
-# Main-development rule
+# Historical main-development rule
 
 Use Claude Code + Omniroute for the core integration path:
 

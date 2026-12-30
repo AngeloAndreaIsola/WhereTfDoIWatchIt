@@ -8,7 +8,14 @@ Apply claude-roast skill to every response and show prompt score.
 
 ## Project status
 
-Phase 0 (docker-compose scaffold) and Phase 1 (data model + admin) complete. Read `docs/SPEC.md` (product spec) and `docs/PLAN.md` (build plan) for behavior and phases. Stack is running — see "Stack & commands" for docker-compose usage.
+Active development on `master`. See `docs/SPEC.md` (product spec) and `docs/PLAN.md` (build plan) for behavior and phases — those documents are authoritative; this file intentionally avoids a phase list that can go stale.
+
+Code layout:
+- Backend: Django + DRF. The Django backend uses PostgreSQL and serves the Next.js frontend through its API. Models: `backend/tracker/models.py` and `backend/availability/models.py`; business logic: `backend/tracker/services/`; API views: `backend/tracker/views.py`, `backend/tracker/api_v2.py` and the other view modules in `backend/tracker/`.
+- Frontend: Next.js + Tailwind App Router under `frontend/app/` (home, `movie/`, `tv/`, `watch/`, `catalog/`, `watchlist/`, `watched/`, `subscriptions/`, `preferences/`).
+- Browser extension under `extension/` (manifest, popup, scripts, src, tests).
+
+See "Stack & commands" for how to start the development stack.
 
 ## Product (from SPEC.md)
 
@@ -37,11 +44,11 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml exec backend pyth
 
 Frontend: http://localhost:3001 — backend health: http://localhost:8000/api/health/ — admin: http://localhost:8000/admin/
 
-## Architecture (planned, from PLAN.md)
+## Architecture (from PLAN.md)
 
-Two services: a Next.js frontend and a Django backend sharing one Postgres. Flow per movie: TMDb search API maps title → `tmdb_id`, then the Streaming Availability API (movieofthenight via RapidAPI) returns availability across all countries in one request. Results are cached in Postgres and refreshed when stale.
+The Next.js frontend calls the Django API. Title search uses TMDb for matching. Availability requests read reconciled offers from PostgreSQL. Background workers process queued title refreshes, check for stale data and refresh provider catalogues. The Streaming Availability API (movieofthenight via RapidAPI) is one source; its client can fetch multiple countries in one request per TMDb ID.
 
-Phase 1 complete: eight core models implemented in `backend/tracker/models.py` (`Movie`, `Region`, `Availability`, `LanguageInfo`, `LanguageEntry`, `Subscription`, `Preference`, `WatchlistItem`). Django admin registered with `LanguageInfo` inline for manual data entry. Streaming catalogs are per-region, so availability attaches to provider+country pair, not bare country.
+Backend models live in `backend/tracker/models.py` and `backend/availability/models.py`; Django admin handles manual `LanguageInfo` entry. Streaming catalogs are per-region, so availability attaches to provider+country pair, not bare country.
 
 ## Critical constraints
 
