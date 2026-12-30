@@ -37,6 +37,8 @@ Repository records from the same period show `omniroute/ag-gemini-3.8-flash-tier
 2. Send one trivial prompt to each route you intend to use. Record the requested model and the model that actually answered.
 3. Treat null quota as unknown, not as available.
 
+The full procedure, task requirements and matching rules are in [OMNIROUTE_INVENTORY_BRIEF.md](./OMNIROUTE_INVENTORY_BRIEF.md).
+
 **Lane admission:**
 
 | Tier | Work | Admit when |
