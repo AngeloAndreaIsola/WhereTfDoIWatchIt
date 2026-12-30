@@ -1,32 +1,52 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { HttpWriteError, setPersonalRating, type UserMovieData } from "@/lib/api";
 import { invalidateCatalogCache, invalidateWatchlistCache } from "@/lib/navigationCache";
 
 const SCORES = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
-/**
- * The viewer's data to show for a title: what the page loaded, or the last
- * rating answer when that is newer. A detail request started before a save can
- * land after it, and must not bring the old rating back.
- */
-export function useRatedUserData(tmdbId: number, loaded: UserMovieData | null | undefined) {
+export function useMountedRef() {
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  return mounted;
+}
+
+// Keep the server's fractional seconds (Date.parse truncates to milliseconds).
+function version(date = "") {
+  const micros = date.match(/\.(\d+)/)?.[1].padEnd(6, "0").slice(3, 6) ?? "0";
+  return (Date.parse(date) || 0) * 1000 + Number(micros);
+}
+
+// Lives above the keyed detail view so an A → B → A visit shares A's save sequence.
+export function useRatedUserData(tmdbId: number, kind: "movie" | "series") {
+  const mounted = useMountedRef();
+  const sequence = useRef<Record<number, number>>({});
   const [saved, setSaved] = useState<Record<number, UserMovieData>>({});
-  const answer = saved[tmdbId];
-  const loadedIsNewer =
-    !!loaded && !!answer &&
-    Date.parse(loaded.updated_at ?? "") > Date.parse(answer.updated_at ?? "");
-  const userData = answer && !loadedIsNewer ? answer : loaded;
+  const record = useCallback((result: UserMovieData | null | undefined, write = false) => {
+    if (!mounted.current || (!write && !result)) return;
+    setSaved((prev) => {
+      const current = prev[tmdbId];
+      const next = result ?? { is_watched: false, rating: null, updated_at: current?.updated_at };
+      const diff = version(next.updated_at) - version(current?.updated_at);
+      if (current && (diff < 0 || (!write && diff === 0))) return prev;
+      return { ...prev, [tmdbId]: next };
+    });
+  }, [mounted, tmdbId]);
 
-  // Keyed by the title that was rated, which may no longer be the one on screen.
-  const recordRating = (ratedTmdbId: number, result: UserMovieData | null) =>
-    setSaved((prev) => ({
-      ...prev,
-      [ratedTmdbId]: result ?? { is_watched: false, rating: null, updated_at: userData?.updated_at },
-    }));
-
-  return { userData, recordRating };
+  const saveRating = async (rating: number | null) => {
+    const request = (sequence.current[tmdbId] ?? 0) + 1;
+    sequence.current[tmdbId] = request;
+    const { user_data } = await setPersonalRating(tmdbId, rating, kind);
+    invalidateCatalogCache();
+    invalidateWatchlistCache();
+    if (sequence.current[tmdbId] === request) record(user_data, true);
+    return user_data;
+  };
+  return { userData: saved[tmdbId], record, saveRating };
 }
 
 function errorMessage(error: unknown): string {
@@ -40,14 +60,13 @@ function errorMessage(error: unknown): string {
 }
 
 interface RatingEditorProps {
-  tmdbId: number;
-  contentType: "movie" | "series";
   rating: number | null | undefined;
-  onSaved: (tmdbId: number, userData: UserMovieData | null) => void;
+  saveRating: (rating: number | null) => Promise<UserMovieData | null>;
 }
 
 /** Sets or clears the viewer's own rating. Render with a `key` per title. */
-export default function RatingEditor({ tmdbId, contentType, rating, onSaved }: RatingEditorProps) {
+export default function RatingEditor({ rating, saveRating }: RatingEditorProps) {
+  const mounted = useMountedRef();
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -61,17 +80,16 @@ export default function RatingEditor({ tmdbId, contentType, rating, onSaved }: R
     setError(null);
     setStatus("Saving your rating…");
     try {
-      const { user_data } = await setPersonalRating(tmdbId, next, contentType);
-      onSaved(tmdbId, user_data);
-      invalidateCatalogCache();
-      invalidateWatchlistCache();
+      const user_data = await saveRating(next);
+      if (!mounted.current) return;
       setStatus(user_data?.rating != null ? "Your rating was saved." : "Your rating was cleared.");
     } catch (err) {
+      if (!mounted.current) return;
       setStatus("");
       setError(errorMessage(err));
     } finally {
       savingRef.current = false;
-      setSaving(false);
+      if (mounted.current) setSaving(false);
     }
   };
 
@@ -82,11 +100,11 @@ export default function RatingEditor({ tmdbId, contentType, rating, onSaved }: R
     "border-gray-300 text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-700";
 
   return (
-    <div role="group" aria-label="Your personal rating, out of 10" aria-busy={saving} className="mt-3">
+    <div role="group" aria-label="Your personal rating, out of 10" className="mt-3">
       <p className="text-sm font-semibold text-gray-900 dark:text-gray-100">
         {rating != null ? `Your rating: ${rating} / 10` : "Your rating: not rated (out of 10)"}
       </p>
-      <div className="mt-1.5 flex flex-wrap gap-1.5">
+      <div aria-busy={saving} className="mt-1.5 flex flex-wrap gap-1.5">
         {SCORES.map((score) => (
           <button
             key={score}

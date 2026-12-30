@@ -12,7 +12,7 @@ import AvailabilityState from "@/components/AvailabilityState";
 import SourceReportedOffers from "@/components/SourceReportedOffers";
 import LastKnownOffers from "@/components/LastKnownOffers";
 import CastList from "@/components/CastList";
-import RatingEditor, { useRatedUserData } from "@/components/RatingEditor";
+import RatingEditor, { useMountedRef, useRatedUserData } from "@/components/RatingEditor";
 import type { LinkTmdbResponse, PrimeOffer, PrimeMovieResponse, UnofficialMovieOffer } from "@/lib/api";
 import {
   addToWatchlist,
@@ -39,11 +39,21 @@ const AVAILABILITY_POLL_TIMEOUT_MS = 60000;
 
 export default function MovieDetailPage({ params }: MovieDetailPageProps) {
   const tmdbId = parseInt(params.tmdb_id, 10);
+  const viewer = useRatedUserData(tmdbId, "movie");
+  return <MovieDetail key={tmdbId} tmdbId={tmdbId} {...viewer} />;
+}
+
+function MovieDetail({ tmdbId, userData, record, saveRating }: { tmdbId: number } & ReturnType<typeof useRatedUserData>) {
+  const mounted = useMountedRef();
   const router = useRouter();
   const { currentCountry } = useCurrentLocation();
   const [data, setData] = useState<PrimeMovieResponse | null>(null);
   const moviePk = data?.movie.id;
-  const { userData, recordRating } = useRatedUserData(tmdbId, data?.user_data);
+  const acceptDetail = useCallback((detail: PrimeMovieResponse) => {
+    if (!mounted.current || detail.movie.tmdb_id !== tmdbId) return;
+    setData(detail);
+    record(detail.user_data);
+  }, [mounted, record, tmdbId]);
   const [preferences, setPreferences] = useState<{ audio_languages: string[]; subtitle_languages: string[] }>({
     audio_languages: [],
     subtitle_languages: [],
@@ -118,7 +128,7 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
     )
       .then(({ data, offersError }) => {
         if (!cancelled) {
-          setData(data);
+          acceptDetail(data);
           setError(offersError);
           setLoading(false);
         }
@@ -146,7 +156,7 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
     return () => {
       cancelled = true;
     };
-  }, [tmdbId, currentCountry]);
+  }, [tmdbId, currentCountry, acceptDetail]);
 
   // The backend queues an async refresh when the detail page is opened (and
   // again on the manual "Refresh availability" button); the worker drains it
@@ -183,7 +193,7 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
       fetchPrimeMovieOffers(tmdbId, currentCountry)
         .then((d) => {
           if (cancelled) return;
-          setData(d);
+          acceptDetail(d);
           setError(null);
           if (!d.refresh_pending && refreshing) {
             // Manual refresh settled: re-enable the button, surfacing a
@@ -202,7 +212,7 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
       cancelled = true;
       clearInterval(id);
     };
-  }, [shouldPoll, refreshing, pollTimedOut, tmdbId, currentCountry]);
+  }, [shouldPoll, refreshing, pollTimedOut, tmdbId, currentCountry, acceptDetail]);
 
   const posterUrl = data?.movie?.poster_path
     ? `https://image.tmdb.org/t/p/w500${data.movie.poster_path}`
@@ -240,14 +250,16 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
   );
 
   const reloadMovie = useCallback(() => {
+    if (!mounted.current) return;
     setPollTimedOut(false);
     fetchPrimeMovieOffers(tmdbId, currentCountry)
       .then((d) => {
-        setData(d);
+        if (!mounted.current) return;
+        acceptDetail(d);
         setError(null);
       })
       .catch(() => {});
-  }, [tmdbId, currentCountry]);
+  }, [tmdbId, currentCountry, mounted, acceptDetail]);
 
   // Enqueue an explicit refresh and let the poll effect above watch the
   // queue settle; existing offers stay on screen until new ones land.
@@ -302,10 +314,11 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
       const result = await markMovieWatched(tmdbId, {
         watched_date: new Date().toISOString().split('T')[0],
       }, "movie");
-      setData((prev) => prev ? { ...prev, user_data: result.user_data ?? { is_watched: true } } : prev);
-      reloadMovie();
       invalidateCatalogCache();
       invalidateWatchlistCache();
+      if (!mounted.current) return;
+      record(result.user_data ?? { ...userData, is_watched: true }, true);
+      reloadMovie();
     } catch {
       setMutationError(data?.movie.id == null
         ? "Could not mark as watched. Search for this title again and retry."
@@ -317,10 +330,11 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
     setMutationError(null);
     try {
       const result = await unmarkMovieWatched(tmdbId, "movie");
-      setData((prev) => prev ? { ...prev, user_data: result.user_data ?? { ...(prev.user_data ?? {}), is_watched: false } } : prev);
-      reloadMovie();
       invalidateCatalogCache();
       invalidateWatchlistCache();
+      if (!mounted.current) return;
+      record(result.user_data ?? { ...userData, is_watched: false }, true);
+      reloadMovie();
     } catch {
       setMutationError("Could not unmark as watched. Try again.");
     }
@@ -379,7 +393,7 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
       )}
 
       {/* Content */}
-      {!loading && data && (
+      {!loading && data?.movie.tmdb_id === tmdbId && (
         <div className="space-y-8">
           {/* Header Card with Poster, Title, User Data, and Watch Button */}
           <div className="relative flex flex-col gap-6 rounded-2xl border border-gray-200 bg-white p-6 shadow-xs sm:flex-row dark:border-gray-700 dark:bg-gray-800">
@@ -487,11 +501,8 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
               {/* Rating needs a local title; search-only pages have no id */}
               {moviePk != null && (
                 <RatingEditor
-                  key={tmdbId}
-                  tmdbId={tmdbId}
-                  contentType="movie"
                   rating={userData?.rating}
-                  onSaved={recordRating}
+                  saveRating={saveRating}
                 />
               )}
 
