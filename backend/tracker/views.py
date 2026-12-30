@@ -672,7 +672,7 @@ def subscription_market_selection(request, provider_slug: str, billing_country: 
 
 @api_view(["GET"])
 def providers_list(request):
-    """List canonical providers catalog with subscription state for user_id=1.
+    """List canonical providers catalog with subscription state for the viewer.
 
     Also carries every operational field the square source cards render (last
     run, available items, refresh target, refreshing state) so the page can
@@ -1009,13 +1009,13 @@ def provider_refresh(request, slug: str):
 
 @api_view(["GET", "POST"])
 def subscriptions_list_create(request):
-    """List or create user subscriptions (single-user, user_id=1)."""
+    """List or create the viewer's subscriptions."""
     from .services.entitlement_selections import viewer_id
 
     user = viewer_id(request)
     if request.method == "GET":
         subs = Subscription.objects.filter(user_id=user).order_by("id")
-        return Response(SubscriptionSerializer(subs, many=True).data)
+        return Response(SubscriptionSerializer(subs, many=True, context={"viewer_id": user}).data)
 
     serializer = SubscriptionSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
@@ -1043,7 +1043,10 @@ def subscriptions_list_create(request):
             sub.access_mode = access_mode
             sub.save(update_fields=["access_mode"])
 
-    return Response(SubscriptionSerializer(sub).data, status=status.HTTP_201_CREATED)
+    return Response(
+        SubscriptionSerializer(sub, context={"viewer_id": user}).data,
+        status=status.HTTP_201_CREATED,
+    )
 
 
 from urllib.parse import urlparse
@@ -1125,8 +1128,9 @@ def scraper_import_url(request):
     provider.save()
 
     # Automatically subscribe/register user to this small provider source
+    user = viewer_id(request)
     Subscription.objects.get_or_create(
-        user_id=1,
+        user_id=user,
         provider=provider,
         defaults={"name": provider.name},
     )
@@ -1156,7 +1160,7 @@ def scraper_import_url(request):
 
     return Response({
         "imported_url": url,
-        "provider": ProviderSerializer(provider).data,
+        "provider": ProviderSerializer(provider, context={"viewer_id": user}).data,
         "query": query,
         "count": len(results),
         "results": results,
@@ -1295,9 +1299,10 @@ def scraper_unresolved(request):
 
     # Review is a read-only projection of saved observations. Opening this
     # list must never perform an implicit TMDb search (or change a mapping).
+    user = viewer_id(request)
     out = []
     for mapping in unresolved:
-        data = ScrapedContentMappingSerializer(mapping).data
+        data = ScrapedContentMappingSerializer(mapping, context={"viewer_id": user}).data
         data.update(stored_review(mapping))
         out.append(data)
 
@@ -1354,7 +1359,9 @@ def scraper_confirm_match(request):
                                   expected_updated_at=data.get("expected_updated_at"))
     except ManualReviewBlocked as exc:
         return Response(exc.payload(), status=exc.status)
-    return Response(ScrapedContentMappingSerializer(mapping).data)
+    return Response(ScrapedContentMappingSerializer(
+        mapping, context={"viewer_id": viewer_id(request)},
+    ).data)
 
 
 @api_view(["DELETE"])
@@ -1373,20 +1380,21 @@ def subscription_detail(request, pk: int):
 
 @api_view(["GET", "PUT"])
 def preferences(request):
-    """Read or update user preferences (single-user, user_id=1).
+    """Read or update the viewer's preferences.
 
     In v0 the source of truth is server-side (settings.DEFAULT_PREFERENCE).
     On GET, if no Preference row exists, returns the hardcoded defaults
     via resolve_preferences() instead of creating an empty row.
     """
     from .services.preferences import resolve_preferences
+    user = viewer_id(request)
     if request.method == "GET":
-        pref_dict = resolve_preferences(user_id=1)
+        pref_dict = resolve_preferences(user_id=user)
         return Response(pref_dict)
     # PUT — update an existing or new preference row
-    pref_dict = resolve_preferences(user_id=1)
+    pref_dict = resolve_preferences(user_id=user)
     preference, _ = Preference.objects.get_or_create(
-        user_id=1,
+        user_id=user,
         defaults=pref_dict,
     )
     if pref_dict["audio_languages"] != list(preference.audio_languages) or \
@@ -1409,11 +1417,12 @@ def preferences(request):
 @parser_classes([MultiPartParser])
 def watchlist(request):
     """List or import watchlist items."""
+    user = viewer_id(request)
     if request.method == "GET":
         try:
             items = (
                 WatchlistItem.objects.select_related("movie")
-                .filter(user_id=1, movie__is_quarantined=False)
+                .filter(user_id=user, movie__is_quarantined=False)
                 .order_by("-added_at")
             )
             return Response(WatchlistItemSerializer(items, many=True).data)
@@ -1433,7 +1442,7 @@ def watchlist(request):
             return Response({"error": str(exc)}, status=400)
     else:
         rows = parse_file_or_zip(file_bytes, filename=filename)
-    result = import_rows(rows)
+    result = import_rows(rows, user_id=user)
     return Response(
         {
             "resolved": WatchlistItemSerializer(result.resolved, many=True).data,
@@ -1450,19 +1459,19 @@ def watchlist(request):
 @require_GET
 def export_watchlist(request):
     """Download the watchlist as a canonical WhereTfDoIWatchIt CSV backup."""
-    return csv_response(FILENAME_WATCHLIST, watchlist_export_rows(user_id=1))
+    return csv_response(FILENAME_WATCHLIST, watchlist_export_rows(user_id=viewer_id(request)))
 
 
 @require_GET
 def export_watched(request):
     """Download explicitly watched movies as a canonical CSV backup."""
-    return csv_response(FILENAME_WATCHED, watched_export_rows(user_id=1))
+    return csv_response(FILENAME_WATCHED, watched_export_rows(user_id=viewer_id(request)))
 
 
 @require_GET
 def export_combined(request):
     """Download watchlist and watched movies in one canonical CSV backup."""
-    return csv_response(FILENAME_BOTH, combined_export_rows(user_id=1))
+    return csv_response(FILENAME_BOTH, combined_export_rows(user_id=viewer_id(request)))
 
 
 @api_view(["POST"])
@@ -1506,6 +1515,7 @@ def watchlist_resolve(request):
             seen_ids.add(identity)
             unique_selections.append(item)
 
+    user = viewer_id(request)
     watchlist_items = []
     created_count = 0
     for sel in unique_selections:
@@ -1527,7 +1537,7 @@ def watchlist_resolve(request):
         # resolving an ambiguous import for a manually-added title must not
         # create a second row. Provenance of the first entry is preserved.
         item, item_created = get_or_create_watchlist_membership(
-            movie, user_id=1, source="letterboxd_resolved"
+            movie, user_id=user, source="letterboxd_resolved"
         )
         if item_created:
             created_count += 1
@@ -2064,7 +2074,7 @@ def movie_language_info(request, tmdb_id: int):
 
 @api_view(["POST"])
 def watchlist_refresh(request):
-    """Trigger budgeted watchlist availability refresh (user_id=1)."""
+    """Trigger budgeted availability refresh of the viewer's watchlist."""
     data = request.data if isinstance(request.data, dict) else {}
     budget_raw = data.get("budget", 10)
 
@@ -2086,7 +2096,7 @@ def watchlist_refresh(request):
             status=status.HTTP_400_BAD_REQUEST,
         )
 
-    summary = process_watchlist_refresh(budget=budget_raw, user_id=1)
+    summary = process_watchlist_refresh(budget=budget_raw, user_id=viewer_id(request))
 
     if summary.get("rate_limited"):
         return Response(summary, status=status.HTTP_429_TOO_MANY_REQUESTS)
@@ -2122,7 +2132,8 @@ def watchlist_refresh_explicit(request):
     toward the status endpoint's progress, while earlier refreshes never do.
     """
     started_at = timezone.now()
-    result = request_watchlist_refresh(user_id=1, country=_active_country(request))
+    user = viewer_id(request)
+    result = request_watchlist_refresh(user_id=user, country=_active_country(request))
 
     if result["total_watchlist"] and not result["queued"]:
         # request_watchlist_refresh swallows enqueue failures (same contract
@@ -2137,7 +2148,7 @@ def watchlist_refresh_explicit(request):
     # attributed to it. ``/api/availability/refreshes/`` already does this; the
     # explicit watchlist path did not, which is why an explicit "Refresh all"
     # left 601 RefreshRequests whose batch had no AvailabilityRefresh row.
-    movie_ids = _watchlist_movie_ids()
+    movie_ids = _watchlist_movie_ids(user)
     refresh = record_run(
         AvailabilityRefreshType.WATCHLIST,
         batch=result.get("batch"),
@@ -2220,7 +2231,9 @@ def watchlist_refresh_status(request):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-    watchlist_movie_ids = WatchlistItem.objects.filter(user_id=1).values("movie_id")
+    watchlist_movie_ids = WatchlistItem.objects.filter(
+        user_id=viewer_id(request)
+    ).values("movie_id")
     # No ``source`` filter: a run owns one row per (title, source), and this
     # endpoint must aggregate all of them — the legacy ``source=""`` rows and
     # every explicit slug alike.
@@ -2353,9 +2366,9 @@ def watchlist_refresh_status(request):
 # --- source-first availability observability ------------------------------
 
 
-def _watchlist_movie_ids() -> list[int]:
+def _watchlist_movie_ids(user: int) -> list[int]:
     return list(
-        WatchlistItem.objects.filter(user_id=1).values_list("movie_id", flat=True)
+        WatchlistItem.objects.filter(user_id=user).values_list("movie_id", flat=True)
     )
 
 
@@ -2446,11 +2459,12 @@ def availability_report(request):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-    movie_ids = _watchlist_movie_ids()
+    user = viewer_id(request)
+    movie_ids = _watchlist_movie_ids(user)
     country = (
         request.GET.get("current_country")
         or request.GET.get("country")
-        or resolve_preferences(user_id=1).get("current_country")
+        or resolve_preferences(user_id=user).get("current_country")
         or None
     )
     summary = build_run_summary(movie_ids, batch=batch_id, country=country)
@@ -2533,7 +2547,7 @@ def availability_title_report(request, tmdb_id: int):
     access_country = (
         request.query_params.get("current_country")
         or request.query_params.get("country")
-        or resolve_preferences(user_id=1).get("current_country")
+        or resolve_preferences(user_id=viewer_id(request)).get("current_country")
         or ""
     )
     report = title_source_report([movie.pk], country=str(access_country).upper() if access_country else None).get(movie.pk, {})
@@ -2570,7 +2584,7 @@ def availability_refresh_list(request):
     lifecycle; see ``refresh_lifecycle.AvailabilityRefreshLifecycle``.
     """
     runs = AvailabilityRefresh.objects.all()[:20]
-    movie_ids = _watchlist_movie_ids()
+    movie_ids = _watchlist_movie_ids(viewer_id(request))
     current = active_refresh()
     return Response(
         {
@@ -2590,7 +2604,7 @@ def availability_refresh_detail(request, pk: int):
             {"error": "refresh not found"}, status=status.HTTP_404_NOT_FOUND
         )
     return Response(
-        _serialize_refresh(refresh, _watchlist_movie_ids()),
+        _serialize_refresh(refresh, _watchlist_movie_ids(viewer_id(request))),
         status=status.HTTP_200_OK,
     )
 
@@ -2606,7 +2620,8 @@ def availability_refresh_start(request):
     from the id rather than losing the run.
     """
     started_at = timezone.now()
-    result = request_watchlist_refresh(user_id=1, country=_active_country(request))
+    user = viewer_id(request)
+    result = request_watchlist_refresh(user_id=user, country=_active_country(request))
 
     if result["total_watchlist"] and not result["queued"]:
         return Response(
@@ -2616,7 +2631,7 @@ def availability_refresh_start(request):
 
     stale_catalogue = stale_catalogue_sources()
 
-    movie_ids = _watchlist_movie_ids()
+    movie_ids = _watchlist_movie_ids(user)
     # The run's frozen policy is the union of sources it may consult across
     # its titles — the same set the enqueue just decided from. Note this is
     # `title_level_source_slugs()`, not the role set: a catalogue-driven
@@ -2933,7 +2948,7 @@ def _prime_title_metadata(item: Movie, user: int) -> dict:
     user_data = UserMovieData.objects.filter(user_id=user, movie=item).first()
     watch_events = MovieWatchEvent.objects.filter(user_id=user, movie=item).order_by("-watched_date", "-created_at")
     payload = {
-        item.content_type: MovieDetailSerializer(item).data,
+        item.content_type: MovieDetailSerializer(item, context={"viewer_id": user}).data,
         "user_data": UserMovieDataSerializer(user_data).data if user_data else None,
         "is_in_watchlist": WatchlistItem.objects.filter(user_id=user, movie=item).exists(),
         "watch_events": MovieWatchEventSerializer(watch_events, many=True).data,
@@ -3289,12 +3304,13 @@ def movie_detail(request, pk: int):
         country=_active_country(request),
     )
 
-    user_data = UserMovieData.objects.filter(user_id=1, movie=movie).first()
-    watch_events = MovieWatchEvent.objects.filter(user_id=1, movie=movie).order_by("-watched_date", "-created_at")
+    user = viewer_id(request)
+    user_data = UserMovieData.objects.filter(user_id=user, movie=movie).first()
+    watch_events = MovieWatchEvent.objects.filter(user_id=user, movie=movie).order_by("-watched_date", "-created_at")
 
     return Response(
         {
-            "movie": MovieDetailSerializer(movie).data,
+            "movie": MovieDetailSerializer(movie, context={"viewer_id": user}).data,
             "user_data": UserMovieDataSerializer(user_data).data if user_data else None,
             "watch_events": MovieWatchEventSerializer(watch_events, many=True).data,
         }
@@ -3424,7 +3440,7 @@ def link_tmdb(request, pk: int):
 
     return Response({
         "message": f"Linked to TMDB {details.tmdb_id}",
-        "movie": MovieDetailSerializer(movie).data,
+        "movie": MovieDetailSerializer(movie, context={"viewer_id": viewer_id(request)}).data,
     }, status=status.HTTP_200_OK)
 
 
@@ -3620,18 +3636,19 @@ def add_to_watchlist(request):
     # One logical membership per (user, movie): source is provenance, not
     # identity (#106). Reuse any existing row regardless of how the title
     # entered the watchlist (manual add, import, or ambiguity resolution).
+    user = viewer_id(request)
     try:
         with transaction.atomic():
             movie = lock_publication_row(receipt)
             if movie is None:
                 return _title_identity_error("STALE_TITLE_IDENTITY", retryable=True)
             watchlist_item, created = get_or_create_watchlist_membership(
-                movie, user_id=1, source="manual"
+                movie, user_id=user, source="manual"
             )
             watchlist_item.movie = movie
             if created:
                 user_data, _ = UserMovieData.objects.get_or_create(
-                    user_id=1,
+                    user_id=user,
                     movie=movie,
                     defaults={"is_watched": False},
                 )
@@ -4004,7 +4021,7 @@ def remove_from_watchlist(request, tmdb_id: int):
 
     try:
         with transaction.atomic():
-            WatchlistItem.objects.filter(user_id=1, movie=movie).delete()
+            WatchlistItem.objects.filter(user_id=viewer_id(request), movie=movie).delete()
 
         return Response({
             "message": "Movie removed from watchlist",
@@ -4060,7 +4077,8 @@ def google_interests_import(request):
         cookies (dict, required): Google cookies keyed by cookie name, e.g.
             {"CONSENT": "...", "NID": "...", "SOCS": "..."}.
         urls (list[str], required): one or more Interest list page URLs.
-        user_id (int, optional): defaults to 1.
+        user_id (optional): accepted for compatibility and ignored; the import
+            always belongs to the viewer.
 
     Returns the same import shape as the Letterboxd importer so the frontend
     watchlist UI can reuse it with a different source label.
@@ -4070,7 +4088,7 @@ def google_interests_import(request):
     data = request.data if isinstance(request.data, dict) else {}
     raw_cookies = data.get("cookies") or {}
     urls = data.get("urls") or []
-    user_id = data.get("user_id", 1)
+    user_id = viewer_id(request)
 
     if not isinstance(raw_cookies, dict):
         return Response({"error": "cookies must be a JSON object (or omitted for public pages)"}, status=400)
@@ -4148,7 +4166,8 @@ def letterboxd_url_import(request):
         type (str, optional): "watchlist" or "watched". Required when the URL
             is a bare profile URL; optional otherwise (the URL path wins only
             when ``type`` is omitted).
-        user_id (int, optional): defaults to 1.
+        user_id (optional): accepted for compatibility and ignored; the import
+            always belongs to the viewer.
 
     Fetches public paginated HTML (no Letterboxd login/cookies), normalizes it
     into LetterboxdRow objects and reuses import_rows() — the exact same TMDb
@@ -4161,10 +4180,7 @@ def letterboxd_url_import(request):
     data = request.data if isinstance(request.data, dict) else {}
     url = str(data.get("url") or "").strip()
     requested_type = str(data.get("type") or "").strip().lower()
-    try:
-        user_id = int(data.get("user_id", 1) or 1)
-    except (TypeError, ValueError):
-        user_id = 1
+    user_id = viewer_id(request)
 
     if not url:
         return Response({"error": "url is required"}, status=400)
