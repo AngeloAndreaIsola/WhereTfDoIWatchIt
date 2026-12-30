@@ -93,7 +93,8 @@ from .rate_limit import (
     SourceQuotaCircuit,
     rate_limiter_for,
 )
-from .refresh_attribution import (attribute_refresh_run, attribute_sync_runs,
+from .refresh_attribution import (attribute_catalogue_marker,
+                                  attribute_refresh_run, attribute_sync_runs,
                                   refreshes_for_marker)
 from .streaming_api import UpstreamTitleNotFound
 from .title_availability_cache import (
@@ -1507,6 +1508,48 @@ def process_catalogue_refresh(
     return summary.to_dict()
 
 
+def _settle_catalogue_marker(marker, sources, failed, refreshes) -> Optional[str]:
+    """Settle ``marker`` for what ran; hand later sources to a new marker.
+
+    ``sources`` and ``refreshes`` are the worker's snapshot. Returns the saved
+    status, or ``None``, changing nothing, when another worker settled the
+    marker first and so handed over whatever was outside its own snapshot.
+    """
+    with transaction.atomic():
+        current = (
+            CatalogueRefreshRequest.objects.select_for_update()
+            .filter(pk=marker.pk, status=CatalogueRefreshStatus.PENDING)
+            .first()
+        )
+        if current is None:
+            return None
+        late_sources = sorted(set(current.sources) - set(sources))
+        current.sources = sources
+        current.completed_at = timezone.now()
+        current.status = (
+            CatalogueRefreshStatus.FAILED if failed else CatalogueRefreshStatus.DONE
+        )
+        current.last_error = ", ".join(failed)
+        current.save(
+            update_fields=["sources", "status", "completed_at", "last_error"]
+        )
+        if late_sources:
+            # Only after the save above: one pending marker may exist at a time.
+            successor = CatalogueRefreshRequest.objects.create(sources=late_sources)
+            # A link does not say which source was asked for, so late requesters
+            # belong to both markers: crediting one too many loses nobody.
+            attribute_catalogue_marker(
+                successor,
+                [
+                    link.availability_refresh
+                    for link in current.refresh_links.exclude(
+                        availability_refresh__in=refreshes
+                    ).select_related("availability_refresh")
+                ],
+            )
+    return current.status
+
+
 def process_pending_catalogue_refresh() -> Optional[dict]:
     """Run the queued catalogue-sync marker, if any (refresh worker tick).
 
@@ -1517,26 +1560,36 @@ def process_pending_catalogue_refresh() -> Optional[dict]:
     is success by definition (someone else is syncing it right now). Only
     genuine per-source errors (or usage errors escaping
     ``process_catalogue_refresh``) fail the marker; it stays consumed either
-    way — a later button press opens a fresh job.
+    way — a later button press opens a fresh job. Sources added while the
+    marker runs are handed to a new pending marker when it settles.
+
+    Known limits: a repeat request for a source already in the running
+    snapshot is covered by that run, even if that source has just finished.
+    Two workers can still run the same marker; only the first one settles it.
+    A requester already in the snapshot that also asks for a late source is not
+    linked to the new marker. These need a claim state on the marker or a source
+    list on the link.
 
     Returns the marker's JSON-able summary, or ``None`` when no marker is
     pending (the common idle tick). Catalogue syncs spend no API budget, so
     this runs regardless of the daily rate limit.
     """
-    marker = (
-        CatalogueRefreshRequest.objects.filter(
-            status=CatalogueRefreshStatus.PENDING
+    # The lock makes sources and requesters one consistent snapshot; it is
+    # released before anything is fetched.
+    with transaction.atomic():
+        marker = (
+            CatalogueRefreshRequest.objects.select_for_update()
+            .filter(status=CatalogueRefreshStatus.PENDING)
+            .order_by("requested_at")
+            .first()
         )
-        .order_by("requested_at")
-        .first()
-    )
-    if marker is None:
-        return None
+        if marker is None:
+            return None
 
-    # Read the marker's requesters at claim time. They were recorded when the
-    # work was enqueued, so this is exact rather than inferred - and because the
-    # marker coalesces, the set can legitimately hold several refreshes.
-    marker_refreshes = refreshes_for_marker(marker)
+        # Read the marker's requesters at claim time. They were recorded when the
+        # work was enqueued, so this is exact rather than inferred - and because the
+        # marker coalesces, the set can legitimately hold several refreshes.
+        marker_refreshes = refreshes_for_marker(marker)
     sources = list(marker.sources)
     failed: list[str] = []
     for slug in sources:
@@ -1556,20 +1609,16 @@ def process_pending_catalogue_refresh() -> Optional[dict]:
             logger.exception("catalogue_marker_source_failed source=%s", slug)
             failed.append(slug)
 
-    marker.completed_at = timezone.now()
-    marker.status = (
-        CatalogueRefreshStatus.FAILED if failed else CatalogueRefreshStatus.DONE
-    )
-    marker.last_error = ", ".join(failed)
-    marker.save(update_fields=["status", "completed_at", "last_error"])
+    status = _settle_catalogue_marker(marker, sources, failed, marker_refreshes)
     logger.info(
         "catalogue_marker_processed sources=%s failed=%s status=%s",
         ",".join(sources) or "none",
         ",".join(failed) or "none",
-        marker.status,
+        status or "settled_by_another_worker",
     )
     return {
         "sources": sources,
         "failed_sources": failed,
-        "status": marker.status,
+        "status": status,
+        "settled": status is not None,
     }
