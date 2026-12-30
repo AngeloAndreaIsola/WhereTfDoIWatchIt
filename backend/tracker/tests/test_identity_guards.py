@@ -16,7 +16,7 @@ from django.test import TestCase, TransactionTestCase
 from rest_framework.test import APIClient
 
 from tracker.models import (
-    Availability, Movie, MovieIdentityAudit, MovieIdentityRevision, RefreshRequest,
+    Availability, LanguageEntry, LanguageInfo, Movie, MovieIdentityAudit, MovieIdentityRevision, RefreshRequest,
     RefreshRequestOutcome, RefreshRequestStatus, Region, WatchlistItem,
 )
 from tracker.services.enrichment import (
@@ -505,6 +505,55 @@ class LinkTmdbGuardTests(TestCase):
         self.assertEqual(audit.operation, "link")
         self.assertNotIn("tmdb_id", audit.changes)
         self.assertEqual(audit.changes["title"]["new"], "My Alias")
+
+    def test_sparse_same_identity_override_keeps_canonical_evidence_and_audits_only_changes(self):
+        movie = Movie.objects.create(
+            tmdb_id=164, title="Original", canonical_title="Known title", overview="Known synopsis",
+        )
+        with patch("tracker.views.TMDbClient") as mock_cls:
+            mock_cls.return_value.details.return_value = _details(164, "", None)
+            response = self.client.post(
+                f"/api/movie/{movie.pk}/link-tmdb/",
+                data={"tmdb_id": 164, "title": "My Alias"}, format="json",
+            )
+        self.assertEqual(response.status_code, 200, response.content)
+        movie.refresh_from_db()
+        self.assertEqual(movie.title, "My Alias")
+        self.assertTrue(movie.title_is_override)
+        self.assertEqual(movie.canonical_title, "Known title")
+        self.assertEqual(movie.overview, "Known synopsis")
+        self.assertEqual(MovieIdentityAudit.objects.get(movie=movie).changes, {
+            "title": {"old": "Original", "new": "My Alias"},
+            "title_override": {"old": False, "new": True},
+        })
+
+    def test_same_type_and_id_relink_preserves_availability_languages_and_requests(self):
+        movie = Movie.objects.create(tmdb_id=164, title="Placeholder")
+        region = Region.objects.create(provider="netflix", country="NL")
+        offer = Availability.objects.create(movie=movie, region=region, offer_type="subscription")
+        info = LanguageInfo.objects.create(movie=movie, region=region)
+        audio = LanguageEntry.objects.create(language_info=info, kind="audio", language_code="EN")
+        revision = current_revision(movie)
+        pending = request_availability_refresh(
+            movie, source="justwatch", country="NL", if_stale=False, source_configuration={},
+        )
+        request_before = RefreshRequest.objects.values().get(pk=pending.pk)
+        with patch("tracker.views.TMDbClient") as mock_cls:
+            mock_cls.return_value.details.return_value = _details(164, "Updated title", 1961)
+            response = self.client.post(
+                f"/api/movie/{movie.pk}/link-tmdb/",
+                data={"tmdb_id": 164, "content_type": "movie"}, format="json",
+            )
+        self.assertEqual(response.status_code, 200, response.content)
+        movie.refresh_from_db()
+        self.assertEqual(movie.title, "Updated title")
+        self.assertEqual(current_revision(movie).pk, revision.pk)
+        self.assertEqual(Availability.objects.get(movie=movie, region=region), offer)
+        self.assertEqual(LanguageInfo.objects.get(movie=movie, region=region), info)
+        self.assertEqual(LanguageEntry.objects.get(language_info=info, kind="audio", language_code="EN"), audio)
+        self.assertEqual(RefreshRequest.objects.values().get(pk=pending.pk), request_before)
+        self.assertEqual(request_before["identity_revision_id"], revision.pk)
+        self.assertEqual(request_before["status"], RefreshRequestStatus.PENDING)
 
     def test_disabled_relink_preserves_identity_and_queue(self):
         movie = Movie.objects.create(tmdb_id=999, title="Placeholder", year=None)
