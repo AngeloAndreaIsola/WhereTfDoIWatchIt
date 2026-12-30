@@ -1,5 +1,5 @@
 from django.urls import path, re_path
-from . import views, api_v2, views_leaving_soon
+from . import views, api_v2, views_leaving_soon, views_rating
 from . import extension_views
 
 urlpatterns = [
@@ -101,6 +101,7 @@ urlpatterns = [
     path("watched/report/", views.watched_report, name="watched-report"),
     path("watched/<int:tmdb_id>/", views.mark_movie_watched, name="mark-movie-watched"),
     path("unwatched/<int:tmdb_id>/", views.unmark_movie_watched, name="unmark-movie-watched"),
+    path("rating/<int:tmdb_id>/", views_rating.set_rating, name="set-rating"),
     # --- API v2: Unofficial sources (Phase C) ---
     path("v2/unofficial/", api_v2.unofficial_catalog, name="v2-unofficial-catalog"),
     path("v2/unofficial/scrape/", api_v2.unofficial_scrape, name="v2-unofficial-scrape"),

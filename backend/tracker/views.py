@@ -3975,7 +3975,8 @@ def unmark_movie_watched(request, tmdb_id: int):
             # Update the watched status
             user_data.is_watched = False
             user_data.updated_at = timezone.now()
-            user_data.save()
+            # Only these fields: a full save could undo a rating saved meanwhile.
+            user_data.save(update_fields=["is_watched", "updated_at"])
 
         return Response({
             "message": "Movie unmarked as watched",

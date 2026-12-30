@@ -477,6 +477,20 @@ Offer windows use optional, nullable `available_from` and `available_until` fiel
 
 ---
 
+### Personal Rating (Movie or Series)
+
+#### `POST /api/rating/<tmdb_id>/`
+- **Purpose**: Set or clear the current viewer's rating independently of watched state, watch history, watchlist membership and the TMDb score. No availability refresh is queued. A body `user_id` is ignored.
+- **Query Parameters**: `content_type` (`movie` or `series`), required when both share the TMDb ID.
+- **Request Body**: `{"rating": 7.5}` to set a score from 1 through 10 (decimals and numeric strings accepted), or `{"rating": null}` to clear.
+- **Response**: `200 OK` with `message` and `user_data` (`is_watched`, `rating`, `review`, `updated_at`). Clearing without an existing row returns `user_data: null` and creates nothing.
+- **Errors**:
+  - `400 Bad Request`: missing or invalid rating, or invalid `content_type`.
+  - `404 Not Found`: no visible local title, including search-only detail pages. No provider lookup is performed.
+  - `409 Conflict`: ambiguous TMDb ID (supply `content_type`) or unverified title identity (`TITLE_IDENTITY_UNVERIFIED`).
+
+---
+
 ### 12. Watchlist Availability Refresh
 
 #### `POST /api/watchlist/refresh/`
