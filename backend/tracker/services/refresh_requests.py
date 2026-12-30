@@ -124,6 +124,10 @@ logger = logging.getLogger(__name__)
 # and left alone (a later event may legitimately open a fresh request).
 MAX_ATTEMPTS = 3
 
+# How often one catalogue request looks for the pending marker again after
+# losing the insert to another request.
+CATALOGUE_ENQUEUE_ATTEMPTS = 5
+
 # How many *executable* pending requests one drain reads as candidates, in
 # priority order. Bounded on purpose: Refresh All fans out one request per
 # (title, source), so a watchlist run can queue hundreds of rows, and an
@@ -748,18 +752,37 @@ def request_catalogue_refresh(
     staleness) leaves the marker unattributed, which is the honest outcome.
     """
     wanted = sorted(set(sources))
-    marker, created = CatalogueRefreshRequest.objects.get_or_create(
-        status=CatalogueRefreshStatus.PENDING,
-        defaults={"sources": wanted},
+    for _ in range(CATALOGUE_ENQUEUE_ATTEMPTS):
+        with transaction.atomic():
+            marker = (
+                CatalogueRefreshRequest.objects.select_for_update()
+                .filter(status=CatalogueRefreshStatus.PENDING)
+                .first()
+            )
+            if marker is None:
+                try:
+                    with transaction.atomic():
+                        marker = CatalogueRefreshRequest.objects.create(sources=wanted)
+                except IntegrityError as exc:
+                    if getattr(exc.__cause__, "diag", None) is None or (
+                        exc.__cause__.diag.constraint_name != "uniq_cataloguerefreshrequest_pending"
+                    ):
+                        raise
+                    # Another request won the insert. Look again rather than
+                    # assume its marker is still pending.
+                    continue
+            else:
+                merged = sorted(set(marker.sources) | set(wanted))
+                if merged != marker.sources:
+                    marker.sources = merged
+                    marker.save(update_fields=["sources"])
+            if availability_refresh is not None:
+                attribute_catalogue_marker(marker, [availability_refresh])
+            return marker
+    raise RuntimeError(
+        "catalogue refresh request not queued: the pending marker kept changing "
+        f"during {CATALOGUE_ENQUEUE_ATTEMPTS} attempts"
     )
-    if not created:
-        merged = sorted(set(marker.sources) | set(wanted))
-        if merged != marker.sources:
-            marker.sources = merged
-            marker.save(update_fields=["sources"])
-    if availability_refresh is not None:
-        attribute_catalogue_marker(marker, [availability_refresh])
-    return marker
 
 
 def resolve_request_source(request) -> str:
