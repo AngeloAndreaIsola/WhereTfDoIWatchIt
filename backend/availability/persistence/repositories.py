@@ -1,3 +1,4 @@
+from django.db import IntegrityError, transaction
 from django.db.models import Count, Exists, OuterRef, Q
 from django.utils import timezone
 
@@ -990,11 +991,12 @@ class MappingRepository:
         provider_content_id = truncate_field(
             provider_content_id, PROVIDER_CONTENT_ID_MAX_LENGTH
         )
-        existing = ContentMapping.objects.filter(
+        mappings = ContentMapping.objects.filter(
             provider=provider, provider_content_id=provider_content_id
-        ).first()
+        )
+        existing = mappings.first()
         if existing is None:
-            mapping = ContentMapping.objects.create(
+            mapping, key_error = self._insert(
                 provider=provider,
                 source=source,
                 provider_content_id=provider_content_id,
@@ -1005,7 +1007,12 @@ class MappingRepository:
                 content=content,
                 last_verified=now,
             )
-            return mapping, True
+            if mapping is not None:
+                return mapping, True
+            # READ COMMITTED can now see the winner. A fixed snapshot may not.
+            existing = mappings.first()
+            if existing is None:
+                raise key_error
 
         if existing.match_method == MatchMethod.MANUAL and match_method != MatchMethod.MANUAL:
             return self._attach(existing, content), False
@@ -1030,6 +1037,39 @@ class MappingRepository:
             existing.save(update_fields=fields)
             return existing, True
         return self._attach(existing, content), False
+
+    def create_or_lock(self, *, provider, provider_content_id, **fields):
+        """Insert a mapping, or lock the row that already holds its key.
+
+        Returns ``(mapping, created)`` without applying precedence, so the
+        caller can inspect a concurrent winner first. ``mapping`` is ``None``
+        if the winner disappeared. Must run inside a transaction.
+        """
+        mapping, key_error = self._insert(
+            provider=provider, provider_content_id=provider_content_id,
+            last_verified=timezone.now(), **fields,
+        )
+        if key_error is not None:
+            mapping = ContentMapping.objects.select_for_update().filter(
+                provider=provider, provider_content_id=provider_content_id
+            ).first()
+        return mapping, key_error is None
+
+    @staticmethod
+    def _insert(**fields):
+        """Return ``(mapping, None)``, or ``(None, error)`` if the mapping key is taken."""
+        try:
+            with transaction.atomic():
+                return ContentMapping.objects.create(**fields), None
+        except IntegrityError as exc:
+            cause = exc.__cause__
+            diag = getattr(cause, "diag", None)
+            if (
+                getattr(cause, "sqlstate", None) != "23505"
+                or getattr(diag, "constraint_name", None) != "uniq_contentmapping_provider_content"
+            ):
+                raise
+            return None, exc
 
     @staticmethod
     def _attach(mapping, content):
