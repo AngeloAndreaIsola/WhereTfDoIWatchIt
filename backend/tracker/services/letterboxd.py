@@ -223,7 +223,9 @@ def parse_csv(file_bytes: bytes, filename: str = "") -> list[LetterboxdRow]:
         rating: Optional[float] = None
         if rating_key and raw.get(rating_key):
             try:
-                rating = float(raw[rating_key].strip())
+                stars = float(raw[rating_key].strip())
+                if stars * 2 in range(1, 11):
+                    rating = stars * 2
             except ValueError:
                 rating = None
 

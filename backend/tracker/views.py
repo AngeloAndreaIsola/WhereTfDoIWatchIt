@@ -3826,6 +3826,16 @@ def mark_movie_watched(request, tmdb_id: int):
     data = request.data if isinstance(request.data, dict) else {}
     watched_date = data.get("watched_date")
     rating = data.get("rating")
+    if rating is not None:
+        try:
+            rating = float(rating) if type(rating) in (int, float, str) else math.nan
+        except (ValueError, OverflowError):
+            rating = math.nan
+        if not 1 <= rating <= 10:
+            return Response(
+                {"error": "rating must be a number from 1 to 10"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
     review = data.get("review")
     rewatch = data.get("rewatch", False)
     if isinstance(watched_date, str):
@@ -3899,7 +3909,7 @@ def mark_movie_watched(request, tmdb_id: int):
                 if watched_date:
                     user_data.watched_date = watched_date_value
                 if rating is not None:
-                    user_data.rating = float(rating)
+                    user_data.rating = rating
                 if review is not None:
                     user_data.review = review
                 user_data.is_watched = True

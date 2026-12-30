@@ -290,7 +290,7 @@ class ExtendedLetterboxdImportTests(TestCase):
 
         rows1 = parse_csv(ratings_csv, filename="ratings.csv")
         self.assertEqual(rows1[0].file_type, "ratings")
-        self.assertEqual(rows1[0].rating, 4.5)
+        self.assertEqual(rows1[0].rating, 9.0)
 
         res1 = import_rows(rows1, client=client)
         self.assertEqual(res1.ratings_count, 1)
@@ -298,7 +298,7 @@ class ExtendedLetterboxdImportTests(TestCase):
 
         user_data = UserMovieData.objects.get(movie__tmdb_id=496243)
         self.assertTrue(user_data.is_watched)
-        self.assertEqual(user_data.rating, 4.5)
+        self.assertEqual(user_data.rating, 9.0)
 
         rows2 = parse_csv(reviews_csv, filename="reviews.csv")
         self.assertEqual(rows2[0].file_type, "reviews")
