@@ -213,8 +213,8 @@ class CandidateAcceptanceService:
         3. Writer barrier and DB transaction with row locking.
         4. Stale revision & existing mapping conflict checks.
         5. Idempotent short-circuit if identical mapping already verified.
-        6. Safe tracker.Movie enrichment/creation.
-        7. Mapping creation/update via MappingRepository.record.
+        6. Mapping creation/update via MappingRepository.
+        7. Safe tracker.Movie enrichment/creation.
         8. Candidate review_state projection update & append-only audit record creation.
         """
         correlation_id = correlation_id or str(uuid.uuid4())
@@ -428,6 +428,39 @@ class CandidateAcceptanceService:
                     } if movie is not None else None,
                 }
 
+            # Secure the mapping before any movie write, so that new and existing
+            # mappings take these locks in the same order here.
+            mapping_fields = {
+                "provider": locked_content.provider,
+                "source": locked_content.source,
+                "provider_content_id": locked_content.provider_content_id,
+                "content_type": verified_content_type,
+                "tmdb_id": verified_tmdb_id,
+                "confidence": 1.0,
+                "match_method": MatchMethod.MANUAL,
+                "content": locked_content,
+            }
+            mapping, created = existing_mapping, False
+            if mapping is None:
+                # A concurrent writer can create the mapping after the lookup above.
+                mapping, created = self.mapping_repo.create_or_lock(**mapping_fields)
+                if mapping is None or (mapping.tmdb_id, mapping.content_type) != (verified_tmdb_id, verified_content_type):
+                    raise CandidateAcceptanceError(
+                        "Mapping changed concurrently during acceptance.",
+                        code="STALE_MAPPING_REVISION",
+                        status_code=409,
+                        extra={
+                            "expected_revision": expected_revision,
+                            "current_revision": mapping.revision if mapping else None,
+                        },
+                    )
+            if not created:
+                mapping, _changed = self.mapping_repo.record(**mapping_fields)
+
+            # Ensure revision is at least 1 and re-fetch mapping state
+            mapping.refresh_from_db()
+            resulting_revision = mapping.revision
+
             # Safe local tracker.Movie creation or enrichment
             movie = safe_enrich_or_create_movie(
                 tmdb_id=verified_tmdb_id,
@@ -436,22 +469,6 @@ class CandidateAcceptanceService:
             )
 
             prev_review_state = locked_cand.review_state
-
-            # Record or advance mapping via MappingRepository
-            mapping, _created = self.mapping_repo.record(
-                provider=locked_content.provider,
-                source=locked_content.source,
-                provider_content_id=locked_content.provider_content_id,
-                content_type=verified_content_type,
-                tmdb_id=verified_tmdb_id,
-                confidence=1.0,
-                match_method=MatchMethod.MANUAL,
-                content=locked_content,
-            )
-
-            # Ensure revision is at least 1 and re-fetch mapping state
-            mapping.refresh_from_db()
-            resulting_revision = mapping.revision
 
             # Update candidate review state projection
             locked_cand.review_state = CandidateReviewState.ACCEPTED
