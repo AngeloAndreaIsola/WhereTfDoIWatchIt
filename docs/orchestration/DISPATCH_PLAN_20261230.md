@@ -70,20 +70,21 @@ Start with **3 writers and 1 reviewer**. Raise it only if quota is known and mer
 | T4 | #184 salvage. The inventory command is already on master; `ownership.py` is not | none (report) | Remaining gaps handed to T9, then recommend closing. Do not rebase: 33 files, no merge base |
 | T5 | Branch manifest and evidence rescue. Eight `audit/97-*` branches hold documents missing from master, and #254 relies on some of them | `docs/audits/issue97/` | Every branch has a SHA and a disposition; rescued files are sanitized. **No deletion** |
 
-### Wave 1 — small code (parallel)
+### Wave 1 — small code (T6, T7 and T8a in parallel; T8b follows T8a)
 
 | ID | Task | Writes | Done when |
 |---|---|---|---|
 | T6 | #290 part 1: stop lost updates. `request_catalogue_refresh` merges `sources` without a row lock, and the worker can settle a marker whose sources grew after it read them | `refresh_requests.py`, `bulk_refresh.py`, new test | Concurrent adds keep both sources; a late source ends up in a new pending marker with its attribution. No migration |
 | T7 | #288 M3: `ContentMappingRepository.record` does a read then a create, so concurrent inserts can raise 23505 | `repositories.py`, new test | The loser re-reads and applies the normal precedence rules; the caller's transaction survives |
-| T8 | #110 backend: set and clear a rating without touching watched state | new view module, `tracker/urls.py`, new test | Out-of-range, NaN and non-numeric values get 400; no watch event or watchlist change. **Needs decision D1** |
+| T8a | #110 scale: store ratings out of 10. Double Letterboxd ratings on import, range-check the watched endpoint, show `/ 10` on both detail pages, and add a reversible data migration for existing rows | `letterboxd.py`, `views.py` (watched endpoint only), both detail pages, one `tracker` migration, tests | Import, re-import and display agree; migration rehearsed forward and back on disposable PostgreSQL. Ships as one release: see D1 |
+| T8b | #110 backend: set and clear a rating without touching watched state. After T8a | new view module, `tracker/urls.py`, new test | Accepts 1–10 and null; out-of-range, NaN and non-numeric values get 400; no watch event or watchlist change |
 
 ### Wave 2 — medium
 
 | ID | Task | After | Writes |
 |---|---|---|---|
-| T9 | #96 slice: replace hardcoded `user_id=1` with `viewer_id(request)`. 32 matching lines in non-test code, some only docstrings. No schema change | T4 | `views.py`, `serializers.py`, `api_v2.py` |
-| T10 | #110 frontend: rating editor on film and TV pages | T8 | new component, both detail pages, `lib/api.ts` |
+| T9 | #96 slice: replace hardcoded `user_id=1` with `viewer_id(request)`. 32 matching lines in non-test code, some only docstrings. No schema change | T4, T8a | `views.py`, `serializers.py`, `api_v2.py` |
+| T10 | #110 frontend: 10-point rating editor on film and TV pages | T8b | new component, both detail pages, `lib/api.ts` |
 | T11 | #290 part 2: single execution claim and crash recovery. Design first; a lifecycle state probably needs a migration | T6 | `refresh_requests.py`, `bulk_refresh.py`, maybe `models.py` |
 | T12 | #111: "Refresh my subscriptions", with skip reasons and per-provider results | T9, T11 | new endpoint, `subscriptions/page.tsx` |
 | T13 | #99: offline RaiPlay legacy/current parity report. No retirement | — | `docs/audits/`, fixtures |
@@ -111,7 +112,7 @@ Start with **3 writers and 1 reviewer**. Raise it only if quota is known and mer
 1. Run the quota preflight.
 2. Start T1, T3 and T5 as writers. Give T2 and T4 to the reviewer lane; both are reports.
 3. As slots free up, start T6 and T7. Their files do not overlap.
-4. Start T8 once D1 is answered.
+4. Start T8a, then T8b. T8a owns the only migration slot in Wave 1.
 
 Re-plan after Wave 1 using actual quota spent per task.
 
@@ -129,6 +130,9 @@ Re-plan after Wave 1 using actual quota spent per task.
 
 ## 7. Owner decisions
 
-- **D1, rating scale (T8).** The detail pages show ratings out of 5, while the watched endpoint documents 1–10 and does not check the range. Letterboxd values are stored unconverted. Recommendation: 0.5–5 in half steps.
+- **D1, rating scale: decided 2026-12-30, ratings are out of 10.** Letterboxd ratings run 0.5–5 and are stored unconverted in `UserMovieData.rating` and `MovieWatchEvent.rating`, so existing rows need doubling (0.5 becomes 1, 5 becomes 10). Consequences:
+  - The import change, the migration and the display change must deploy together. Otherwise old and new values mix, and a stored 4 is ambiguous.
+  - Rows carry no scale marker. A value above 5 cannot have come from Letterboxd; the migration must stop and report such rows, not double them. A value of 5 or less that was sent directly to the watched API cannot be told apart, so inventory first.
+  - Running the migration on the serving database needs a backup and separate owner approval.
 - **D2, branch deletion (after T5).** Approve deleting the 202 candidates from the reviewed manifest.
 - **D3, public repository.** Master contains a September database dump (`backups/`) and Notte probe output (`runs/`), and an unmerged branch contains a Notte account and billing report. The dump has no user rows, password hashes or email addresses. Decide whether the repository should be private, and whether these files should go. Deleting them does not remove them from git history.
