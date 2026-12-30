@@ -401,7 +401,7 @@ export default function WatchedPage() {
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-500 dark:text-gray-400">
                       {row.user_data?.rating != null && (
                         <span className="font-semibold text-gray-700 dark:text-gray-200">
-                          ★ {row.user_data.rating}
+                          ★ {row.user_data.rating} / 10
                         </span>
                       )}
                       {row.last_watched_at && (

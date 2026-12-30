@@ -481,9 +481,9 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
                       ✓ Watched
                     </span>
                   )}
-                  {data.user_data.rating && (
+                  {data.user_data.rating != null && (
                     <span className="rounded-full bg-amber-100 px-3 py-1 font-semibold text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">
-                      ★ Rating: {data.user_data.rating} / 5.0
+                      ★ Rating: {data.user_data.rating} / 10
                     </span>
                   )}
                 </div>

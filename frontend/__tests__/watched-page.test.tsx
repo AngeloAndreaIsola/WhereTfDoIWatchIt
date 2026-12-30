@@ -156,7 +156,7 @@ describe("Watched page", () => {
     expect(await screen.findByRole("link", { name: /The Matrix/ })).toHaveAttribute("href", "/movie/603");
     expect(screen.getByRole("link", { name: /Breaking Bad/ })).toHaveAttribute("href", "/tv/1396");
     expect(screen.getAllByText("watches: 2")).toHaveLength(2);
-    expect(screen.getAllByText("★ 8")).toHaveLength(2);
+    expect(screen.getAllByText("★ 8 / 10")).toHaveLength(2);
   });
 
   it("restores old-format deep-link filters, sorting, and page", async () => {

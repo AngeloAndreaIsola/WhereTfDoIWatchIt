@@ -165,6 +165,52 @@ Sample CSV fixtures are available in the repository for manual testing:
 
 ---
 
+### Personal ratings and release 0071
+
+Personal ratings use a 1–10 scale. The CSV parser doubles Letterboxd stars
+(0.5–5 in half-star steps) once: 4.5 becomes 9 for both the title and its
+watch event. Re-importing reads the original stars again. Blank, non-numeric,
+non-finite, out-of-range or off the half-star grid values count as missing. The watched endpoint takes
+1–10 directly, including decimals and numeric strings, or no rating. TMDb
+ratings are separate.
+
+Ship the importer, watched endpoint, detail pages and migration 0071 together.
+
+1. Stop `backend` and every other process that writes ratings, including
+   one-off commands and dev containers. Keep them stopped until step 4.
+2. Take a `pg_dump` ([deployment guide](DEPLOYMENT.md), section 6). The CSV
+   export has no ratings.
+3. Build the new `migrate` image, then run the confirmed `migrate` service.
+   Run only one migrate process.
+4. Start only the new release. Never run the old release on migrated data, or
+   the new release on unmigrated data: mixed values from 1 to 5 cannot be
+   detected.
+
+Rollback: stop writers, take a new dump, run the new image's `migrate` service
+with `--app-label tracker --target 0070`, then start the old release.
+
+The migration doubles both tables atomically. A pre-release endpoint value of
+5 or less on the half-star grid is indistinguishable from a Letterboxd value
+and will also double. Check known manual entries against the backup.
+
+If migration stops, neither table changes. The error reports counts and up to
+20 primary keys per affected table. Inspect only `id` and `rating` on a private
+backup, using the reported keys, for example:
+
+```sql
+SELECT id, rating FROM tracker_usermoviedata WHERE id IN (1, 2);
+SELECT id, rating FROM tracker_moviewatchevent WHERE id IN (1, 2);
+```
+
+Confirm the original scale first. If a refused value is already out of 10,
+halve it before retrying. If half of it is not on the half-star grid (7.5
+becomes 3.75), record its table, id and value, set it to NULL, migrate, then
+restore the recorded value. Make corrections in the live database while writers
+are stopped. Forward
+requires half-star increments from 0.5 to 5; rollback accepts 1–10 and halves
+each rating. Rolling back a 7.5 produces 3.75, which needs review before a
+later upgrade. Missing ratings stay missing in both directions.
+
 ## 4. How TMDb Matching Works
 
 1. **No External IDs in Letterboxd Exports**: Letterboxd CSV exports do not include TMDb IDs or IMDb IDs. Scraped URL rows carry only the Letterboxd film URI, for the same reason.

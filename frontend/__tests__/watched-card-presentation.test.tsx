@@ -122,7 +122,7 @@ describe("Watched page cards", () => {
     expect(screen.getAllByText("Movie")).toHaveLength(2);
     expect(screen.getByText("✓ Watched")).toBeInTheDocument();
     expect(screen.getByText("🟢 Watchable here")).toBeInTheDocument();
-    expect(screen.getByText("★ 8")).toBeInTheDocument();
+    expect(screen.getByText("★ 8 / 10")).toBeInTheDocument();
     expect(screen.getByText("2024-01-01")).toBeInTheDocument();
     expect(screen.getByText("watches: 2")).toBeInTheDocument();
     expect(
@@ -162,7 +162,7 @@ describe("Watched page cards", () => {
     expect(screen.getByText("TV Series")).toBeInTheDocument();
     expect(screen.getByText("⚫ Not watchable")).toBeInTheDocument();
     expect(screen.getByText("No Poster")).toBeInTheDocument();
-    expect(screen.queryByText("★ 8")).not.toBeInTheDocument();
+    expect(screen.queryByText("★ 8 / 10")).not.toBeInTheDocument();
     expect(screen.queryByText("watches: 2")).not.toBeInTheDocument();
   });
 
@@ -180,7 +180,7 @@ describe("Watched page cards", () => {
     render(<WatchedPage />);
 
     await screen.findByRole("link", { name: /The Matrix/ });
-    expect(screen.queryByText("★ 8")).not.toBeInTheDocument();
+    expect(screen.queryByText("★ 8 / 10")).not.toBeInTheDocument();
     expect(screen.queryByText("watches: 2")).not.toBeInTheDocument();
     expect(screen.queryByText("2024-01-01")).not.toBeInTheDocument();
     expect(screen.getByText("⚪ Unknown")).toBeInTheDocument();

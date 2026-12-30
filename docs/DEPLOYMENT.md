@@ -101,6 +101,8 @@ backend `run` command to apply migrations.
 
 For `availability.0018_offerprice_variants`, follow the [writer cutover and recovery runbook](operations/issue97_migration_preservation_verification.md#release-runbook-for-availability-0018).
 
+For `tracker.0071_rating_out_of_ten`, follow the [ratings release steps](LETTERBOXD_IMPORT.md#personal-ratings-and-release-0071).
+
 The backend service selects the runtime guard from the checked-out Compose
 configuration and bind-mounts it read-only. This also protects against an old
 image whose baked entrypoint may predate the guard. When updating an existing
