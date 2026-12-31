@@ -7,6 +7,26 @@ separate namespaces and may collide numerically. Endpoints that accept a bare
 `tmdb_id` must disambiguate with `content_type` when both types exist (HTTP 409
 otherwise); guessing is forbidden.
 
+## Shared provider IDs (#288 M2)
+
+One `(provider, provider_content_id)` resolves to one typed TMDb target. Several
+catalogue slots (type, season, episode) can share it. `ContentMapping.content`
+keeps the first linked slot for that target. A missing link can be backfilled.
+A winning replacement target takes its own evidence slot. Reconfirmation,
+confidence upgrades for the same target and ignored refreshes preserve the
+link: reconciliation checks the linked season and episode, and offer recovery
+checks the exact row. Last-writer ownership would change those checks even
+when a refresh loses on confidence.
+
+Each review belongs to the submitted slot. Confirming the same target on a
+second slot accepts its candidate and audits that slot, verified type and ID,
+and resulting mapping revision. The response identifies the shared mapping
+and reviewed candidate. Repeating an audited acceptance at the current
+revision adds no audit. A stale revision or conflicting target returns 409
+without changing either decision. Rejection affects only the reviewed
+candidate; accepted candidates and matches to a manual mapping require
+explicit correction.
+
 ## Title fields
 
 | Field | Meaning | Written by |
