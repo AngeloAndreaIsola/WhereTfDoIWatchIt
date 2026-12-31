@@ -270,6 +270,12 @@ class RefreshOwnerTests(RequestOwnerTestCase):
                 f"/api/availability/refreshes/{r.pk}/" for r in (frozen, empty, unrecorded)
             )):
                 self.assertEqual(client.get(path).status_code, 200)
+                # Checked after each GET, so one endpoint cannot repair another.
+                if path.endswith("refreshes/"):
+                    checked = (frozen, 2), (empty, 0), (unrecorded, 7)
+                    for row, total in checked:
+                        row.refresh_from_db()
+                        self.assertEqual(row.total_titles, total)
             for row, total in ((frozen, 2), (empty, 0), (unrecorded, 7)):
                 row.refresh_from_db()
                 self.assertEqual(row.total_titles, total)
@@ -502,7 +508,7 @@ class SecondOwnerSameTitleTests(RequestOwnerTestCase):
 
 
 @override_settings(WTDW_LEGACY_OWNER_ID=None)
-class DefaultOwnerTests(RequestOwnerTestCase):
+class DefaultOwnerResponseTests(RequestOwnerTestCase):
     """Not logged in and nothing configured: owner 1, as before."""
 
     def test_reads_and_writes_stay_with_owner_1(self):
