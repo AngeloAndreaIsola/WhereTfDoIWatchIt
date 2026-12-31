@@ -1,12 +1,10 @@
 import { AdapterRegistry } from './adapters/index.js';
 import { PermissionManager } from './permissions.js';
 import { PlaybackObservation, WatchedEvent, WatchedProposal } from './types.js';
-import { evaluateWatchProgress, watchedEventKey } from './watched_progress.js';
+import { WatchCoverage, watchedEventKey } from './watched_progress.js';
 
 /** A session ends after this long without an observation. */
 export const SESSION_IDLE_MS = 4 * 60 * 60 * 1000;
-/** Memory bound per session; the oldest samples are dropped first. */
-export const MAX_OBSERVATIONS = 5000;
 
 type Decision = { status: 'confirmed'; proposal: WatchedProposal } | { status: 'rejected' };
 
@@ -23,7 +21,7 @@ export class WatchedTracker {
   private generation = 0;
   private sessionId: string | null = null;
   private lastObservedAtMs = 0;
-  private observations: PlaybackObservation[] = [];
+  private coverage = new WatchCoverage();
   private decisions = new Map<string, Decision>();
 
   constructor(options: {
@@ -36,40 +34,44 @@ export class WatchedTracker {
     this.siteOrigin = new URL(options.siteOrigin).origin;
     this.permissionManager = options.permissionManager;
     this.adapterRegistry = options.adapterRegistry;
-    this.now = options.now ?? (() => Date.now());
+    this.now = options.now ?? (() => performance.now());
     this.newSessionId = options.newSessionId ?? (() => crypto.randomUUID());
   }
 
   /** Reads one observation, or returns null without touching the page when not allowed. */
   async sample(document: Document, urlStr: string): Promise<PlaybackObservation | null> {
-    if (!await this.isAllowed()) return null;
+    const access = await this.authorize();
+    if (access?.generation !== this.generation) return null;
     try {
       const url = new URL(urlStr);
-      if (url.origin !== this.siteOrigin) return null;
-      const observedAtMs = this.now();
+      if (url.origin !== this.siteOrigin) return this.interrupt();
+      const { observedAtMs } = access;
       const sessionId = this.sessionId ?? this.newSessionId();
-      const observation = this.adapterRegistry.getAdapterForUrl(url)?.observe?.(document, url, { sessionId, observedAtMs });
-      if (!observation) return null;
+      const observation = access.adapter.observe?.(document, url, { sessionId, observedAtMs });
+      if (!observation) return this.interrupt();
       this.sessionId = sessionId;
       this.lastObservedAtMs = observedAtMs;
       const key = watchedEventKey(observation);
-      if (key === null || !this.decisions.has(key)) {
-        this.observations.push(observation);
-        if (this.observations.length > MAX_OBSERVATIONS) this.observations.shift();
-      }
+      if (key === null || this.decisions.has(key)) this.coverage.interrupt();
+      else this.coverage.add({ ...observation });
       return observation;
     } catch {
-      return null;
+      return this.interrupt();
     }
   }
 
+  private interrupt(): null {
+    this.coverage.interrupt();
+    return null;
+  }
+
   async pendingProposals(): Promise<WatchedProposal[]> {
-    return await this.isAllowed() ? this.pending() : [];
+    return (await this.authorize())?.generation === this.generation ? this.pending() : [];
   }
 
   /** The user agrees. The returned event is the payload for a future receiver; nothing is sent. */
   async confirm(eventKey: string): Promise<WatchedEvent | null> {
-    if (!await this.isAllowed()) return null;
+    if ((await this.authorize())?.generation !== this.generation) return null;
     const proposal = this.pending().find((candidate) => candidate.eventKey === eventKey);
     if (!proposal) return null;
     this.decide(eventKey, { status: 'confirmed', proposal });
@@ -78,14 +80,15 @@ export class WatchedTracker {
 
   /** The user disagrees. The proposal does not come back in this session. */
   async reject(eventKey: string): Promise<boolean> {
-    if (!await this.isAllowed() || !this.pending().some((proposal) => proposal.eventKey === eventKey)) return false;
+    if ((await this.authorize())?.generation !== this.generation ||
+        !this.pending().some((proposal) => proposal.eventKey === eventKey)) return false;
     this.decide(eventKey, { status: 'rejected' });
     return true;
   }
 
   /** Takes a confirmation back. Afterwards the title counts as rejected for this session. */
   async undo(eventKey: string): Promise<WatchedEvent | null> {
-    if (!await this.isAllowed()) return null;
+    if ((await this.authorize())?.generation !== this.generation) return null;
     const decision = this.decisions.get(eventKey);
     if (decision?.status !== 'confirmed') return null;
     this.decide(eventKey, { status: 'rejected' });
@@ -96,30 +99,37 @@ export class WatchedTracker {
   stop(): void {
     this.generation++;
     this.sessionId = null;
-    this.observations = [];
+    this.coverage = new WatchCoverage();
     this.decisions.clear();
   }
 
   private pending(): WatchedProposal[] {
-    return evaluateWatchProgress(this.observations)
+    return this.coverage.results()
       .flatMap(({ proposal }) => proposal && !this.decisions.has(proposal.eventKey) ? [proposal] : []);
   }
 
   private decide(eventKey: string, decision: Decision): void {
     this.decisions.set(eventKey, decision);
-    this.observations = this.observations.filter((observation) => watchedEventKey(observation) !== eventKey);
+    this.coverage.forget(eventKey);
   }
 
-  private async isAllowed(): Promise<boolean> {
+  private async authorize() {
     const generation = this.generation;
     const siteUrl = `${this.siteOrigin}/`;
-    const { hasPermission } = await this.permissionManager.checkHostPermission(siteUrl);
-    if (generation !== this.generation) return false;
-    if (!hasPermission || !this.adapterRegistry.getAdapterForUrl(new URL(siteUrl))) {
-      this.stop();
-      return false;
+    try {
+      const { hasPermission } = await this.permissionManager.checkHostPermission(siteUrl);
+      if (generation !== this.generation) return null;
+      const adapter = hasPermission && this.adapterRegistry.getAdapterForUrl(new URL(siteUrl));
+      const observedAtMs = this.now();
+      if (adapter && Number.isFinite(observedAtMs)) {
+        const age = observedAtMs - this.lastObservedAtMs;
+        if (this.sessionId !== null && (age < 0 || age > SESSION_IDLE_MS)) this.stop();
+        return { generation: this.generation, adapter, observedAtMs };
+      }
+    } catch {
+      // A failed permission or registry lookup cannot authorize access.
     }
-    if (this.sessionId !== null && this.now() - this.lastObservedAtMs > SESSION_IDLE_MS) this.stop();
-    return true;
+    if (generation === this.generation) this.stop();
+    return null;
   }
 }

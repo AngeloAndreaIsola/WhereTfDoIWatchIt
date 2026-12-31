@@ -3,7 +3,6 @@ import {
   evaluateWatchProgress,
   MAX_SAMPLE_GAP_SECONDS,
   MIN_TITLE_DURATION_SECONDS,
-  WATCHED_THRESHOLD,
 } from '../src/watched_progress.js';
 import { PlaybackObservation } from '../src/types.js';
 
@@ -42,10 +41,9 @@ const proposals = (observations: PlaybackObservation[]) =>
 
 describe('watched threshold', () => {
   it('proposes exactly at the threshold and not one sample before it', () => {
-    const threshold = DURATION * WATCHED_THRESHOLD;
-    expect(proposals(play(0, 0, threshold - STEP))).toEqual([]);
-    expect(proposals(play(0, 0, threshold))).toEqual([expect.objectContaining({
-      title: 'The Test Film', mediaType: 'movie', playedSeconds: threshold, durationSeconds: DURATION,
+    expect(proposals(play(0, 0, 890))).toEqual([]);
+    expect(proposals(play(0, 0, 900))).toEqual([expect.objectContaining({
+      title: 'The Test Film', mediaType: 'movie', playedSeconds: 900, durationSeconds: 1000,
     })]);
   });
 
@@ -149,6 +147,7 @@ describe('duration', () => {
 
   it('does not count an advert towards the title', () => {
     const advert = play(0, 0, 200, { durationSeconds: 200 });
+    expect(proposals(advert.slice(0, 19))).toHaveLength(1);
     const [progress] = evaluateWatchProgress([...advert, ...play(210, 0, 800)]);
     expect(progress).toMatchObject({ durationSeconds: DURATION, playedSeconds: 800, proposal: null });
     expect(proposals([...advert, ...play(210, 0, 900)])).toHaveLength(1);

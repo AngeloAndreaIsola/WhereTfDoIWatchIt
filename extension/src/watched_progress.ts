@@ -1,6 +1,6 @@
 import { PlaybackObservation, WatchProgress } from './types.js';
 
-/** Share of the duration that must actually be played before "watched" is proposed. */
+/** Estimated share of the duration required for a watched proposal. */
 export const WATCHED_THRESHOLD = 0.9;
 /** Fastest advance that still counts as playing: 2x speed plus timer jitter. */
 export const MAX_PLAYBACK_RATE = 2.1;
@@ -19,7 +19,7 @@ interface Segment {
 
 interface Viewing {
   last: PlaybackObservation;
-  titles: Set<string>;
+  ambiguous: boolean;
   longestDuration: number | null;
   segments: Segment[];
 }
@@ -51,38 +51,69 @@ export function evaluateWatchProgress(observations: readonly PlaybackObservation
     .sort((a, b) => a.observation.observedAtMs - b.observation.observedAtMs ||
       (a.tieBreak < b.tieBreak ? -1 : a.tieBreak > b.tieBreak ? 1 : 0));
 
-  const viewings = new Map<string, Viewing>();
-  const previousBySession = new Map<string, PlaybackObservation>();
-  for (const { observation } of ordered) {
-    const previous = previousBySession.get(observation.sessionId);
-    previousBySession.set(observation.sessionId, observation);
-    const key = watchedEventKey(observation);
-    if (key === null) continue;
+  const progress = new WatchCoverage();
+  for (const { observation } of ordered) progress.add(observation);
+  return progress.results();
+}
 
-    const viewing = viewings.get(key) ??
-      { last: observation, titles: new Set<string>(), longestDuration: null, segments: [] };
-    viewings.set(key, viewing);
+/** Consume samples in elapsed-time order. Decisions never recompute past adjacency. */
+export class WatchCoverage {
+  private viewings = new Map<string, Viewing>();
+  private previous = new Map<string, PlaybackObservation>();
+
+  interrupt(): void {
+    this.previous.clear();
+  }
+
+  forget(key: string): void {
+    this.viewings.delete(key);
+    for (const [session, sample] of this.previous) {
+      if (watchedEventKey(sample) === key) this.previous.delete(session);
+    }
+  }
+
+  add(observation: PlaybackObservation): void {
+    const previous = this.previous.get(observation.sessionId);
+    this.previous.set(observation.sessionId, observation);
+    const key = watchedEventKey(observation);
+    if (key === null) return;
+
+    const viewing: Viewing = this.viewings.get(key) ??
+      { last: observation, ambiguous: false, longestDuration: null, segments: [] };
+    this.viewings.set(key, viewing);
+    viewing.ambiguous ||= viewing.last.title !== observation.title;
     viewing.last = observation;
-    viewing.titles.add(observation.title);
     const duration = usableDuration(observation);
-    if (duration !== null) viewing.longestDuration = Math.max(viewing.longestDuration ?? 0, duration);
+    if (duration !== null && duration > (viewing.longestDuration ?? 0)) {
+      viewing.longestDuration = duration;
+      viewing.segments = viewing.segments.filter(s => s.duration >= duration - DURATION_TOLERANCE_SECONDS);
+    }
 
     if (previous && watchedEventKey(previous) === key) {
       const segment = playedSegment(previous, observation);
-      if (segment) viewing.segments.push(segment);
+      if (segment && segment.duration >= viewing.longestDuration! - DURATION_TOLERANCE_SECONDS) {
+        // Only equal durations can be merged: a later reading may invalidate one of them.
+        viewing.segments = viewing.segments.filter(s => {
+          if (s.duration !== segment.duration || s.to < segment.from || s.from > segment.to) return true;
+          segment.from = Math.min(segment.from, s.from);
+          segment.to = Math.max(segment.to, s.to);
+          return false;
+        });
+        viewing.segments.push(segment);
+      }
     }
   }
-  return Array.from(viewings, ([eventKey, viewing]) => toProgress(eventKey, viewing));
+
+  results(): WatchProgress[] {
+    return Array.from(this.viewings, ([key, viewing]) => toProgress(key, viewing));
+  }
 }
 
-function toProgress(eventKey: string, { last, titles, longestDuration, segments }: Viewing): WatchProgress {
-  // Adverts are shorter than the title and a live duration keeps growing, so only
-  // what was played against the longest duration counts.
-  const playedSeconds = longestDuration === null ? 0 : coveredSeconds(
-    segments.filter((segment) => segment.duration >= longestDuration - DURATION_TOLERANCE_SECONDS));
+function toProgress(eventKey: string, { last, ambiguous, longestDuration, segments }: Viewing): WatchProgress {
+  const playedSeconds = coveredSeconds(segments);
   const playedFraction = longestDuration === null ? null : Math.min(1, playedSeconds / longestDuration);
   const watched = longestDuration !== null && longestDuration >= MIN_TITLE_DURATION_SECONDS &&
-    playedFraction !== null && playedFraction >= WATCHED_THRESHOLD && titles.size === 1;
+    playedFraction !== null && playedFraction >= WATCHED_THRESHOLD && !ambiguous;
   return {
     eventKey,
     positionSeconds: last.positionSeconds,

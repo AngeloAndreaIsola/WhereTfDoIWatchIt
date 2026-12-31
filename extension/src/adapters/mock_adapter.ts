@@ -134,34 +134,41 @@ export class MockStreamingAdapter implements SiteAdapter {
   }
 
   observe(document: Document, url: URL, context: ObservationContext): PlaybackObservation | null {
-    const metadata = this.extract(document, url);
+    if (!this.canHandle(url)) return null;
+    const titles = document.querySelectorAll('[data-testid="media-title"]');
+    const title = titles[0]?.textContent?.trim() ?? '';
     const videos = document.querySelectorAll('video');
-    if (!metadata || metadata.title.length > 255 || videos.length !== 1 ||
+    if (titles.length !== 1 || !/^[A-Za-z0-9 ]{1,255}$/.test(title) || videos.length !== 1 ||
         document.querySelector('[data-testid="advert"]')) return null;
     const { currentTime, duration } = videos[0];
     if (!Number.isFinite(currentTime) || currentTime < 0) return null;
 
-    // extract() prefers "movie" when the page metadata and the path disagree.
-    const declaredType = document.querySelector('meta[name="media-type"]')?.getAttribute('content');
-    const conflictingType = metadata.contentType === 'movie' &&
-      (declaredType === 'tv' || declaredType === 'episode' || /\/(tv|episode)\//.test(url.pathname) ||
-        document.querySelector('[data-testid="season-episode"], .season-episode') !== null);
+    const types = new Set(Array.from(document.querySelectorAll('meta[name="media-type"]'), meta => {
+      const type = meta.getAttribute('content')?.trim().toLowerCase();
+      return type === 'episode' ? 'tv' : type;
+    }));
+    if (/\/movie(?:\/|\.html$|$)/.test(url.pathname)) types.add('movie');
+    if (/\/(tv|episode)(?:\/|\.html$|$)/.test(url.pathname) || document.querySelector(
+      '[data-testid="season-episode"], .season-episode, [data-testid="episode-title"], .episode-title')) types.add('tv');
+    const [type] = types;
 
     const providerTitleId = singleValue(document, '[data-provider-title-id]',
       (element) => element.getAttribute('data-provider-title-id'));
     const episodeLabel = singleValue(document, '[data-testid="season-episode"], .season-episode',
       (element) => element.textContent);
-    // extract() accepts a label such as "S1:E2-E3"; one observation needs exactly one episode.
-    const exactEpisode = /^(S\d+\s*:\s*E\d+|Season\s+\d+\s+Episode\s+\d+)$/i.test(episodeLabel ?? '');
+    const match = /^(?:S(\d+)\s*:\s*E(\d+)|Season\s+(\d+)\s+Episode\s+(\d+))$/i.exec(episodeLabel ?? '');
+    const season = Number(match?.[1] ?? match?.[3]);
+    const episode = Number(match?.[2] ?? match?.[4]);
+    const exactEpisode = Number.isSafeInteger(season) && Number.isSafeInteger(episode);
 
     return {
       adapterId: this.id,
       adapterVersion: MOCK_ADAPTER_VERSION,
       providerTitleId: /^[A-Za-z0-9_-]{1,64}$/.test(providerTitleId ?? '') ? providerTitleId : null,
-      title: metadata.title,
-      mediaType: conflictingType ? 'unknown' : metadata.contentType,
-      season: exactEpisode ? metadata.season ?? null : null,
-      episode: exactEpisode ? metadata.episode ?? null : null,
+      title,
+      mediaType: types.size === 1 && (type === 'movie' || type === 'tv') ? type : 'unknown',
+      season: exactEpisode ? season : null,
+      episode: exactEpisode ? episode : null,
       positionSeconds: currentTime,
       durationSeconds: Number.isFinite(duration) && duration > 0 ? duration : null,
       observedAtMs: context.observedAtMs,

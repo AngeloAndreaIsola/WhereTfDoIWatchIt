@@ -59,9 +59,12 @@ describe('mock adapter observation', () => {
   it.each([
     ['no video', fixture('no-video.html')],
     ['no title', '<main data-provider-title-id="1"><video></video></main>'],
-    ['two videos', '<h1>Film</h1><video></video><video></video>'],
-    ['an advert', '<h1>Film</h1><div data-testid="advert"></div><video></video>'],
-    ['an overlong title', `<h1>${'x'.repeat(256)}</h1><video></video>`],
+    ['two videos', fixture('movie.html') + '<video></video>'],
+    ['an advert', fixture('movie.html') + '<div data-testid="advert"></div>'],
+    ['an overlong title', fixture('movie.html').replace('The Test Film', 'x'.repeat(256))],
+    ['a URL in the title', fixture('movie.html').replace('The Test Film', 'https://example.invalid/path')],
+    ['an unmarked title', fixture('movie.html').replace('data-testid="media-title"', '')],
+    ['two marked titles', fixture('movie.html') + '<h1 data-testid="media-title">Other</h1>'],
     ['broken markup', '<h1 <video <<'],
   ])('gives no observation for a page with %s', (_, html) => {
     expect(observe(page(html))).toBeNull();
@@ -89,6 +92,20 @@ describe('mock adapter observation', () => {
     const html = fixture('movie.html').replace('</main>', '<i class="season-episode">S1:E2-E3</i></main>');
     expect(observe(page(html))?.mediaType).toBe('unknown');
   });
+
+  it('ignores unrelated headings before the marked title', () => {
+    const html = fixture('movie.html').replace('<body>', '<body><h1>https://example.invalid/path</h1>');
+    expect(observe(page(html))?.title).toBe('The Test Film');
+  });
+
+  it.each([
+    ['<meta name="media-type" content="tv">', MOVIE_URL],
+    ['<i class="episode-title">Pilot</i>', MOVIE_URL],
+    ['<i data-testid="episode-title">Pilot</i>', MOVIE_URL],
+    ['', EPISODE_URL],
+  ])('rejects conflicting film evidence %s at %s', (extra, url) => {
+    expect(observe(page(fixture('movie.html') + extra), url)?.mediaType).toBe('unknown');
+  });
 });
 
 describe('WatchedTracker', () => {
@@ -99,6 +116,8 @@ describe('WatchedTracker', () => {
   let registry: AdapterRegistry;
   let tracker: WatchedTracker;
   const fetchFn = vi.fn();
+  const set = vi.fn(async (key: string, value: string) => { consent.set(key, value); });
+  const remove = vi.fn(async (key: string) => { consent.delete(key); });
 
   beforeEach(() => {
     clock = 1_000_000;
@@ -117,8 +136,7 @@ describe('WatchedTracker', () => {
         remove: async () => false,
       }, {
         get: async (key) => consent.get(key) ?? null,
-        set: async (key, value) => { consent.set(key, value); },
-        remove: async (key) => { consent.delete(key); },
+        set, remove,
       }),
       adapterRegistry: registry,
       now: () => clock,
@@ -127,6 +145,7 @@ describe('WatchedTracker', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
@@ -135,7 +154,9 @@ describe('WatchedTracker', () => {
     const doc = page(fixture(name));
     for (let position = from; position <= to; position += 10) {
       doc.querySelector('video')!.currentTime = position;
-      await tracker.sample(doc, `${ORIGIN}/${name}`);
+      expect(await tracker.sample(doc, `${ORIGIN}/${name}`)).toMatchObject(name === 'movie.html'
+        ? { mediaType: 'movie', providerTitleId: '1001' }
+        : { mediaType: 'tv', providerTitleId: '1001', season: 2, episode: 3 });
       clock += 10_000;
     }
   };
@@ -154,7 +175,8 @@ describe('WatchedTracker', () => {
     expect(await tracker.confirm(proposal.eventKey)).toBeNull();
     expect(await tracker.pendingProposals()).toEqual([]);
     expect(fetchFn).not.toHaveBeenCalled();
-    expect([...consent.keys()]).toEqual([CONSENT]);
+    expect(set).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
   });
 
   it('does not bring a rejected proposal back in the same session', async () => {
@@ -192,6 +214,72 @@ describe('WatchedTracker', () => {
     await watch(0, 500, 'movie.html');
     await watch(500, 1000, 'episode.html');
     expect(await tracker.pendingProposals()).toEqual([]);
+    await watch(500, 1000);
+    const [film] = await tracker.pendingProposals();
+    expect(film.mediaType).toBe('movie');
+    await watch(0, 500, 'episode.html');
+    const both = await tracker.pendingProposals();
+    expect(both.map(p => p.mediaType)).toEqual(['movie', 'tv']);
+    expect(both[1].eventKey).not.toBe(film.eventKey);
+  });
+
+  it.each(['reject', 'confirm'] as const)('keeps breaks across %s and ignored episodes', async action => {
+    await watch(0, 900, 'episode.html');
+    await watch(0, 880);
+    await watch(910, 910, 'episode.html');
+    await watch(900, 900);
+    const pending = await tracker.pendingProposals();
+    expect(pending.map(p => p.mediaType)).toEqual(['tv']);
+    expect(await tracker[action](pending[0].eventKey)).toBeTruthy();
+    expect(await tracker.pendingProposals()).toEqual([]);
+    await watch(920, 920, 'episode.html');
+    await watch(920, 920);
+    expect(await tracker.pendingProposals()).toEqual([]);
+    await watch(930, 940);
+    expect(await tracker.pendingProposals()).toHaveLength(1);
+  });
+
+  it('breaks continuity on a marked advert', async () => {
+    await watch(0, 880);
+    expect(await tracker.sample(page(fixture('movie.html') + '<i data-testid="advert"></i>'), MOVIE_URL)).toBeNull();
+    clock += 10000;
+    await watch(900, 900);
+    expect(await tracker.pendingProposals()).toEqual([]);
+  });
+
+  it.each(['playing', 'paused', 'conflicting'])('retains evidence past 5000 samples while %s', async mode => {
+    const doc = page(fixture('movie.html'));
+    const base = await tracker.sample(doc, MOVIE_URL);
+    let i = 0;
+    vi.spyOn(MockStreamingAdapter.prototype, 'observe').mockImplementation((_doc, _url, context) => ({
+      ...base!, ...context, title: mode === 'conflicting' && i === 1 ? 'Other' : base!.title,
+      durationSeconds: mode === 'playing' ? 6000 : 1000,
+      positionSeconds: mode === 'playing' ? i : Math.min(mode === 'paused' ? i : Math.max(0, i - 1100), 900),
+    }));
+    for (i = 1; i <= 6000; i++) {
+      clock += 1000;
+      await tracker.sample(doc, MOVIE_URL);
+      if (i === 900 && mode === 'paused') expect(await tracker.pendingProposals()).toHaveLength(1);
+    }
+    expect(await tracker.pendingProposals()).toHaveLength(mode === 'conflicting' ? 0 : 1);
+  });
+
+  it('resets the session on elapsed clock regression', async () => {
+    await watch();
+    clock -= 20000;
+    expect(await tracker.pendingProposals()).toEqual([]);
+  });
+
+  it('ignores wall clock jumps in both directions', async () => {
+    tracker = new WatchedTracker({ siteOrigin: ORIGIN, adapterRegistry: registry, permissionManager: new PermissionManager() });
+    vi.spyOn(PermissionManager.prototype, 'checkHostPermission').mockResolvedValue({ hasPermission: true, domain: ORIGIN });
+    vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    const wall = vi.spyOn(Date, 'now');
+    for (const jump of [0, SESSION_IDLE_MS * 2, -SESSION_IDLE_MS]) {
+      wall.mockReturnValue(clock + jump);
+      expect((await tracker.sample(page(fixture('movie.html')), MOVIE_URL))?.observedAtMs).toBe(clock);
+      clock += 1000;
+    }
   });
 
   it('starts a new session and forgets the old one after the idle limit', async () => {
@@ -236,6 +324,46 @@ describe('WatchedTracker', () => {
     const [{ eventKey }] = await tracker.pendingProposals();
     grants.clear();
     expect(await tracker.confirm(eventKey)).toBeNull();
+  });
+
+  const deferPermission = () => {
+    let allow!: () => void;
+    vi.spyOn(PermissionManager.prototype, 'checkHostPermission').mockImplementationOnce(() =>
+      new Promise(resolve => { allow = () => resolve({ hasPermission: true, domain: ORIGIN }); }));
+    return () => allow();
+  };
+
+  it('cancels after the gate resumes but before the page read', async () => {
+    const allow = deferPermission();
+    const { doc, read } = unreadableDocument();
+    const sample = tracker.sample(doc, MOVIE_URL);
+    allow();
+    queueMicrotask(() => tracker.stop());
+    expect(await sample).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('cancels confirmation during a deferred check', async () => {
+    await watch();
+    const [proposal] = await tracker.pendingProposals();
+    const allow = deferPermission();
+    const event = tracker.confirm(proposal.eventKey);
+    tracker.stop();
+    allow();
+    expect(await event).toBeNull();
+  });
+
+  it.each(['adapter', 'permission'])('clears state when the %s check throws', async source => {
+    await watch();
+    const [{ eventKey }] = await tracker.pendingProposals();
+    const failure = source === 'adapter'
+      ? vi.spyOn(MockStreamingAdapter.prototype, 'canHandle').mockImplementation(() => { throw Error(); })
+      : vi.spyOn(PermissionManager.prototype, 'checkHostPermission').mockRejectedValue(Error());
+    expect(await tracker.confirm(eventKey)).toBeNull();
+    expect(await tracker.reject(eventKey)).toBe(false);
+    expect(await tracker.pendingProposals()).toEqual([]);
+    failure.mockRestore();
+    expect(await tracker.pendingProposals()).toEqual([]);
   });
 
   it('fails closed on another site, a bad URL and an adapter exception', async () => {
