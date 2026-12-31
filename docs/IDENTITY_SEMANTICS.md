@@ -360,3 +360,21 @@ copy with representative data.
 Stage 2 owns the writer/reader switch, revised uniqueness, durable claims
 and fencing of late completions, including background sweeps. Stage 3 owns
 the relink transaction and operator-facing resolution response.
+
+## Wrong media type
+
+`repair_content_type --to series --movie-id <id> [<id> ...]` moves rows stored
+under the wrong media type, for example a series saved as a film. TMDb numbers
+the two separately, so such a row shows the metadata of an unrelated work.
+
+**Preview** (default) asks TMDb and writes nothing. **Apply** needs `--apply`
+and `--confirm-target <database>@<host>`. Take a verified backup first.
+
+The stored title must be a TMDb title of that number under the target type, in
+any language. Refused are title overrides, rows whose target identity already
+exists, and rows with availability, mappings, suggested matches or reviews under
+the current type.
+
+The TMDb number, title, watchlist, rating and watch history stay. The identity
+revision is retired and replaced, all TMDb metadata is overwritten, and one
+`MovieIdentityAudit` row records the old values. Each row is one transaction.
