@@ -11,13 +11,11 @@ re-create a mapping or offer that the remediation just deleted.
 
 This module adds one database-wide write barrier with two sides:
 
-* every participating canonical writer takes the barrier in **shared** mode
-  around its write transaction (:func:`writer_barrier`): availability
-  refreshes, the legacy scraper ingestion/deletion bridge and provider
-  deletion.  Shared holders coexist, so normal writers are unaffected by each
-  other;
-* the remediation takes the same key in **exclusive** mode
-  (:func:`acquire_maintenance_barrier`).  PostgreSQL grants it only when no
+* refreshes, reviews, reconciliation and the legacy scraper bridge take the
+  barrier in **shared** mode around writes (:func:`writer_barrier`);
+* provider deletion (:func:`deletion_barrier`) and remediation
+  (:func:`acquire_maintenance_barrier`) take the same key in **exclusive**
+  mode. PostgreSQL grants it only when no
   shared holder exists, and while it is held a new refresh's
   ``pg_try_advisory_lock_shared`` fails, so the refresh refuses to write.
 
@@ -202,6 +200,26 @@ def acquire_maintenance_barrier() -> MaintenanceBarrier:
 
 
 @contextmanager
+def deletion_barrier(operation: str) -> Iterator[None]:
+    """Exclude canonical writers, without checking unrelated worker locks."""
+    if not advisory_locks_supported():
+        yield
+        return
+    if getattr(_barrier_state, "depth", 0) or not _try_lock(exclusive=True):
+        raise MaintenanceInProgress(f"{operation} refused: write barrier busy; try again")
+    # The post_delete mirror reuses the exclusive acquisition.
+    _barrier_state.depth = 1
+    try:
+        yield
+    finally:
+        _barrier_state.depth = 0
+        try:
+            _unlock(exclusive=True)
+        except DatabaseError:
+            logger.exception("availability_write_barrier_exclusive_unlock_failed")
+
+
+@contextmanager
 def writer_barrier(operation: str = "availability refresh") -> Iterator[None]:
     """Hold the shared barrier for one canonical availability write.
 
@@ -209,7 +227,7 @@ def writer_barrier(operation: str = "availability refresh") -> Iterator[None]:
     skips cleanly while remediation owns the exclusive lock.  Non-PostgreSQL
     backends (SQLite tests) proceed without a database lock.
 
-    Re-entrant: when the current thread already holds the shared barrier, a
+    Re-entrant: when the current thread already holds either barrier, a
     nested call reuses that acquisition and the outermost block releases it.
     This is what lets provider deletion hold the barrier through its whole
     transaction while the ``post_delete`` mirror deletes the legacy projection.

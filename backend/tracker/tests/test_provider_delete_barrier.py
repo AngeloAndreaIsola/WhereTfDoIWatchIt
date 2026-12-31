@@ -2,7 +2,7 @@
 
 These are **control-flow tests**: SQLite cannot exercise PostgreSQL advisory
 locks, so the barrier primitives are mocked.  They prove that the endpoint
-acquires the real ``writer_barrier`` before opening its transaction, holds it
+acquires the real ``deletion_barrier`` before opening its transaction, holds it
 through every canonical deletion and the provider row itself, releases it on
 success and on failure, refuses to delete when acquisition fails, and does not
 nest a second session lock when the legacy ``post_delete`` mirror runs.
@@ -155,7 +155,7 @@ class ProviderDeleteBarrierTests(TestCase):
         # The last atomic block closed before the one unlock.
         self.assertEqual(events[-2], "atomic_exit")
         # The legacy post_delete mirror must reuse the outer acquisition.
-        try_lock.assert_called_once_with(exclusive=False)
+        try_lock.assert_called_once_with(exclusive=True)
         self.assertFalse(Provider.objects.filter(pk=provider.pk).exists())
         self.assertFalse(
             ScrapedContentMapping.objects.filter(pk=legacy.pk).exists()
@@ -183,7 +183,7 @@ class ProviderDeleteBarrierTests(TestCase):
 
         # The canonical deletes ran before the failure and were rolled back.
         self._assert_provider_rows_present(provider, legacy)
-        unlock.assert_called_once_with(exclusive=False)
+        unlock.assert_called_once_with(exclusive=True)
 
     def test_major_provider_is_refused_before_the_barrier(self):
         provider, legacy = self._seed_provider("major", 902)

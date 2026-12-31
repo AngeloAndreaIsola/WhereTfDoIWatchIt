@@ -22,6 +22,7 @@ from availability.models import (
     ProviderContent,
     ProviderContentCandidate,
 )
+from availability.services.write_barrier import MaintenanceInProgress
 from availability.services.candidate_acceptance import (
     CandidateAcceptanceError,
     CandidateAcceptanceService,
@@ -494,6 +495,8 @@ def candidate_accept(request, pk: int, tmdb_id: int):
             **exc.extra,
         }
         return JsonResponse(data, status=exc.status_code)
+    except MaintenanceInProgress:
+        return JsonResponse({"error": "Review temporarily unavailable. Please try again."}, status=503)
     except Exception as exc:
         logger.exception("Unexpected internal error in candidate_accept: %s", exc)
         return JsonResponse(
@@ -543,6 +546,8 @@ def candidate_reject(request, pk: int, tmdb_id: int):
             **exc.extra,
         }
         return JsonResponse(data, status=exc.status_code)
+    except MaintenanceInProgress:
+        return JsonResponse({"error": "Review temporarily unavailable. Please try again."}, status=503)
     except Exception as exc:
         logger.exception("Unexpected internal error in candidate_reject: %s", exc)
         return JsonResponse(
