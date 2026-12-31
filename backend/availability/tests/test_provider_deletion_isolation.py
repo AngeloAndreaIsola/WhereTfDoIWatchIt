@@ -1,6 +1,7 @@
 from contextlib import contextmanager
 from threading import Event, Thread
-from unittest.mock import MagicMock
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 from django.contrib import admin
 from django.db import connection, transaction
@@ -16,10 +17,13 @@ from tracker.services.incremental_catalogue_reconciliation import run_incrementa
 from tracker.tests.discovery_fixtures import enable_discovery_fixtures
 
 from ..domain.enums import CandidateResolutionCategory, CandidateReviewState, ContentType
+from ..domain.models import DiscoveredContent
 from ..models import ContentMapping, ProviderContent, ProviderContentCandidate
 from ..services.candidate_acceptance import CandidateAcceptanceService
 from ..services.legacy_ingest import ingest_scraped_mapping
-from ..services.write_barrier import deletion_barrier, writer_barrier
+from ..services.refresh import AvailabilityRefreshService
+from ..services.write_barrier import deletion_barrier
+from ..sources.base import SourceCapabilities, SourceFetchResult
 
 
 class ProviderDeletionTests(TransactionTestCase):
@@ -58,7 +62,9 @@ class ProviderDeletionTests(TransactionTestCase):
 
         def pause(execute, sql, params, many, context):
             result = execute(sql, params, many, context)
-            if not locked.is_set() and table in sql and "FOR UPDATE" in sql:
+            if not locked.is_set() and (
+                (table in sql and "FOR UPDATE" in sql) or sql.startswith(f'UPDATE "{model._meta.db_table}"')
+            ):
                 locked.set()
                 self.assertTrue(resume.wait(10))
             return result
@@ -97,9 +103,15 @@ class ProviderDeletionTests(TransactionTestCase):
 
     def test_provider_deletion_is_refused_while_a_writer_saves(self):
         def refresh():
-            with writer_barrier(), transaction.atomic():
-                ProviderContent.objects.select_for_update().get(pk=self.content.pk)
-                ContentMapping.objects.select_for_update().get(pk=self.mapping.pk)
+            source = SimpleNamespace(slug="race-api", name="Race API", source_type="api",
+                                     capabilities=SourceCapabilities())
+            content = DiscoveredContent(
+                provider_id=self.provider.slug, provider_content_id=self.content.provider_content_id,
+                content_type=ContentType.MOVIE, title="Refreshed", external_ids={"tmdb": "200"},
+            )
+            AvailabilityRefreshService(source=source)._persist_catalogue(SourceFetchResult(contents=[content]))
+            self.content.refresh_from_db()
+            self.assertEqual(self.content.title, "Refreshed")
 
         for write in (self._accept, refresh):
             with self.subTest(writer=write.__name__), self._during_write(write):
@@ -164,3 +176,19 @@ class ProviderDeletionTests(TransactionTestCase):
         self.assertFalse(CatalogueReconciliationRecord.objects.exists())
         resumed = run_incremental_reconciliation(provider.slug, apply=True, interval=0)
         self.assertEqual(len(resumed["records"]), 1)
+
+    def test_review_actions_answer_503_while_the_barrier_is_held(self):
+        base = f"/api/admin/provider-content/{self.content.pk}/candidates/200/"
+        review = {"reason": "Synthetic review", "expected_revision": self.mapping.revision}
+        confirm = {"mapping_id": self.row.pk, "tmdb_id": 200}
+        details = {"tmdb_id": 200, "title": "Synthetic", "content_type": ContentType.MOVIE}
+        with self._during_write(self._hold_deletion_barrier, Provider), patch(
+            "availability.services.candidate_acceptance.TMDbCandidateGateway.get_details", return_value=details,
+        ):
+            for url, body in ((base + "accept/", review), (base + "reject/", review),
+                              ("/api/scrapers/confirm-match/", confirm)):
+                with self.subTest(url=url):
+                    response = self.client.post(url, body, content_type="application/json",
+                                                HTTP_X_OPERATOR_ROLE="admin")
+                    self.assertEqual(response.status_code, 503, response.content)
+                    self.assertIn("try again", response.json()["error"].lower())

@@ -11,13 +11,11 @@ re-create a mapping or offer that the remediation just deleted.
 
 This module adds one database-wide write barrier with two sides:
 
-* every participating canonical writer takes the barrier in **shared** mode
-  around its write transaction (:func:`writer_barrier`): availability
-  refreshes, the legacy scraper ingestion/deletion bridge and provider
-  deletion.  Shared holders coexist, so normal writers are unaffected by each
-  other;
-* the remediation takes the same key in **exclusive** mode
-  (:func:`acquire_maintenance_barrier`).  PostgreSQL grants it only when no
+* refreshes, reviews, reconciliation and the legacy scraper bridge take the
+  barrier in **shared** mode around writes (:func:`writer_barrier`);
+* provider deletion (:func:`deletion_barrier`) and remediation
+  (:func:`acquire_maintenance_barrier`) take the same key in **exclusive**
+  mode. PostgreSQL grants it only when no
   shared holder exists, and while it is held a new refresh's
   ``pg_try_advisory_lock_shared`` fails, so the refresh refuses to write.
 

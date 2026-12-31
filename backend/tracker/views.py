@@ -1368,6 +1368,8 @@ def scraper_confirm_match(request):
     try:
         mapping = confirm_mapping(mapping_id, tmdb_id, content_type,
                                   expected_updated_at=data.get("expected_updated_at"))
+    except MaintenanceInProgress:
+        return Response({"error": "Review temporarily unavailable. Please try again."}, status=503)
     except ManualReviewBlocked as exc:
         return Response(exc.payload(), status=exc.status)
     return Response(ScrapedContentMappingSerializer(
