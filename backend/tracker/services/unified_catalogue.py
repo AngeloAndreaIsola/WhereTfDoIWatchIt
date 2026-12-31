@@ -221,6 +221,18 @@ def listable_matched_entries(entries, media_type):
     )
 
 
+def unfiltered_matched_count(exclude_identities):
+    """Count the matched tail when the requested page is entirely Movie rows."""
+    total = 0
+    for kind in MAPPING_TYPES_BY_MEDIA_TYPE:
+        rows = listable_matched_entries(ProviderContent.objects.all(), kind)
+        excluded = {key[0] for key in exclude_identities if key and key[1] == kind}
+        if excluded:
+            rows = rows.exclude(mapped_tmdb_id__in=excluded)
+        total += rows.order_by().values('mapped_tmdb_id').distinct().count()
+    return total
+
+
 def matched_catalogue_items(params, *, allowed_provider_slugs, exclude_identities) -> list[dict]:
     """Matched titles without a ``Movie``: one item each, from the service that saw it last."""
     watched = _text(params, "watched", "watched_status")
@@ -259,19 +271,23 @@ def _matched_rows(params, media_type, providers):
         rows = rows.filter(title__icontains=search)
     if country := _text(params, "country").upper():
         now = timezone.now()
-        rows = rows.filter(Exists(
+        # Read separately: joining offers on the computed number is very slow.
+        offered = set(
             Offer.objects.filter(
                 Q(available_from__isnull=True) | Q(available_from__lte=now),
                 Q(available_until__isnull=True) | Q(available_until__gt=now),
-                provider_id=OuterRef("provider_id"), tmdb_id=OuterRef("mapped_tmdb_id"),
+                provider__in=list(providers), country__code=country, currently_available=True,
                 content_type__in=MAPPING_TYPES_BY_MEDIA_TYPE[media_type],
-                country__code=country, currently_available=True,
             ).exclude(offer_type__in=(OfferType.RENT, OfferType.BUY))
-        ))
-    return rows.order_by("-last_seen", "identity").values(
+            .values_list("provider_id", "tmdb_id")
+        )
+    rows = rows.order_by("-last_seen", "identity").values(
         "provider_id", "mapped_tmdb_id", "title", "release_date", "last_seen",
         poster=KeyTextTransform("poster", "metadata"),
     )
+    if country:
+        return [row for row in rows if (row["provider_id"], row["mapped_tmdb_id"]) in offered]
+    return rows
 
 
 def _as_matched_item(row, key, provider, *, is_watched) -> dict:

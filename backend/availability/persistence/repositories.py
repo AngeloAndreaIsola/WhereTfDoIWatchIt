@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Exists, OuterRef, Q
 from django.utils import timezone
@@ -403,21 +405,44 @@ class OfferRepository:
         ``content_type__in`` independently could mix a movie with a series
         that happens to share its external id.
         """
+        ids_by_type = {}
+        for tmdb_id, content_type in contents:
+            ids_by_type.setdefault(content_type, set()).add(tmdb_id)
         predicate = Q()
-        for tmdb_id, content_type in set(contents):
-            predicate |= Q(tmdb_id=tmdb_id, content_type=content_type)
+        for kind, ids in ids_by_type.items():
+            predicate |= Q(tmdb_id__in=ids, content_type=kind)
         if not predicate:
             return Offer.objects.none()
         rows = Offer.objects.filter(predicate)
         if country_code:
             rows = rows.filter(country__code=country_code.upper())
-        return rows.select_related("provider", "country", "source", "sync_run").order_by("id")
+        return self._observation_values(rows)
 
     def observations_for_provider_country(self, provider, country):
         """Raw observations for one provider in one country, any lifecycle."""
-        return Offer.objects.filter(
-            provider=provider, country=country,
-        ).select_related("provider", "country", "source", "sync_run").order_by("id")
+        return self._observation_values(Offer.objects.filter(provider=provider, country=country))
+
+    @staticmethod
+    def _observation_values(rows):
+        """Only the offer and related fields consumed by bulk reconciliation."""
+        for values in rows.order_by('id').values(
+            'pk', 'identity', 'provider_id', 'country_id', 'source_id', 'sync_run_id',
+            'tmdb_id', 'content_type', 'season_number', 'episode_number', 'offer_type',
+            'provider_content_id', 'provider_url', 'quality', 'audio_languages',
+            'subtitle_languages', 'available_from', 'available_until', 'first_seen',
+            'last_seen', 'observed_at', 'currently_available', 'provider__slug',
+            'country__code', 'source__slug', 'source__configuration',
+            'sync_run__mode', 'sync_run__status',
+        ):
+            yield SimpleNamespace(
+                provider=SimpleNamespace(slug=values.pop('provider__slug')),
+                country=SimpleNamespace(code=values.pop('country__code')),
+                source=SimpleNamespace(slug=values.pop('source__slug'),
+                                       configuration=values.pop('source__configuration')),
+                sync_run=SimpleNamespace(mode=values.pop('sync_run__mode'),
+                                         status=values.pop('sync_run__status')),
+                **values,
+            )
 
     def all_observations(self):
         """Every raw observation row, for database-wide reconciliation audits."""
@@ -618,6 +643,15 @@ class OfferPriceRepository:
             row.validation_error = (error or "price not reported")[:100]
         row.save()
         return row
+
+    def variant_prices(self, provider, country):
+        """Coverage needs variant windows, even if a price is no longer current."""
+        identities = Offer.objects.filter(provider=provider, country=country).exclude(
+            identity='',
+        ).values('identity')
+        return OfferPrice.objects.exclude(variants=[]).filter(
+            offer_identity__in=identities,
+        ).select_related('source').order_by('source__slug', 'id')
 
     def for_identities(self, identities):
         """Every price row for the given canonical offer identities."""
@@ -1104,20 +1138,32 @@ class MappingRepository:
         provider_ids = {provider_id for provider_id, _ in keys}
         pcids = {pcid for _, pcid in keys}
         resolved = {}
-        rows = ContentMapping.objects.select_related("provider", "source", "content__source").filter(
+        rows = ContentMapping.objects.filter(
             provider_id__in=provider_ids,
             provider_content_id__in=pcids,
         )
-        for mapping in rows:
-            key = (mapping.provider_id, mapping.provider_content_id)
-            if key in keys:
-                resolved[key] = (
-                    mapping
-                    if mapping_is_trusted(
-                        mapping.provider.slug, mapping.match_method, mapping.source.slug
-                    )
-                    else None
+        for provider, pcid, slug, method, source, tmdb in rows.values_list(
+            'provider_id', 'provider_content_id', 'provider__slug', 'match_method',
+            'source__slug', 'tmdb_id',
+        ):
+            if (provider, pcid) in keys:
+                resolved[provider, pcid] = (
+                    SimpleNamespace(tmdb_id=tmdb) if mapping_is_trusted(slug, method, source) else None
                 )
+        # A season whose trusted mapping names another title may still belong to
+        # its series; only that check reads the linked JustWatch discovery entry.
+        children = {
+            key for row in observations if row.content_type == ContentType.SEASON
+            and (mapping := resolved.get(key := (row.provider_id, row.provider_content_id)))
+            and mapping.tmdb_id != row.tmdb_id
+        }
+        if children:
+            for mapping in rows.filter(
+                provider_content_id__in={pcid for _, pcid in children},
+            ).select_related('source', 'content__source'):
+                key = (mapping.provider_id, mapping.provider_content_id)
+                if key in children:
+                    resolved[key] = mapping
         return resolved
 
     def summaries_for_provider_content(self, observations) -> dict:
