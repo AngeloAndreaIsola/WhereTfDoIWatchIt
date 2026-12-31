@@ -7,6 +7,8 @@ import CountrySelect from "@/components/CountrySelect";
 import {
   fetchProviderMarketCatalogue,
   refreshProvider,
+  refreshSubscriptions,
+  SubscriptionRefreshResult,
   saveMarketSelection,
   setProviderAccessMode,
   syncProviderCatalogue,
@@ -64,6 +66,9 @@ export default function SubscriptionsPage() {
   const [importSuccess, setImportSuccess] = useState("");
 
   const [refreshingFree, setRefreshingFree] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [submissionError, setSubmissionError] = useState("");
+  const [admissions, setAdmissions] = useState<SubscriptionRefreshResult[] | null>(null);
   const [refreshingScrapers, setRefreshingScrapers] = useState(false);
   const [refreshResults, setRefreshResults] = useState<Record<string, string>>({});
 
@@ -77,7 +82,7 @@ export default function SubscriptionsPage() {
   const [refreshPending, setRefreshPending] = useState<ReadonlySet<string>>(new Set());
   const [refreshErrors, setRefreshErrors] = useState<Record<string, string>>({});
 
-  const pollsRef = useRef(0);
+  const [polls, setPolls] = useState(0);
 
   const readProviders = useCallback(async (showLoading: boolean) => {
     const request = ++catalogueRequest.current;
@@ -113,24 +118,22 @@ export default function SubscriptionsPage() {
 
   const anyRefreshing = providers.some((p) => p.refreshing);
   const shouldPoll = anyRefreshing || refreshPending.size > 0;
+  const pollingStopped = shouldPoll && polls >= MAX_POLLS;
 
   // Poll the single list endpoint while anything is in flight: queued
   // catalogue sources flip `refreshing` only when the worker starts/finishes
   // them, and a scraper press needs one final read for its new counts/last run.
   useEffect(() => {
-    if (!shouldPoll) {
-      pollsRef.current = 0;
-      return;
-    }
-    if (pollsRef.current >= MAX_POLLS) return;
-    const interval =
-      pollsRef.current < FAST_POLLS ? POLL_INTERVAL_MS : SLOW_POLL_INTERVAL_MS;
-    const timer = setTimeout(() => {
-      pollsRef.current += 1;
-      void silentFetchProviders();
+    if (!shouldPoll || pollingStopped) return;
+    const interval = polls < FAST_POLLS ? POLL_INTERVAL_MS : SLOW_POLL_INTERVAL_MS;
+    const timer = setTimeout(async () => {
+      await silentFetchProviders();
+      setPolls((count) => count + 1);
     }, interval);
     return () => clearTimeout(timer);
-  }, [shouldPoll, providers, silentFetchProviders]);
+  }, [shouldPoll, pollingStopped, polls, silentFetchProviders]);
+
+  if (!shouldPoll && polls > 0) setPolls(0);
 
   useEffect(() => {
     fetchProviders();
@@ -268,6 +271,31 @@ export default function SubscriptionsPage() {
     [silentFetchProviders]
   );
 
+  const handleRefreshSubscriptions = async () => {
+    setSubmitting(true);
+    setSubmissionError("");
+    setAdmissions(null);
+    try {
+      const results = await refreshSubscriptions();
+      setAdmissions(results);
+      const active = results.filter((row) => row.result !== "skipped").map((row) => row.slug);
+      if (active.length) {
+        setPolls(0);
+        setRefreshPending((prev) => new Set(Array.from(prev).concat(active)));
+        setRefreshErrors((prev) => {
+          const next = { ...prev };
+          for (const slug of active) delete next[slug];
+          return next;
+        });
+        void silentFetchProviders();
+      }
+    } catch (err) {
+      setSubmissionError(err instanceof Error ? err.message : "Could not request refresh.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleRefreshFreeProviders = async () => {
     setRefreshingFree(true);
     setRefreshResults((prev) => ({ ...prev, __free__: "Refreshing…" }));
@@ -354,6 +382,7 @@ export default function SubscriptionsPage() {
     }
   };
 
+  const hasSubscriptions = providers.some((p) => p.is_subscribed);
   const hostNames = Object.fromEntries(providers.map((p) => [p.slug, p.name]));
   const majorProviders = providers.filter((p) => p.is_major);
   const bvodProviders = providers.filter((p) => p.category === "bvod");
@@ -479,7 +508,40 @@ export default function SubscriptionsPage() {
       )}
 
       {!loading && !fetchError && (
-        <div className="space-y-10">
+        <div className={`space-y-10 ${pollingStopped ? "[&_button[aria-label^=Refresh]:disabled_svg]:animate-none" : ""}`}>
+          <div className="space-y-2 text-sm text-gray-700 dark:text-gray-300">
+            <button
+              type="button"
+              onClick={handleRefreshSubscriptions}
+              disabled={!hasSubscriptions || submitting}
+              aria-describedby="subscription-refresh-help"
+              className="rounded-lg bg-blue-600 px-4 py-2 font-semibold text-white hover:bg-blue-700 focus-visible:ring-2 focus-visible:ring-blue-400 disabled:opacity-50 dark:bg-blue-700 dark:hover:bg-blue-600"
+            >
+              Refresh my subscriptions
+            </button>
+            <p id="subscription-refresh-help">
+              Updates the full catalogues of your subscribed services in the background, not individual titles.
+              {!hasSubscriptions && " Subscribe to a service to enable refresh."}
+            </p>
+            <div role="status" aria-atomic="true">
+              {submitting && "Requesting catalogue refresh…"}
+              {admissions && (
+                <>
+                  <p>
+                    Last request: {admissions.filter((r) => r.result === "queued").length} queued, {" "}
+                    {admissions.filter((r) => r.result === "already_running").length} already running.
+                  </p>
+                  <ul>
+                    {admissions.map((row) => row.result === "skipped" && (
+                      <li key={row.slug}>Skipped {row.name}: {row.reason}</li>
+                    ))}
+                  </ul>
+                </>
+              )}
+              {pollingStopped && <p>Refresh still running. Automatic updates have stopped. Check back later.</p>}
+            </div>
+            {submissionError && <p role="alert" className="text-red-600 dark:text-red-400">{submissionError}</p>}
+          </div>
           {/* Section 1: Fixed Major Streaming Providers (Top) */}
           <section className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm dark:border-gray-800 dark:bg-gray-900">
             <div className="mb-4">

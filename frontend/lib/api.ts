@@ -1402,6 +1402,20 @@ export interface ProviderRefreshResponse {
   error?: string;
 }
 
+export type SubscriptionRefreshResult = { slug: string; name: string } & (
+  | { result: "queued" | "already_running"; work_id: number }
+  | { result: "skipped"; reason: string }
+);
+
+export async function refreshSubscriptions(): Promise<SubscriptionRefreshResult[]> {
+  const res = await fetch("/api/subscriptions/refresh/", { method: "POST" });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok || !Array.isArray(body.results)) {
+    throw new Error(body.error ?? `Refresh request failed (${res.status})`);
+  }
+  return body.results;
+}
+
 export async function refreshProvider(
   providerSlug: string
 ): Promise<ProviderRefreshResponse> {
