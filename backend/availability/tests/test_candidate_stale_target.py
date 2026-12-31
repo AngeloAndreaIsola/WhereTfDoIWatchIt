@@ -344,14 +344,17 @@ class CandidateStaleTargetTests(TransactionTestCase):
             [s.kind for s in preflight],
             [f"select:{CONTENT_TABLE}", f"select:{CANDIDATE_TABLE}"],
         )
-        # Exact statement list: one locked get per original pk in order, the
-        # target row really absent, and no mapping lock, DML or reselection.
+        # Exact statement list: for accept the movie, which does not exist here,
+        # then one locked get per original pk in order, the target row really
+        # absent, and no mapping lock, DML or reselection.
         locks = [(f"lock:{CONTENT_TABLE}", (self.content_pk,), 0)]
         if loss == "candidate":
             locks = [
                 (f"lock:{CONTENT_TABLE}", (self.content_pk,), 1),
                 (f"lock:{CANDIDATE_TABLE}", (self.candidate_pk,), 0),
             ]
+        if action == "accept":
+            locks.insert(0, (f"lock:{Movie._meta.db_table}", (self.tmdb_id, ContentType.MOVIE), 0))
         self.assertEqual(
             [s.kind for s in after],
             ["barrier-acquire", *[kind for kind, _, _ in locks], "barrier-release"],
