@@ -321,6 +321,7 @@ class SourceRoutingTests(TestCase):
                 return_value=[("NL", "netflix"), ("AU", "netflix")],
             ), patch(
                 "tracker.services.justwatch_sync.refresh_justwatch_partitions",
+                return_value={"locked": False, "attempted": 1, "results": []},
             ) as coordinator, patch(
                 "tracker.services.bulk_refresh._try_source_lock",
                 return_value=True,
