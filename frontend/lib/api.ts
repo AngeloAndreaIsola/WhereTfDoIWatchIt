@@ -473,6 +473,54 @@ export async function fetchUnifiedCatalog(
   return res.json();
 }
 
+export interface CatalogCoverageResponse {
+  provider: { slug: string; name: string };
+  country: string;
+  generated_at: string;
+  titles: {
+    known: number;
+    confirmed_included_or_free: number;
+    confirmed_extra_payment: number;
+    source_reported: number;
+    last_seen_earlier: number;
+    uncertain: number;
+    not_available_now: number;
+  };
+  service_wide: {
+    catalogue_entries: number;
+    unmatched_entries: number;
+    entries_not_listed: number;
+  };
+  reads: {
+    state: "no_recorded_read" | "title_checks_only" | "catalogue_read";
+    last_catalogue_read_at: string | null;
+    last_title_check_at: string | null;
+    latest_incomplete: boolean;
+    sources: {
+      slug: string;
+      name: string;
+      last_catalogue_read_at: string | null;
+      last_title_check_at: string | null;
+    }[];
+  };
+}
+
+export async function fetchCatalogCoverage(
+  provider: string,
+  country: string,
+  signal?: AbortSignal
+): Promise<CatalogCoverageResponse> {
+  const searchParams = new URLSearchParams({ provider, country });
+  const res = await fetch(`/api/catalog/coverage/?${searchParams.toString()}`, { signal });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(
+      body.error ?? `Failed to fetch catalog coverage (${res.status})`
+    );
+  }
+  return res.json();
+}
+
 // ─── Watchable homepage ──────────────────────────────────────────────────────
 
 export type WatchableStatus = "watchable_here" | "watchable_vpn";

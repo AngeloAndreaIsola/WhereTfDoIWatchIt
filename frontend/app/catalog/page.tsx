@@ -5,6 +5,7 @@ import Link from "next/link";
 import TitlePoster from "@/components/TitlePoster";
 import { PosterInventory } from "@/components/PosterInventory";
 import { useSearchParams, useRouter, usePathname } from "next/navigation";
+import { CatalogCoverage } from "@/components/CatalogCoverage";
 import { FilterBar, FilterState } from "@/components/FilterBar";
 import { VpnWatchModal } from "@/components/VpnWatchModal";
 import { WhyCantIWatchModal, ExcludedOffer } from "@/components/WhyCantIWatchModal";
@@ -493,7 +494,7 @@ function CatalogPageClient() {
           Catalog
         </h1>
         <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-          Browse all titles across major, bvod, and scraper streaming providers in one place.
+          Browse the titles we know about. This is not a complete list of what each service offers.
         </p>
       </div>
 
@@ -504,6 +505,9 @@ function CatalogPageClient() {
         showLanguageFilters={true}
         showProviderCategories={true}
       />
+
+      {/* The filter bar only sets the current location, so that is the default country. */}
+      <CatalogCoverage providers={filters.providers} country={filters.country || currentCountry || ""} />
 
       {/* Scrape panel */}
       <div className="space-y-3">

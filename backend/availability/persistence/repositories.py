@@ -413,6 +413,12 @@ class OfferRepository:
             rows = rows.filter(country__code=country_code.upper())
         return rows.select_related("provider", "country", "source", "sync_run").order_by("id")
 
+    def observations_for_provider_country(self, provider, country):
+        """Raw observations for one provider in one country, any lifecycle."""
+        return Offer.objects.filter(
+            provider=provider, country=country,
+        ).select_related("provider", "country", "source", "sync_run").order_by("id")
+
     def all_observations(self):
         """Every raw observation row, for database-wide reconciliation audits."""
         return Offer.objects.select_related(
