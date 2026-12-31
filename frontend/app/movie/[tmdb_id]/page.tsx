@@ -14,7 +14,7 @@ import LastKnownOffers from "@/components/LastKnownOffers";
 import CastList from "@/components/CastList";
 import RatingEditor, { useMountedRef, useRatedUserData } from "@/components/RatingEditor";
 import type { LinkTmdbResponse, PrimeOffer, PrimeMovieResponse, UnofficialMovieOffer } from "@/lib/api";
-import { posterImageUrl } from "@/lib/posterHydration";
+import { POSTER_IMAGE_BASE, posterImageUrl } from "@/lib/posterHydration";
 import {
   addToWatchlist,
   fetchPrimeMovieOffers,
@@ -428,6 +428,7 @@ function MovieDetail({ tmdbId, userData, record, saveRating }: { tmdbId: number 
               {posterUrl ? (
                 <Image
                   src={posterUrl}
+                  unoptimized={!posterUrl.startsWith(POSTER_IMAGE_BASE)}
                   alt={data.movie.title}
                   fill
                   sizes="180px"
