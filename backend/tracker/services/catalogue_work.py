@@ -26,7 +26,7 @@ class SourceGuard:
     heartbeat = None
 
     def before_fetch(self):
-        self.check_session()
+        self.require_lock()
         if self.heartbeat:
             beat = self.heartbeat
             if beat.failed.is_set() or not owned(beat.pk, beat.token).exists():
@@ -52,6 +52,21 @@ class SourceGuard:
     def check_session(self):
         if not self.acquired or connection.connection is not self.session or self.session.closed:
             raise RuntimeError('catalogue lock session lost')
+
+    def require_lock(self):
+        from .bulk_refresh import _catalogue_lock_key
+        self.check_session()
+        key = _catalogue_lock_key(self.source)
+        # PostgreSQL splits a bigint advisory key into two unsigned OIDs;
+        # objsubid=1 distinguishes it from the two-int advisory lock namespace.
+        with connection.cursor() as cursor:
+            cursor.execute("""
+                SELECT 1 FROM pg_locks WHERE locktype = 'advisory'
+                AND pid = pg_backend_pid() AND granted AND mode = 'ExclusiveLock'
+                AND classid = %s AND objid = %s AND objsubid = 1
+            """, [(key >> 32) & 0xffffffff, key & 0xffffffff])
+            if not cursor.fetchone():
+                raise RuntimeError('catalogue source lock lost')
 
     def discard(self):
         self.acquired = False
@@ -124,7 +139,7 @@ def finish(row, error):
 
 @transaction.atomic
 def claim(pk, guard):
-    guard.check_session()
+    guard.require_lock()
     row = CatalogueSourceWork.objects.select_for_update().filter(pk=pk, source=guard.source).first()
     if not row or not CatalogueSourceWork.objects.filter(ELIGIBLE, pk=pk).exists():
         return None, []
@@ -162,8 +177,8 @@ def owned(pk, token):
 
 @transaction.atomic
 def settle(pk, token, guard, error):
-    guard.check_session()
-    row = owned(pk, token).select_for_update().first()
+    guard.require_lock()
+    row = owned(pk, token).filter(source=guard.source).select_for_update().first()
     if not row:
         return 'lost'
     if guard.audit_id:
@@ -232,7 +247,7 @@ def execute(pk, token, guard, snapshot, run):
 
 
 def collect(pk, token, guard, snapshot, run):
-    guard.check_session()
+    guard.require_lock()
     if not owned(pk, token).exists():
         return 'lost'
     try:

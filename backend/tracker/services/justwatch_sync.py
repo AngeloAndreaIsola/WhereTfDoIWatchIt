@@ -462,6 +462,7 @@ def _run_partitions(*, partitions, max_partitions, content_type, source,
     source_row, _ = _source_row(source)
     results = []
     for partition in plan:
+        guard.before_fetch()
         country_code = partition.country
         provider_slug = partition.provider
         partition_id = _partition_id(

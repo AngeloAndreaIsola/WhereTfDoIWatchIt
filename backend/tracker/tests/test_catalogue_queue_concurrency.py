@@ -76,6 +76,90 @@ class QueueRaceTests(TransactionTestCase):
             self.assertEqual(_Task(queue.tick, succeeded).start().finish(), [])
             self.assertEqual(self.work.get().attempts, 0)
 
+    def test_same_scan_only_one_fetch_per_source(self):
+        queue.enqueue(['tubi'])
+        barrier = threading.Barrier(2, timeout=8)
+        calls = []
+        take = bulk_refresh._try_source_lock
+
+        def race(source):
+            if source == 'pbs':
+                barrier.wait()
+            return take(source)
+
+        def fetch(source, *_):
+            calls.append(source)
+            return succeeded(source) if source == 'pbs' else {}
+
+        with patch.object(bulk_refresh, '_try_source_lock', race):
+            tasks = [_Task(queue.tick, fetch).start() for _ in range(2)]
+            outcomes = tasks[0].finish() + tasks[1].finish()
+        self.assertCountEqual(calls, ['pbs', 'tubi'])
+        self.assertCountEqual(outcomes, [('pbs', 'done'), ('tubi', 'failed')])
+
+    def test_session_without_lock_cannot_settle(self):
+        def release(source, *_):
+            bulk_refresh.release_source_lock(source)
+            return succeeded(source)
+
+        with self.assertRaises(RuntimeError):
+            queue.tick(release)
+        self.assertEqual(self.work.get().status, 'running')
+
+    def test_failed_claim_commit_does_not_consume_attempt(self):
+        with patch.object(connection, 'commit', side_effect=DatabaseError('before commit')):
+            self.assertEqual(queue.tick(succeeded), [('pbs', 'unknown')])
+        self.assertEqual(self.work.get().attempts, 0)
+        self.assertTrue(_Task(probe).start().finish())
+
+    def test_heartbeat_shutdown_and_takeover(self):
+        beats = []
+        renew = queue.owned
+
+        def fail_renewal(*args):
+            if beats and threading.current_thread() is beats[0]:
+                raise DatabaseError('heartbeat disconnected')
+            return renew(*args)
+
+        def lose_sessions(source, guard, *_):
+            beats.append(guard.heartbeat)
+            if not guard.heartbeat.failed.wait(5):
+                raise AssertionError('missing failure signal')
+            connection.close()
+            return succeeded(source)
+
+        with patch.object(queue, 'owned', fail_renewal), \
+             patch.object(queue.Heartbeat, 'interval', 0.05), self.assertRaises(RuntimeError):
+            queue.tick(lose_sessions)
+        self.assertFalse(beats[0].is_alive())
+        self.assertTrue(beats[0].failed.is_set())
+        old = self.work.get()
+        self.work.update(lease_expires_at=timezone.now())
+        self.assertEqual(queue.tick(succeeded), [('pbs', 'done')])
+        with queue.SourceGuard('pbs') as guard:
+            self.assertEqual(queue.settle(old.id, old.claim_token, guard, ''), 'lost')
+
+    def test_card_during_settlement(self):
+        from tracker.services.provider_status import _catalogue_run_status
+
+        def read():
+            return _catalogue_run_status({'pbs'})['pbs']
+
+        with queue.SourceGuard('pbs') as guard:
+            token, _ = queue.claim(self.row.id, guard)
+            with transaction.atomic():
+                queue.settle(self.row.id, token, guard, 'pre-audit failure')
+                before = _Task(read).start().finish()
+        self.assertTrue(before['running'])
+        self.assertFalse(before['error'])
+        self.assertEqual(read(), {'running': False, 'error': 'pre-audit failure', 'last_run': None})
+
+    def test_expired_unknown_is_unsafe(self):
+        self.work.update(source='unknown', status='running', claim_token=uuid4(),
+                         attempts=1, lease_expires_at=timezone.now())
+        self.assertEqual(queue.tick(succeeded), [('unknown', 'unsafe')])
+        self.assertFalse(queue.safe_recovery('watchmode'))
+
     def test_settlement_and_admission_both_orders(self):
         requester = AvailabilityRefresh.objects.create()
         with queue.SourceGuard('pbs') as guard:
