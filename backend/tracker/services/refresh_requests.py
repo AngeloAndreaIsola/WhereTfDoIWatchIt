@@ -701,9 +701,12 @@ def request_import_refresh(
     priority: int = RefreshPriority.WATCHLIST,
     *,
     entering: bool = False,
+    country: str | None = None,
     source_configuration=None,
 ) -> RefreshRequest | None:
     """Refresh-request rule for imported titles.
+
+    ``country`` is the importing user's market; "" means they selected none.
 
     Only requests refresh where it is useful:
 
@@ -724,6 +727,7 @@ def request_import_refresh(
     return request_availability_refresh(
         movie,
         priority=priority,
+        country=country,
         if_stale=True, expected_revision=expected,
         source_configuration=source_configuration,
     )

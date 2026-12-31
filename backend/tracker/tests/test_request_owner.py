@@ -164,6 +164,10 @@ class ImporterOwnerTests(RequestOwnerTestCase):
                     response = post(client, movie, spoof)
                     self.assertEqual(response.status_code, 200, response.content)
                     self.assertEqual(self.owners_of(movie), [owner])
+                    self.assertEqual(
+                        set(RefreshRequest.objects.filter(movie=movie).values_list("country", flat=True)),
+                        {COUNTRIES[owner]},
+                    )
 
     def test_google_interests(self):
         def post(client, movie, spoof):
@@ -251,20 +255,36 @@ class RefreshOwnerTests(RequestOwnerTestCase):
             self.assertEqual(response.status_code, 200, response.content)
             self.assertEqual(response.data["pending"], counts[owner])
 
-    def test_run_reads_use_the_viewers_titles(self):
-        run = AvailabilityRefresh.objects.create(
-            run_type=AvailabilityRefreshType.WATCHLIST,
-            status=AvailabilityRefreshStatus.RUNNING, started_at=timezone.now(),
-        )
-        for path in ("/api/availability/refreshes/", f"/api/availability/refreshes/{run.pk}/"):
-            for client, owner in self.viewers():
-                with self.subTest(path=path), patch(
-                    "tracker.views._serialize_refresh", return_value={},
-                ) as serialize:
-                    self.assertEqual(client.get(path).status_code, 200)
-                    self.assertTrue(serialize.called)
-                    for call in serialize.call_args_list:
-                        self.assertEqual(call.args[1], [self.own[owner].pk])
+    def test_reading_a_run_never_changes_its_scope(self):
+        def run(**fields):
+            return AvailabilityRefresh.objects.create(
+                run_type=AvailabilityRefreshType.WATCHLIST,
+                status=AvailabilityRefreshStatus.RUNNING, started_at=timezone.now(), **fields,
+            )
+
+        frozen = run(title_filter=[self.own[ALICE].pk, self.shared.pk], source_policy=["justwatch"])
+        empty = run(title_filter=[], source_policy=["justwatch"], total_titles=5)
+        unrecorded = run(total_titles=7)
+        for client, _owner in self.viewers():
+            for path in ("/api/availability/refreshes/", *(
+                f"/api/availability/refreshes/{r.pk}/" for r in (frozen, empty, unrecorded)
+            )):
+                self.assertEqual(client.get(path).status_code, 200)
+            for row, total in ((frozen, 2), (empty, 0), (unrecorded, 7)):
+                row.refresh_from_db()
+                self.assertEqual(row.total_titles, total)
+            self.assertFalse(unrecorded.sources.exists())
+
+    def test_budgeted_refresh_uses_the_viewers_country(self):
+        for client, owner in self.viewers():
+            with patch(
+                "tracker.services.bulk_refresh.eligible_aggregator_sources", return_value=[],
+            ) as eligible, patch(
+                "tracker.services.bulk_refresh._candidate_movies", return_value={},
+            ):
+                response = client.post("/api/watchlist/refresh/", {"budget": 1}, format="json")
+            self.assertEqual(response.status_code, 200, response.content)
+            self.assertEqual(eligible.call_args.args[1], COUNTRIES[owner])
 
     def test_availability_report(self):
         for client, owner in self.viewers():
@@ -479,3 +499,30 @@ class SecondOwnerSameTitleTests(RequestOwnerTestCase):
         )
         self.assertEqual(response.status_code, 201, response.content)
         self.assertCountEqual(self.owners_of(self.shared), [ALICE, BOB])
+
+
+@override_settings(WTDW_LEGACY_OWNER_ID=None)
+class DefaultOwnerTests(RequestOwnerTestCase):
+    """Not logged in and nothing configured: owner 1, as before."""
+
+    def test_reads_and_writes_stay_with_owner_1(self):
+        client = APIClient()
+        own = self.own[DEFAULT_OWNER]
+        self.assertEqual(client.get("/api/preferences/").data["current_country"], "US")
+        self.assertEqual([i["movie"]["id"] for i in client.get("/api/watchlist/").data], [own.pk])
+        detail = client.get(f"/api/movie/{self.shared.pk}/").data
+        for data in (detail, detail["movie"]):
+            self.assertEqual(data["user_data"]["rating"], 1.0)
+            self.assertEqual([e["rating"] for e in data["watch_events"]], [1.0])
+        [provider] = [p for p in client.get("/api/providers/").data if p["slug"] == self.provider.slug]
+        self.assertEqual((provider["is_subscribed"], provider["access_mode"]), (True, "included"))
+        for kind in ("watchlist", "watched"):
+            body = client.get(f"/api/export/{kind}/").content.decode()
+            self.assertIn("Own 1", body)
+            self.assertNotIn(f"Own {ALICE}", body)
+        RefreshRequest.objects.all().delete()  # opening the detail page queued one
+        response = client.post("/api/watchlist/refresh-explicit/", {}, format="json")
+        self.assertEqual(response.status_code, 202, response.content)
+        self.assertEqual(
+            set(RefreshRequest.objects.values_list("movie_id", "country")), {(own.pk, "US")},
+        )

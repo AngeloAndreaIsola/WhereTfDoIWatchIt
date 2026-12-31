@@ -2372,7 +2372,7 @@ def _watchlist_movie_ids(user: int) -> list[int]:
     )
 
 
-def _serialize_refresh(refresh, movie_ids) -> dict:
+def _serialize_refresh(refresh) -> dict:
     """One refresh run as the UI consumes it, with live per-source progress.
 
     **Progress counters are recomputed on read; the run *status* is not.**
@@ -2387,11 +2387,15 @@ def _serialize_refresh(refresh, movie_ids) -> dict:
     would be making the transition itself — which is how a run gets marked
     COMPLETED by a GET request, and how a crashed run gets quietly reported
     as a success.
+
+    Progress covers the titles frozen when the run started, never the reader's
+    watchlist: runs are visible to every viewer, and reading must not change
+    one. A run that recorded no scope keeps its stored counters.
     """
-    if refresh.status not in TERMINAL_STATUSES:
+    if refresh.status not in TERMINAL_STATUSES and (refresh.title_filter or refresh.source_policy):
         # Not terminal yet: refresh the progress rows so the UI can show what
         # is moving, but leave the status to the worker.
-        sync_run_progress(refresh, movie_ids, batch=refresh.batch)
+        sync_run_progress(refresh, refresh.title_filter, batch=refresh.batch)
     return {
         "id": refresh.pk,
         "type": refresh.run_type,
@@ -2584,12 +2588,11 @@ def availability_refresh_list(request):
     lifecycle; see ``refresh_lifecycle.AvailabilityRefreshLifecycle``.
     """
     runs = AvailabilityRefresh.objects.all()[:20]
-    movie_ids = _watchlist_movie_ids(viewer_id(request))
     current = active_refresh()
     return Response(
         {
-            "results": [_serialize_refresh(run, movie_ids) for run in runs],
-            "active": _serialize_refresh(current, movie_ids) if current else None,
+            "results": [_serialize_refresh(run) for run in runs],
+            "active": _serialize_refresh(current) if current else None,
         },
         status=status.HTTP_200_OK,
     )
@@ -2604,7 +2607,7 @@ def availability_refresh_detail(request, pk: int):
             {"error": "refresh not found"}, status=status.HTTP_404_NOT_FOUND
         )
     return Response(
-        _serialize_refresh(refresh, _watchlist_movie_ids(viewer_id(request))),
+        _serialize_refresh(refresh),
         status=status.HTTP_200_OK,
     )
 
@@ -2659,7 +2662,7 @@ def availability_refresh_start(request):
             **result,
             "now": started_at.timestamp(),
             "catalogue_queued": stale_catalogue,
-            "refresh": _serialize_refresh(refresh, movie_ids),
+            "refresh": _serialize_refresh(refresh),
         },
         status=status.HTTP_202_ACCEPTED,
     )

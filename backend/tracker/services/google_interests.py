@@ -515,6 +515,7 @@ def import_interests(
     from tracker.services.membership import get_or_create_watchlist_membership
     from availability.freshness import source_configuration_snapshot
     from availability.sources import DEFAULT_SOURCE_SLUG
+    from tracker.services.preferences import resolve_source_country
     from tracker.services.refresh_requests import request_import_refresh
     from tracker.services.tmdb import TMDbClient
 
@@ -523,6 +524,7 @@ def import_interests(
     import_freshness_configuration = source_configuration_snapshot().get(
         DEFAULT_SOURCE_SLUG, {}
     )
+    country = resolve_source_country(user_id) or ""
 
     # Fast in-memory cache of local movies to prevent repeated TMDb calls.
     local_movies_by_title_year: dict[tuple[str, Optional[int]], Movie] = {}
@@ -625,6 +627,7 @@ def import_interests(
             movie,
             priority=RefreshPriority.WATCHLIST,
             entering=movie_created or item_created,
+            country=country,
             source_configuration=import_freshness_configuration,
         )
 

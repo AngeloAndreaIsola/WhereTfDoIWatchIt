@@ -43,6 +43,7 @@ from availability.freshness import source_configuration_snapshot
 from availability.sources import DEFAULT_SOURCE_SLUG
 from ..models import Movie, MovieWatchEvent, RefreshPriority, UserMovieData, WatchlistItem
 from .membership import get_or_create_watchlist_membership
+from .preferences import resolve_source_country
 from .refresh_requests import request_import_refresh
 from .tmdb import TMDbClient, TMDbMovie
 
@@ -688,6 +689,7 @@ def import_rows(
     import_freshness_configuration = source_configuration_snapshot().get(
         DEFAULT_SOURCE_SLUG, {}
     )
+    country = resolve_source_country(user_id) or ""
 
     # Index each typed identity under its title and optional release year.
     # A title can have several exact local matches in the same namespace.
@@ -910,6 +912,7 @@ def import_rows(
                 movie,
                 priority=RefreshPriority.WATCHLIST,
                 entering=movie_created or item_created,
+                country=country,
                 source_configuration=import_freshness_configuration,
             )
         else:
@@ -917,6 +920,7 @@ def import_rows(
                 movie,
                 priority=RefreshPriority.BACKGROUND,
                 entering=movie_created,
+                country=country,
                 source_configuration=import_freshness_configuration,
             )
 

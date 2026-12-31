@@ -499,7 +499,7 @@ class ReadPathTests(TestCase):
         add_request(self.movie, WM, RefreshRequestStatus.DONE, batch)
         AvailabilityRefreshLifecycle.start(run)
 
-        payload = views._serialize_refresh(run, [self.movie.pk])
+        payload = views._serialize_refresh(run)
         run.refresh_from_db()
         self.assertEqual(payload["status"], AvailabilityRefreshStatus.RUNNING)
         self.assertEqual(run.status, AvailabilityRefreshStatus.RUNNING)
@@ -514,6 +514,6 @@ class ReadPathTests(TestCase):
         finalise_run(run, [self.movie.pk])
         run.refresh_from_db()
         settled = run.status
-        payload = views._serialize_refresh(run, [self.movie.pk])
+        payload = views._serialize_refresh(run)
         self.assertEqual(payload["status"], settled)
         self.assertFalse(payload["is_active"])
