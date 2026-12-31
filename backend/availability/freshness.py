@@ -278,26 +278,20 @@ def stale_sources(
     if content_type is not None:
         scope_query = scope_query.filter(content_type=content_type)
 
-    if sources is None:
-        observed = set(
-            scope_query.values_list("source__slug", flat=True).distinct()
-        )
-        candidates = observed | {DEFAULT_SOURCE_SLUG}
-    else:
-        candidates = set(sources)
+    if sources is not None:
+        sources = set(sources)
+        scope_query = scope_query.filter(source__slug__in=sources)
+    latest_by_slug = {
+        row["source__slug"]: row["latest"]
+        for row in scope_query.values("source__slug").annotate(latest=Max("last_seen"))
+    }
+    candidates = latest_by_slug.keys() | {DEFAULT_SOURCE_SLUG} if sources is None else sources
 
     configurations = (
         source_configuration_snapshot(candidates)
         if source_configurations is None
         else source_configurations
     )
-
-    latest_by_slug = {
-        row["source__slug"]: row["latest"]
-        for row in scope_query.filter(source__slug__in=candidates)
-        .values("source__slug")
-        .annotate(latest=Max("last_seen"))
-    }
     moment = _now(now)
     return sorted(
         slug

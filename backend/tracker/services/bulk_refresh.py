@@ -50,11 +50,11 @@ from django.utils import timezone
 from availability.domain.enums import ContentType
 from availability.freshness import (
     TITLE_AGGREGATORS,
-    _is_stale_at,
     freshness_for,
     source_configuration_snapshot,
     source_is_stale,
     source_last_seen,
+    stale_sources,
 )
 from availability.models import Country, Offer, Source
 from availability.services.refresh import (
@@ -231,19 +231,10 @@ def stale_refresh_scopes(
         source_configuration_snapshot(refreshable)
         if source_configurations is None else source_configurations
     )
-    # One live aggregate supplies both observed scopes and their timestamps.
-    # Only the default scope is due without an observation.
-    rows = Offer.objects.filter(tmdb_id=tmdb_id, source__slug__in=refreshable)
-    if country and country.strip():
-        rows = rows.filter(country__code=country.strip().upper())
-    if content_type is not None:
-        rows = rows.filter(content_type=content_type)
-    latest = dict(rows.values_list("source__slug").annotate(latest=Max("last_seen")))
-    moment = now or timezone.now()
-    stale = {
-        slug for slug in refreshable.intersection(latest.keys() | {DEFAULT_SOURCE_SLUG})
-        if _is_stale_at(slug, latest.get(slug), configuration=configurations.get(slug, {}), now=moment)
-    }
+    stale = set(stale_sources(
+        tmdb_id, country=country, content_type=content_type,
+        source_configurations=configurations, now=now,
+    )) & refreshable
     if not country:
         return sorted(stale if aggregators is None else stale - TITLE_AGGREGATORS)
 
