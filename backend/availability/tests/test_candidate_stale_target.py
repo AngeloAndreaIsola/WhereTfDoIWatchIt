@@ -354,7 +354,7 @@ class CandidateStaleTargetTests(TransactionTestCase):
                 (f"lock:{CANDIDATE_TABLE}", (self.candidate_pk,), 0),
             ]
         if action == "accept":
-            locks.insert(0, (f"lock:{Movie._meta.db_table}", (self.tmdb_id, ContentType.MOVIE), 0))
+            locks.insert(0, (f"lock:{Movie._meta.db_table}", (ContentType.MOVIE, self.tmdb_id), 0))
         self.assertEqual(
             [s.kind for s in after],
             ["barrier-acquire", *[kind for kind, _, _ in locks], "barrier-release"],
