@@ -127,7 +127,8 @@ class MovieFirstAnswerTests(TestCase):
 
         with connection.execute_wrapper(observe):
             self.assertTrue(confirm_mapping(legacy.pk, 200).is_confirmed)
-        self.assertEqual(locked, list(tables))
+        # Storing the decision locks the mapping again, just before it decides.
+        self.assertEqual(locked, [*tables, "availability_contentmapping"])
 
 
 class RefreshAcceptanceLockOrderTests(TransactionTestCase):
