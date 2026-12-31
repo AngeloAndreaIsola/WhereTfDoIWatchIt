@@ -1173,9 +1173,54 @@ class TitleRefreshAttempt(models.Model):
 
 
 class CatalogueRefreshStatus(models.TextChoices):
+    MOVED = "moved", "Moved"
     PENDING = "pending", "Pending"
     DONE = "done", "Done"
     FAILED = "failed", "Failed"
+
+
+class CatalogueSourceWork(models.Model):
+    source = models.CharField(max_length=50)
+    status = models.CharField(max_length=12, default="pending")
+    requested_at = models.DateTimeField(default=timezone.now)
+    started_at = models.DateTimeField(null=True)
+    completed_at = models.DateTimeField(null=True)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    claim_token = models.UUIDField(null=True)
+    lease_expires_at = models.DateTimeField(null=True)
+    last_error = models.TextField(blank=True, default="")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["source"], condition=models.Q(status__in=["pending", "running"]),
+                name="uniq_catalogue_work_active_source",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(status="running", claim_token__isnull=False, lease_expires_at__isnull=False)
+                    | models.Q(status__in=["pending", "done", "failed"], claim_token__isnull=True,
+                               lease_expires_at__isnull=True)
+                ), name="catalogue_work_claim_matches_status",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(status__in=["pending", "running"], completed_at__isnull=True)
+                    | models.Q(status__in=["done", "failed"], completed_at__isnull=False)
+                ), name="catalogue_work_completion_matches_status",
+            ),
+        ]
+
+
+class CatalogueWorkRequester(models.Model):
+    work = models.ForeignKey(CatalogueSourceWork, on_delete=models.CASCADE)
+    availability_refresh = models.ForeignKey("AvailabilityRefresh", on_delete=models.CASCADE)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["work", "availability_refresh"],
+                                    name="uniq_catalogue_work_requester"),
+        ]
 
 
 class CatalogueRefreshRequest(models.Model):
