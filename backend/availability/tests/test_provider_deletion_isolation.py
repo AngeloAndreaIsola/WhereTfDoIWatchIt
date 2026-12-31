@@ -1,0 +1,122 @@
+from contextlib import contextmanager
+from threading import Event, Thread
+from unittest.mock import MagicMock
+
+from django.db import connection, transaction
+from django.test import Client, TransactionTestCase
+
+from tracker.models import Movie, Provider, ScrapedContentMapping, Subscription
+
+from ..domain.enums import CandidateResolutionCategory, CandidateReviewState, ContentType
+from ..models import ContentMapping, ProviderContent, ProviderContentCandidate
+from ..services.candidate_acceptance import CandidateAcceptanceService
+from ..services.legacy_ingest import ingest_scraped_mapping
+from ..services.write_barrier import writer_barrier
+
+
+class ProviderDeletionTests(TransactionTestCase):
+    def setUp(self):
+        self.provider = Provider.objects.create(slug="race", name="Race", is_enabled=True)
+        self.url = "/api/providers/race/"
+        movie = Movie.objects.create(tmdb_id=200, title="Synthetic", year=2020)
+        self.row = ScrapedContentMapping.objects.create(
+            provider=self.provider, scraped_title=movie.title, scraped_year=2020, movie=movie,
+        )
+        ingest_scraped_mapping(self.row)
+        self.content = ProviderContent.objects.get(provider=self.provider)
+        self.mapping = ContentMapping.objects.get(provider=self.provider)
+        ProviderContentCandidate.objects.create(
+            provider_content=self.content, tmdb_id=200, title=movie.title,
+            content_type=ContentType.MOVIE, review_state=CandidateReviewState.PENDING,
+            resolution_category=CandidateResolutionCategory.UNIQUE_CANDIDATE,
+        )
+
+    def _accept(self):
+        gateway = MagicMock()
+        gateway.get_details.return_value = {
+            "tmdb_id": 200, "title": "Synthetic", "content_type": ContentType.MOVIE,
+        }
+        result = CandidateAcceptanceService(gateway=gateway).accept(
+            provider_content_id=self.content.pk, tmdb_id=200, reason="Synthetic review",
+            expected_revision=self.mapping.revision, has_expected_revision=True,
+        )
+        self.assertEqual(result["status"], "accepted")
+
+    @contextmanager
+    def _during_write(self, write, model=ProviderContent):
+        locked, resume = Event(), Event()
+        errors = []
+        table = f'FROM "{model._meta.db_table}"'
+
+        def pause(execute, sql, params, many, context):
+            result = execute(sql, params, many, context)
+            if not locked.is_set() and table in sql and "FOR UPDATE" in sql:
+                locked.set()
+                self.assertTrue(resume.wait(10))
+            return result
+
+        def worker():
+            try:
+                with connection.execute_wrapper(pause):
+                    write()
+            except Exception as exc:
+                errors.append(exc)
+                locked.set()
+            finally:
+                connection.close()
+
+        def release(execute, sql, params, many, context):
+            # Before the fix deletion already owns the mapping/subscription
+            # when it reaches the competing row. Afterwards it locks it first.
+            if (table in sql and ("FOR UPDATE" in sql or sql.startswith("DELETE"))) or (
+                model is ProviderContent and sql.startswith('DELETE FROM "availability_providercontentcandidate"')
+            ):
+                resume.set()
+            return execute(sql, params, many, context)
+
+        thread = Thread(target=worker, daemon=True)
+        thread.start()
+        try:
+            self.assertTrue(locked.wait(10))
+            with connection.execute_wrapper(release):
+                yield
+        finally:
+            resume.set()
+            thread.join(15)
+            self.assertFalse(thread.is_alive())
+            if errors:
+                raise errors[0]
+
+    def test_provider_deletion_is_refused_while_a_writer_saves(self):
+        def refresh():
+            with writer_barrier(), transaction.atomic():
+                ProviderContent.objects.select_for_update().get(pk=self.content.pk)
+                ContentMapping.objects.select_for_update().get(pk=self.mapping.pk)
+
+        for write in (self._accept, refresh):
+            with self.subTest(writer=write.__name__), self._during_write(write):
+                self.assertEqual(self.client.delete(self.url).status_code, 503)
+                self.assertTrue(ContentMapping.objects.filter(pk=self.mapping.pk).exists())
+
+    def test_provider_deletion_and_subscription_change_both_finish(self):
+        Subscription.objects.create(provider=self.provider)
+
+        def unsubscribe():
+            response = Client().post(self.url + "toggle/")
+            self.assertEqual(response.status_code, 200)
+            self.assertFalse(response.json()["is_subscribed"])
+
+        with self._during_write(unsubscribe, Provider):
+            self.assertEqual(self.client.delete(self.url).status_code, 204)
+        self.assertFalse(Provider.objects.filter(pk=self.provider.pk).exists())
+        self.assertFalse(Subscription.objects.filter(provider=self.provider).exists())
+
+    def test_provider_deletion_ignores_unrelated_advisory_locks(self):
+        def unrelated_work():
+            with transaction.atomic(), connection.cursor() as cursor:
+                cursor.execute("SELECT pg_try_advisory_xact_lock(12345)")
+                self.assertTrue(cursor.fetchone()[0])
+                Movie.objects.select_for_update().get(pk=self.row.movie_id)
+
+        with self._during_write(unrelated_work, Movie):
+            self.assertEqual(self.client.delete(self.url).status_code, 204)
