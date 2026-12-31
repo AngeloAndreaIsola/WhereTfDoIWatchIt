@@ -148,20 +148,20 @@ class MappingInsertRaceTests(MappingRaceTestCase):
             (200, 1.0, MatchMethod.MANUAL, 2),
         )
 
-    def _race_content(self, target, confidence):
+    def _race_content(self, target, confidence, expected_content):
         row, _changed = self._race(
             target, confidence, content=self.content, winner_content=self.other_content)
-        self.assertEqual(row.content_id, self.content.pk)
+        self.assertEqual(row.content_id, expected_content.pk)
         return row
 
-    def test_lower_confidence_loser_links_its_content(self):
-        self.assertEqual(self._race_content(200, 0.7).tmdb_id, 100)
+    def test_lower_confidence_loser_preserves_winner_link(self):
+        self.assertEqual(self._race_content(200, 0.7, self.other_content).tmdb_id, 100)
 
-    def test_same_target_loser_links_its_content(self):
-        self.assertEqual(self._race_content(100, 0.8).tmdb_id, 100)
+    def test_same_target_loser_preserves_winner_link(self):
+        self.assertEqual(self._race_content(100, 0.8, self.other_content).tmdb_id, 100)
 
     def test_overwriting_loser_links_its_content(self):
-        self.assertEqual(self._race_content(200, 0.9).tmdb_id, 200)
+        self.assertEqual(self._race_content(200, 0.9, self.content).tmdb_id, 200)
 
     def test_rollback_allows_competing_insert(self):
         row, changed = self._race(200, 0.7, rollback=True)
@@ -276,12 +276,13 @@ class AcceptanceInsertRaceTests(MappingRaceTestCase):
             },
         )
 
-    def _check_accepted(self, revision):
+    def _check_accepted(self, revision, *, created=False):
         row = ContentMapping.objects.get()
         self.candidate.refresh_from_db()
         self.assertEqual(
             (row.tmdb_id, row.content_type, row.confidence, row.match_method, row.revision, row.content_id),
-            (200, ContentType.SERIES, 1.0, MatchMethod.MANUAL, revision, self.content.pk),
+            (200, ContentType.SERIES, 1.0, MatchMethod.MANUAL, revision,
+             self.content.pk if created else self.other_content.pk),
         )
         self.assertGreater(row.last_verified, self.now)
         self.assertEqual(self.candidate.review_state, CandidateReviewState.ACCEPTED)
@@ -317,7 +318,7 @@ class AcceptanceInsertRaceTests(MappingRaceTestCase):
 
     def test_acceptance_without_a_race_creates_the_mapping(self):
         self.assertEqual(self._accept()["status"], "accepted")
-        self._check_accepted(revision=1)
+        self._check_accepted(revision=1, created=True)
 
     def test_revised_automatic_winner_with_same_target_is_accepted(self):
         def write():

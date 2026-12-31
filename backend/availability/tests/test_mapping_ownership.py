@@ -14,7 +14,9 @@ from ..models import (
     Source, TmdbDetailsCache,
 )
 from ..persistence.repositories import MappingRepository
-from ..services.candidate_acceptance import CandidateAcceptanceError, CandidateAcceptanceService
+from ..services.candidate_acceptance import (
+    CandidateAcceptanceError, CandidateAcceptanceService, CandidateRejectionService,
+)
 from ..services.legacy_ingest import ingest_scraped_mapping
 
 
@@ -110,6 +112,7 @@ class MappingOwnershipTests(TransactionTestCase):
 
         def check_state():
             mapping.refresh_from_db()
+            self.assertEqual(mapping.content_id, slots[0].pk)
             self.assertEqual((mapping.tmdb_id, mapping.content_type, mapping.revision,
                               mapping.match_method), (100, ContentType.SERIES, revision, MatchMethod.MANUAL))
             for index, candidate in enumerate(candidates):
@@ -152,7 +155,22 @@ class MappingOwnershipTests(TransactionTestCase):
             refreshed, changed = self._record(slot, MatchMethod.EXTERNAL_ID)
             self.assertFalse(changed)
             self.assertEqual(refreshed.pk, mapping.pk)
+            self.assertEqual(refreshed.content_id, slots[0].pk)
             check_state()
+
+        if target != (100, ContentType.SERIES):
+            rejected = CandidateRejectionService().reject(
+                provider_content_id=slots[1].pk, tmdb_id=target[0], reason="Different target",
+            )
+            self.assertEqual(rejected["status"], "rejected")
+            mapping.refresh_from_db()
+            self.assertEqual((mapping.content_id, mapping.tmdb_id, mapping.content_type),
+                             (slots[0].pk, 100, ContentType.SERIES))
+            for candidate in candidates:
+                candidate.refresh_from_db()
+            self.assertEqual([c.review_state for c in candidates], ["accepted", "rejected"])
+            self.assertEqual(slots[0].review_audits.get().pk, responses[0]["audit"]["id"])
+            self.assertEqual(slots[1].review_audits.get().pk, rejected["audit"]["id"])
 
     def test_shared_native_key(self):
         for method in (MatchMethod.EXTERNAL_ID, MatchMethod.MANUAL):
@@ -190,6 +208,7 @@ class LegacyOwnershipTests(TestCase):
         self.assertEqual((result.is_confirmed, result.movie.tmdb_id, result.movie.content_type),
                          (True, 100, "movie"))
         mapping.refresh_from_db()
+        self.assertEqual(mapping.content_id, other.pk)
         self.assertEqual((mapping.tmdb_id, mapping.content_type), (100, "movie"))
         pending.refresh_from_db()
         self.assertEqual(pending.review_state, "pending")

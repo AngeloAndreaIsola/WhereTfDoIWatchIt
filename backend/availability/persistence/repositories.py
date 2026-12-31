@@ -977,11 +977,9 @@ class MappingRepository:
                confidence, match_method, content=None, now=None):
         """Record a mapping, respecting the stored-mapping precedence rules.
 
-        ``content`` is the ``ProviderContent`` row this mapping resolves. It
-        is attached (or backfilled onto an existing mapping) but never
-        participates in precedence: confidence and match method alone decide
-        whether a stored mapping may change, so linking the provider-native
-        row can never weaken the manual/high-confidence guarantees.
+        ``content`` links the first catalogue slot for this typed target.
+        A refresh can fill a missing link. Confidence and match method
+        alone decide whether a stored target may change.
         """
         now = now or timezone.now()
         # Same column clamp as ProviderContentRepository.upsert — this id is the
@@ -1016,6 +1014,7 @@ class MappingRepository:
 
         if existing.match_method == MatchMethod.MANUAL and match_method != MatchMethod.MANUAL:
             return self._attach(existing, content), False
+        same_target = (existing.tmdb_id, existing.content_type) == (tmdb_id, content_type)
         if confidence > existing.confidence:
             existing.source = source
             existing.content_type = content_type
@@ -1024,18 +1023,18 @@ class MappingRepository:
             existing.match_method = match_method
             existing.revision = (existing.revision or 1) + 1
             existing.last_verified = now
-            if content is not None:
+            if not same_target:
                 existing.content = content
-            existing.save()
-            return existing, True
-        if confidence == existing.confidence and tmdb_id == existing.tmdb_id:
+                existing.save()
+                return existing, True
+            existing.save(update_fields=[
+                "source", "confidence", "match_method", "revision", "last_verified", "updated_at",
+            ])
+            return self._attach(existing, content), True
+        if confidence == existing.confidence and same_target:
             existing.last_verified = now
-            fields = ["last_verified", "updated_at"]
-            if content is not None and existing.content_id != content.pk:
-                existing.content = content
-                fields.insert(0, "content")
-            existing.save(update_fields=fields)
-            return existing, True
+            existing.save(update_fields=["last_verified", "updated_at"])
+            return self._attach(existing, content), True
         return self._attach(existing, content), False
 
     def create_or_lock(self, *, provider, provider_content_id, **fields):
@@ -1073,10 +1072,12 @@ class MappingRepository:
 
     @staticmethod
     def _attach(mapping, content):
-        """Link the provider-native row without touching mapping semantics."""
-        if content is not None and mapping.content_id != content.pk:
-            mapping.content = content
-            mapping.save(update_fields=["content", "updated_at"])
+        """Backfill once, even when two slots observed the same empty link."""
+        if content is not None and mapping.content_id is None:
+            ContentMapping.objects.filter(pk=mapping.pk, content__isnull=True).update(
+                content=content, updated_at=timezone.now(),
+            )
+            mapping.refresh_from_db()
         return mapping
 
     def trusted_for_provider_content(self, observations):
