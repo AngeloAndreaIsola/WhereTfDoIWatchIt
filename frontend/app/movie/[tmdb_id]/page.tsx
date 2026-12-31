@@ -12,6 +12,7 @@ import AvailabilityState from "@/components/AvailabilityState";
 import SourceReportedOffers from "@/components/SourceReportedOffers";
 import LastKnownOffers from "@/components/LastKnownOffers";
 import CastList from "@/components/CastList";
+import RatingEditor, { useMountedRef, useRatedUserData } from "@/components/RatingEditor";
 import type { LinkTmdbResponse, PrimeOffer, PrimeMovieResponse, UnofficialMovieOffer } from "@/lib/api";
 import {
   addToWatchlist,
@@ -38,10 +39,21 @@ const AVAILABILITY_POLL_TIMEOUT_MS = 60000;
 
 export default function MovieDetailPage({ params }: MovieDetailPageProps) {
   const tmdbId = parseInt(params.tmdb_id, 10);
+  const viewer = useRatedUserData(tmdbId, "movie");
+  return <MovieDetail key={tmdbId} tmdbId={tmdbId} {...viewer} />;
+}
+
+function MovieDetail({ tmdbId, userData, record, saveRating }: { tmdbId: number } & ReturnType<typeof useRatedUserData>) {
+  const mounted = useMountedRef();
   const router = useRouter();
   const { currentCountry } = useCurrentLocation();
   const [data, setData] = useState<PrimeMovieResponse | null>(null);
   const moviePk = data?.movie.id;
+  const acceptDetail = useCallback((detail: PrimeMovieResponse) => {
+    if (!mounted.current || detail.movie.tmdb_id !== tmdbId) return;
+    setData(detail);
+    record(detail.user_data);
+  }, [mounted, record, tmdbId]);
   const [preferences, setPreferences] = useState<{ audio_languages: string[]; subtitle_languages: string[] }>({
     audio_languages: [],
     subtitle_languages: [],
@@ -116,7 +128,7 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
     )
       .then(({ data, offersError }) => {
         if (!cancelled) {
-          setData(data);
+          acceptDetail(data);
           setError(offersError);
           setLoading(false);
         }
@@ -144,7 +156,7 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
     return () => {
       cancelled = true;
     };
-  }, [tmdbId, currentCountry]);
+  }, [tmdbId, currentCountry, acceptDetail]);
 
   // The backend queues an async refresh when the detail page is opened (and
   // again on the manual "Refresh availability" button); the worker drains it
@@ -181,7 +193,7 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
       fetchPrimeMovieOffers(tmdbId, currentCountry)
         .then((d) => {
           if (cancelled) return;
-          setData(d);
+          acceptDetail(d);
           setError(null);
           if (!d.refresh_pending && refreshing) {
             // Manual refresh settled: re-enable the button, surfacing a
@@ -200,7 +212,7 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
       cancelled = true;
       clearInterval(id);
     };
-  }, [shouldPoll, refreshing, pollTimedOut, tmdbId, currentCountry]);
+  }, [shouldPoll, refreshing, pollTimedOut, tmdbId, currentCountry, acceptDetail]);
 
   const posterUrl = data?.movie?.poster_path
     ? `https://image.tmdb.org/t/p/w500${data.movie.poster_path}`
@@ -238,14 +250,16 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
   );
 
   const reloadMovie = useCallback(() => {
+    if (!mounted.current) return;
     setPollTimedOut(false);
     fetchPrimeMovieOffers(tmdbId, currentCountry)
       .then((d) => {
-        setData(d);
+        if (!mounted.current) return;
+        acceptDetail(d);
         setError(null);
       })
       .catch(() => {});
-  }, [tmdbId, currentCountry]);
+  }, [tmdbId, currentCountry, mounted, acceptDetail]);
 
   // Enqueue an explicit refresh and let the poll effect above watch the
   // queue settle; existing offers stay on screen until new ones land.
@@ -300,10 +314,11 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
       const result = await markMovieWatched(tmdbId, {
         watched_date: new Date().toISOString().split('T')[0],
       }, "movie");
-      setData((prev) => prev ? { ...prev, user_data: result.user_data ?? { is_watched: true } } : prev);
-      reloadMovie();
       invalidateCatalogCache();
       invalidateWatchlistCache();
+      if (!mounted.current) return;
+      record(result.user_data ?? { ...userData, is_watched: true }, true);
+      reloadMovie();
     } catch {
       setMutationError(data?.movie.id == null
         ? "Could not mark as watched. Search for this title again and retry."
@@ -315,10 +330,11 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
     setMutationError(null);
     try {
       const result = await unmarkMovieWatched(tmdbId, "movie");
-      setData((prev) => prev ? { ...prev, user_data: result.user_data ?? { ...(prev.user_data ?? {}), is_watched: false } } : prev);
-      reloadMovie();
       invalidateCatalogCache();
       invalidateWatchlistCache();
+      if (!mounted.current) return;
+      record(result.user_data ?? { ...userData, is_watched: false }, true);
+      reloadMovie();
     } catch {
       setMutationError("Could not unmark as watched. Try again.");
     }
@@ -377,7 +393,7 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
       )}
 
       {/* Content */}
-      {!loading && data && (
+      {!loading && data?.movie.tmdb_id === tmdbId && (
         <div className="space-y-8">
           {/* Header Card with Poster, Title, User Data, and Watch Button */}
           <div className="relative flex flex-col gap-6 rounded-2xl border border-gray-200 bg-white p-6 shadow-xs sm:flex-row dark:border-gray-700 dark:bg-gray-800">
@@ -474,19 +490,20 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
               )}
 
               {/* Letterboxd User Data & History */}
-              {data.user_data && (
+              {userData?.is_watched && (
                 <div className="mt-3 flex flex-wrap items-center gap-3 text-xs">
-                  {data.user_data.is_watched && (
-                    <span className="rounded-full bg-emerald-100 px-3 py-1 font-semibold text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300">
-                      ✓ Watched
-                    </span>
-                  )}
-                  {data.user_data.rating != null && (
-                    <span className="rounded-full bg-amber-100 px-3 py-1 font-semibold text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">
-                      ★ Rating: {data.user_data.rating} / 10
-                    </span>
-                  )}
+                  <span className="rounded-full bg-emerald-100 px-3 py-1 font-semibold text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300">
+                    ✓ Watched
+                  </span>
                 </div>
+              )}
+
+              {/* Rating needs a local title; search-only pages have no id */}
+              {moviePk != null && (
+                <RatingEditor
+                  rating={userData?.rating}
+                  saveRating={saveRating}
+                />
               )}
 
                     {/* Manual Watchlist / Watched Management Buttons */}
@@ -507,7 +524,7 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
                   </button>
                 )}
 
-                {data.user_data?.is_watched ? (
+                {userData?.is_watched ? (
                   <button
                     onClick={handleUnmarkWatched}
                     className="px-4 py-2 text-sm font-medium rounded-lg border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-800/30 transition-colors"
@@ -528,9 +545,9 @@ export default function MovieDetailPage({ params }: MovieDetailPageProps) {
               )}
 
                 {/* Review if present */}
-                {data.user_data?.review && (
+                {userData?.review && (
                   <div className="mt-3 rounded-lg border border-gray-100 bg-gray-50 p-3 text-xs italic text-gray-700 dark:border-gray-700 dark:bg-gray-700/50 dark:text-gray-300">
-                    &ldquo;{data.user_data.review}&rdquo;
+                    &ldquo;{userData.review}&rdquo;
                   </div>
                 )}
 

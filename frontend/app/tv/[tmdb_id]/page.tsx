@@ -11,6 +11,7 @@ import AvailabilityState from "@/components/AvailabilityState";
 import SourceReportedOffers from "@/components/SourceReportedOffers";
 import LastKnownOffers from "@/components/LastKnownOffers";
 import CastList from "@/components/CastList";
+import RatingEditor, { useMountedRef, useRatedUserData } from "@/components/RatingEditor";
 import type { PrimeOffer, PrimeSeriesResponse, UnofficialMovieOffer } from "@/lib/api";
 import { invalidateCatalogCache, invalidateWatchlistCache } from "@/lib/navigationCache";
 import { isAccessibleEntitlementOffer } from "@/lib/entitlement";
@@ -88,6 +89,12 @@ const AVAILABILITY_POLL_TIMEOUT_MS = 60000;
 
 export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
   const tmdbId = parseInt(params.tmdb_id, 10);
+  const viewer = useRatedUserData(tmdbId, "series");
+  return <SeriesDetail key={tmdbId} tmdbId={tmdbId} {...viewer} />;
+}
+
+function SeriesDetail({ tmdbId, userData, record, saveRating }: { tmdbId: number } & ReturnType<typeof useRatedUserData>) {
+  const mounted = useMountedRef();
   const router = useRouter();
   const searchParams = useSearchParams();
   const rawSeason = searchParams.get("season");
@@ -97,6 +104,11 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
   // episode rows can never be rendered for a different title/season/market.
   const [scopedData, setScopedData] = useState<ScopedSeriesData | null>(null);
   const data = scopedData?.data ?? null;
+  const acceptDetail = useCallback(({ data, scope }: ScopedSeriesData) => {
+    if (!mounted.current || data.series.tmdb_id !== tmdbId) return;
+    setScopedData({ data, scope });
+    record(data.user_data);
+  }, [mounted, record, tmdbId]);
   const loadedScope = scopedData?.scope ?? null;
   const [preferences, setPreferences] = useState<{ audio_languages: string[]; subtitle_languages: string[] }>({
     audio_languages: [],
@@ -227,7 +239,7 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
       .then(({ data, offersError }) => {
         if (cancelled) return;
         if (!acceptResponse(requestId, requestScope)) return;
-        setScopedData({ data, scope: requestScope });
+        acceptDetail({ data, scope: requestScope });
         setError(offersError);
         loadedSeriesRef.current = tmdbId;
         setLoading(false);
@@ -255,7 +267,7 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
         deferredReloadRef.current = null;
       }
     };
-  }, [tmdbId, currentCountry, selectedSeason, acceptResponse]);
+  }, [tmdbId, currentCountry, selectedSeason, acceptResponse, acceptDetail]);
 
   // The backend queues an async refresh when the detail page is opened (and
   // again on the manual "Refresh availability" button); the worker drains it
@@ -304,7 +316,7 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
         .then((d) => {
           if (cancelled) return;
           if (!acceptResponse(requestId, requestScope)) return;
-          setScopedData({ data: d, scope: requestScope });
+          acceptDetail({ data: d, scope: requestScope });
           setError(null);
           loadedSeriesRef.current = tmdbId;
           setLoading(false);
@@ -329,7 +341,7 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
       cancelled = true;
       clearInterval(id);
     };
-  }, [shouldPoll, refreshing, pollTimedOut, tmdbId, currentCountry, selectedSeason, acceptResponse]);
+  }, [shouldPoll, refreshing, pollTimedOut, tmdbId, currentCountry, selectedSeason, acceptResponse, acceptDetail]);
 
   // Fetch scraper offers (Phase C v2 endpoint)
   useEffect(() => {
@@ -356,6 +368,7 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
     : null;
 
   const reloadSeries: () => void = useCallback(() => {
+    if (!mounted.current) return;
     setPollTimedOut(false);
     const requestScope = makeAvailabilityScope(tmdbId, selectedSeason, currentCountry);
     // A stale closure from a previous market must not supersede the current
@@ -372,7 +385,7 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
     fetchPrimeSeriesOffers(tmdbId, currentCountry, selectedSeason)
       .then((d) => {
         if (!acceptResponse(requestId, requestScope)) return;
-        setScopedData({ data: d, scope: requestScope });
+        acceptDetail({ data: d, scope: requestScope });
         setError(null);
         loadedSeriesRef.current = tmdbId;
         setLoading(false);
@@ -382,7 +395,7 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
       .finally(() => {
         if (backgroundRequestRef.current?.id === requestId) backgroundRequestRef.current = null;
       });
-  }, [tmdbId, currentCountry, selectedSeason, acceptResponse]);
+  }, [tmdbId, currentCountry, selectedSeason, acceptResponse, acceptDetail, mounted]);
 
   // Enqueue an explicit refresh and let the poll effect above watch the
   // queue settle; existing offers stay on screen until new ones land.
@@ -452,17 +465,11 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
       const result = await markMovieWatched(tmdbId, {
         watched_date: new Date().toISOString().split('T')[0],
       }, "series");
-      setScopedData((prev) =>
-        prev
-          ? {
-              ...prev,
-              data: { ...prev.data, user_data: result.user_data ?? { is_watched: true } },
-            }
-          : prev
-      );
-      reloadSeries();
       invalidateCatalogCache();
       invalidateWatchlistCache();
+      if (!mounted.current) return;
+      record(result.user_data ?? { ...userData, is_watched: true }, true);
+      reloadSeries();
     } catch {
       setMutationError(data?.series.id == null
         ? "Could not mark as watched. Search for this title again and retry."
@@ -474,21 +481,11 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
     setMutationError(null);
     try {
       const result = await unmarkMovieWatched(tmdbId, "series");
-      setScopedData((prev) =>
-        prev
-          ? {
-              ...prev,
-              data: {
-                ...prev.data,
-                user_data:
-                  result.user_data ?? { ...(prev.data.user_data ?? {}), is_watched: false },
-              },
-            }
-          : prev
-      );
-      reloadSeries();
       invalidateCatalogCache();
       invalidateWatchlistCache();
+      if (!mounted.current) return;
+      record(result.user_data ?? { ...userData, is_watched: false }, true);
+      reloadSeries();
     } catch {
       setMutationError("Could not unmark as watched. Try again.");
     }
@@ -580,7 +577,7 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
       )}
 
       {/* Content */}
-      {!loading && data && (
+      {!loading && data?.series.tmdb_id === tmdbId && (
         <div className="space-y-8">
           {/* Header Card with Poster, Title, User Data, and Watch Button */}
           <div className="relative flex flex-col gap-6 rounded-2xl border border-gray-200 bg-white p-6 shadow-xs sm:flex-row dark:border-gray-700 dark:bg-gray-800">
@@ -673,19 +670,20 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
                 )}
 
                 {/* User Data & History */}
-                {data.user_data && (
+                {userData?.is_watched && (
                   <div className="mt-3 flex flex-wrap items-center gap-3 text-xs">
-                    {data.user_data.is_watched && (
-                      <span className="rounded-full bg-emerald-100 px-3 py-1 font-semibold text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300">
-                        ✓ Watched
-                      </span>
-                    )}
-                    {data.user_data.rating != null && (
-                      <span className="rounded-full bg-amber-100 px-3 py-1 font-semibold text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">
-                        ★ Rating: {data.user_data.rating} / 10
-                      </span>
-                    )}
+                    <span className="rounded-full bg-emerald-100 px-3 py-1 font-semibold text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300">
+                      ✓ Watched
+                    </span>
                   </div>
+                )}
+
+                {/* Rating needs a local title; search-only pages have no id */}
+                {data.series.id != null && (
+                  <RatingEditor
+                    rating={userData?.rating}
+                    saveRating={saveRating}
+                  />
                 )}
 
                 {/* Manual Watchlist / Watched Management Buttons */}
@@ -706,7 +704,7 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
                     </button>
                   )}
 
-                  {data.user_data?.is_watched ? (
+                  {userData?.is_watched ? (
                     <button
                       onClick={handleUnmarkWatched}
                       className="px-4 py-2 text-sm font-medium rounded-lg border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-800/30 transition-colors"
@@ -727,9 +725,9 @@ export default function SeriesDetailPage({ params }: SeriesDetailPageProps) {
                 )}
 
                 {/* Review if present */}
-                {data.user_data?.review && (
+                {userData?.review && (
                   <div className="mt-3 rounded-lg border border-gray-100 bg-gray-50 p-3 text-xs italic text-gray-700 dark:border-gray-700 dark:bg-gray-700/50 dark:text-gray-300">
-                    &ldquo;{data.user_data.review}&rdquo;
+                    &ldquo;{userData.review}&rdquo;
                   </div>
                 )}
 
