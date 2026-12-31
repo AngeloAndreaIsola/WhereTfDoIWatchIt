@@ -33,6 +33,8 @@ The official half needs a `Movie` record. The unofficial half accepts only scrap
 
 Reading a catalogue does not create `Movie` records by itself: the only place in `availability/services` that creates one is the acceptance of a reviewed match (`availability/services/candidate_acceptance.py:166`). How many titles are hidden this way is unverified.
 
+**Update (second slice):** the main list now also shows these titles when they have a trusted mapping, each with its last-seen date (`matched_catalogue_items` in `tracker/services/unified_catalogue.py`). Still not listed: unmatched entries, entries whose `Movie` is quarantined, and entries of disabled services.
+
 ## 2. Coverage counters
 
 ### Two levels, because the data has two levels
@@ -47,7 +49,7 @@ So unmatched entries can be counted per service, but **not per country**. The pa
 |---|---|---|
 | Catalogue entries | `ProviderContent` | Count this service's rows that are marked available and have type movie or series. |
 | Unmatched entries | `ProviderContent`, `ContentMapping` | Of those entries, count the ones with no trusted mapping for the same service and the same service-side ID. Use `trusted_mapping_query` (`availability/services/identity_policy.py:55-80`), because an automatic title match is not trusted for Mediaset and YouTube. |
-| Entries not listed | The same, plus `Movie` | Of those entries, leave out scraper services and `legacy_scraper` rows. Count the rest that have no trusted mapping to a visible `Movie` of the same type. This is the gap from section 1. |
+| Entries not listed | The same, plus `Movie` | Of those entries, leave out scraper services and `legacy_scraper` rows. Count the rest that have no trusted mapping to a visible `Movie` of the same type and that the list does not show as matched titles either. The list and this counter share one rule, `listable_matched_entries`. This is what remains of the gap from section 1. |
 
 The last two counters overlap, so never add them together. These are entries, not unique titles. Two sources can store the same film under different service-side IDs. "Marked available" is also not proof: a normal read that does not see a title leaves the old mark in place (`availability/models.py:344-347`).
 
@@ -214,7 +216,7 @@ All these tests pass, `makemigrations --check` finds no change, and the PR state
 ### Later slices
 
 1. Add a paged "Not matched yet" list for one service.
-2. List matched titles from official services that have no `Movie` record, without creating records while someone browses.
+2. **Built.** List matched titles from official services that have no `Movie` record, without creating records while someone browses.
 3. Show the source and last-seen date on every result, starting with the `last_seen` value that is dropped today.
 4. Record catalogue reads per service and country even when they produce no offers. This may need a model change.
 5. Store the counters or move paging into the database, but only if the measurements show a need.
@@ -223,6 +225,6 @@ All these tests pass, `makemigrations --check` finds no change, and the PR state
 
 1. **Should offers to rent or buy be stored?** The specification says no, but the code stores them. Recommendation: keep them, show them separately, and correct the specification. The first slice works either way.
 2. **Should titles without a match be visible to you, or only counted?** Showing them is more honest, but the names can be messy and may include duplicates. Recommendation: count them first, then decide when you have seen the number.
-3. **Should titles from official services appear in the main list before the app has its own record for them?** They would have less information, such as no rating. Recommendation: decide after the first slice shows how many there are.
+3. **Should titles from official services appear in the main list before the app has its own record for them?** They would have less information, such as no rating. Recommendation: decide after the first slice shows how many there are. **Decided:** yes, in the main list, each with its last-seen date.
 
 None of these decisions blocks the first slice.

@@ -403,12 +403,15 @@ export interface SearchResult {
 export interface UnifiedCatalogItem {
   id: string;
   tmdb_id: number | null;
-  source: "official" | "scraper";
+  /** "matched": a stored service entry without a tracked title record. */
+  source: "official" | "scraper" | "matched";
   source_indicator: string;
   title: string;
   year: number | null;
   poster_path: string | null;
   content_type: string;
+  /** When the service last listed the title; only on "matched" items. */
+  last_seen?: string;
   /** True/false when the watched filter is active, otherwise null. */
   is_watched?: boolean | null;
   provider: {

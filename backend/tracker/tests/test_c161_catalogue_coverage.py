@@ -146,7 +146,7 @@ class ServiceWideTests(CatalogueCoverageTestCase):
                 service_wide = self.coverage(provider=provider)["service_wide"]
                 self.assertEqual(service_wide["unmatched_entries"], 1)
 
-    def test_official_entry_without_movie_is_not_listed(self):
+    def test_entries_the_page_cannot_show_are_counted(self):
         Movie.objects.create(tmdb_id=1, title="Listed", content_type="movie")
         Movie.objects.create(tmdb_id=3, title="Hidden", content_type="movie",
                              is_quarantined=True)
@@ -159,7 +159,7 @@ class ServiceWideTests(CatalogueCoverageTestCase):
             slug="legacy_scraper", defaults={"name": "Legacy"},
         )
         self.entry("legacy", source=legacy)
-        self.assertEqual(self.coverage()["service_wide"]["entries_not_listed"], 4)
+        self.assertEqual(self.coverage()["service_wide"]["entries_not_listed"], 2)
 
         self.netflix.category = "scraper"
         self.assertEqual(self.coverage()["service_wide"]["entries_not_listed"], 0)

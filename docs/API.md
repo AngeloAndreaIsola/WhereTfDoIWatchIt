@@ -67,7 +67,7 @@ creates no `AvailabilityRefresh`: there is no watchlist batch or title scope to 
 | `POST` | `/api/watchlist/refresh/` | Run a budgeted live availability refresh (returns `429` when rate-limited). |
 | `POST` | `/api/watchlist/refresh-explicit/` | Queue an explicit bulk refresh for every watchlisted title (enqueue-only, `202`). Returns a `batch` id for progress scoping and lists any stale catalogue sources queued alongside. |
 | `GET` | `/api/watchlist/refresh-status/` | Progress counters (`pending` / `refreshed` / `failed`) for a bulk refresh — scoped by `since` epoch and/or `batch` id — plus the shared daily quota (`rate_limited` / `quota_*` / `resets_at`). |
-| `GET` | `/api/catalog/unified/` | Unified catalogue: official titles with watchability merged with scraper sources, filtered and paginated. |
+| `GET` | `/api/catalog/unified/` | Unified catalogue: official titles with watchability merged with scraper sources and matched titles without a `Movie` row, filtered and paginated. |
 | `GET` | `/api/catalog/coverage/` | What the stored data says about one service in one country (required `provider` slug and two-letter `country`): known titles by group, service-wide entry counts and recorded reads. Database only; it never claims a complete catalogue. Returns `400` for a missing or malformed parameter and `404` for an unknown one. |
 | `GET` | `/api/prime/popular/` | Return trending/popular movies from TMDb for the homepage browse grid. |
 | `GET` | `/api/prime/movie/<tmdb_id>/` | Return ranked Prime Video availability offers for a single movie. |
@@ -631,7 +631,12 @@ Offer windows use optional, nullable `available_from` and `available_until` fiel
   - `current_country` / `country`: user's country for watchability ranking (defaults to `US`).
   - `sort_by` / `sort`: `rating_desc`/`rating_high`, `rating_asc`/`rating_low`, `year_desc`/`year_newest`, `year_asc`/`year_oldest`, `title_asc`/`title`, `title_desc`/`-title`.
   - `page` (default 1), `page_size` (default 24, max 100).
-- **Deduplication**: a scraper row whose `tmdb_id` already appears in the official half is suppressed (one title, one row).
+- **Matched titles**: entries from enabled official services that are marked available and have a trusted mapping, but no `Movie` row, are listed with `source: "matched"`. Listing them never creates a `Movie`, fetches or queues.
+  - Search text (title only), type, year, service, service category and country apply. Country matches only a stored, current, non-rent/buy offer for the same title and service.
+  - They are left out when a genre, score, duration, actor, language, quality, access/status/watchable or `watched=watched` filter is active.
+  - Without a year or rating they sort last.
+  - The movie and series detail endpoints answer such a title with its stored name, year, poster, description and offers. They create nothing and queue no refresh.
+- **Deduplication**: a scraper row whose `tmdb_id` already appears in the official half is suppressed (one title, one row). A matched title appears once, from the service that saw it last, and never when any `Movie` row exists for it (a quarantined one keeps it hidden) or a scraper item in the same response shows it.
 - **Response**: `200 OK` — pagination envelope (`count`, `page`, `page_size`, `total_pages`, `has_next`, `has_previous`) plus `results[]`:
   ```json
   {
@@ -690,4 +695,5 @@ Offer windows use optional, nullable `available_from` and `available_until` fiel
 - **Item semantics**:
   - Official items: `watchability` carries the full evaluation (`status`, `best_offer`, `watchable_offers`, `excluded_offers`, `explanation`); `unofficial_details` is `null`.
   - Scraper items: `watchability` is always `null`; `unofficial_details` carries the scraped URL, TMDb match confidence (`confidence_score`), whether the match was manually confirmed (`is_confirmed`), and any known audio/subtitle languages.
+  - Matched items: `id` is `matched_<movie|series>_<tmdb_id>`; `last_seen` (ISO timestamp, only on these items) says when the service last listed the title, which does not confirm it is available now. `poster_path` is the stored poster or `""`; `watchability`, `unofficial_details` and `watch_url` are `null`.
   - For a scraper row resolved to a tracked movie, display fields (`title`, `year`, `poster_path`, `content_type`) come from the canonical `Movie` row — never the scraped strings.
