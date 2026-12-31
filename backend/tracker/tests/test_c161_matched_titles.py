@@ -58,6 +58,26 @@ class MatchedTitleListingTests(MatchedTitleTestCase):
             "is_watched": None,
         })
 
+    def test_opening_a_matched_title_shows_its_stored_details(self):
+        entry = self.title("Stored", 10, year=2020)
+        self.title("Stored show", 10, content_type=ContentType.SERIES)
+        ProviderContent.objects.filter(pk=entry.pk).update(
+            metadata={"poster": "/stored.jpg", "description": "A story."})
+        movies = Movie.objects.count()
+        response = self.client.get("/api/prime/movie/10/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["movie"], {
+            "id": None, "tmdb_id": 10, "content_type": "movie", "title": "Stored",
+            "year": 2020, "poster_path": "/stored.jpg", "overview": "A story.",
+        })
+        self.assertEqual(response.json()["availability"]["reason"], "not_checked")
+        self.assertEqual(self.client.get("/api/prime/series/10/").json()["series"]["title"], "Stored show")
+        self.assertEqual(self.client.get("/api/prime/movie/11/").status_code, 404)
+        self.assertEqual(Movie.objects.count(), movies)
+
+        Movie.objects.create(tmdb_id=10, title="Hidden", content_type="movie", is_quarantined=True)
+        self.assertEqual(self.client.get("/api/prime/movie/10/").status_code, 404)
+
     def test_one_result_per_title_uses_the_latest_service(self):
         self.title("Older", 10, last_seen=self.now - timedelta(days=2), poster="/old.jpg")
         self.title("Newer", 10, provider=self.prime)

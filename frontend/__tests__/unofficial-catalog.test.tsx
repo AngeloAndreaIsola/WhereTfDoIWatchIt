@@ -227,10 +227,10 @@ describe("Unified catalog page", () => {
   });
 
   it.each([
-    ["movie", "", "/movie/8123"],
-    ["series", "/stored.jpg", "/tv/8123"],
-  ])("shows a matched %s with its last-seen date and no poster lookup", async (contentType, poster, href) => {
-    const seen = "2026-03-04T12:00:00Z";
+    ["movie", "", "/movie/8123", 8, ", may no longer be available"],
+    ["series", "/stored.jpg", "/tv/8123", 1, ""],
+  ])("shows a matched %s with its last-seen date and no poster lookup", async (contentType, poster, href, days, warning) => {
+    const seen = new Date(Date.now() - days * 86_400_000).toISOString();
     setupFetch({
       count: 1,
       page: 1,
@@ -260,7 +260,7 @@ describe("Unified catalog page", () => {
     const date = new Date(seen).toLocaleDateString(undefined, {
       year: "numeric", month: "short", day: "numeric",
     });
-    expect(card.getByText(`Last seen on ${date}, not confirmed now`)).toBeInTheDocument();
+    expect(card.getByText(`Last seen on ${date}${warning}`)).toBeInTheDocument();
     expect(card.getByText(/Netflix/)).toBeInTheDocument();
     expect(card.getByText("SVOD")).toBeInTheDocument();
     expect(card.getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual([href]);

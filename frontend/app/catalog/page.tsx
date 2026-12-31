@@ -34,11 +34,14 @@ interface BestOffer {
   is_current_country: boolean;
 }
 
+const MATCHED_RECENT_MS = 7 * 24 * 60 * 60 * 1000;
+
 function matchedLastSeen(iso?: string): string {
   const seen = new Date(iso ?? NaN);
-  if (Number.isNaN(seen.getTime())) return "Last seen date unknown, not confirmed now";
+  if (Number.isNaN(seen.getTime())) return "Last seen date unknown";
   const date = seen.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
-  return `Last seen on ${date}, not confirmed now`;
+  const isOld = Date.now() - seen.getTime() > MATCHED_RECENT_MS;
+  return isOld ? `Last seen on ${date}, may no longer be available` : `Last seen on ${date}`;
 }
 
 function isTypedScraperCard(item: UnifiedCatalogItem): item is TypedScraperCard {
