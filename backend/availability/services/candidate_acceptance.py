@@ -314,6 +314,11 @@ class CandidateAcceptanceService:
 
         # Step 3: Mutating Phase inside writer barrier and transaction
         with writer_barrier("verified candidate acceptance"), transaction.atomic():
+            # Lock an existing movie before the content, as a title refresh does.
+            Movie.objects.select_for_update().filter(
+                tmdb_id=verified_tmdb_id, content_type=verified_content_type
+            ).first()
+
             # Lock ProviderContent row to serialize concurrent attempts.
             # Do NOT use select_related with nullable foreign keys (e.g. source) on select_for_update,
             # because Postgres raises NotSupportedError: FOR UPDATE cannot be applied to nullable side of outer join.
