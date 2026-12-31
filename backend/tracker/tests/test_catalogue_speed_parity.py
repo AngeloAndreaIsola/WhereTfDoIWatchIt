@@ -56,6 +56,24 @@ def matched(number, title, kind='movie'):
 
 
 class CatalogueSpeedParityTests(CatalogueCoverageTestCase):
+    def test_full_page_skips_offscreen_offers_and_matched_details(self):
+        for i in (1, 2):
+            Movie.objects.create(tmdb_id=i, title=f'Movie {i}', content_type='movie')
+            self.offer(tmdb_id=i, provider_content_id=f'movie-{i}')
+        self.mapping(self.entry('Other'), 3)
+        with patch('tracker.services.unified_catalogue._as_matched_item',
+                   side_effect=AssertionError('offscreen matched detail loaded')):
+            with CaptureQueriesContext(connection) as queries:
+                response = self.client.get('/api/catalog/unified/?page_size=1')
+        self.assertEqual(response.json()['count'], 3)
+        self.assertEqual(response.json()['results'][0]['title'], 'Movie 2')
+        claims = [q['sql'] for q in queries if 'movie-2' in q['sql']]
+        self.assertTrue(claims)
+        self.assertNotIn('movie-1', str(claims))
+        tail = self.client.get('/api/catalog/unified/?page_size=1&page=3').json()
+        self.assertEqual(tail['results'][0]['title'], 'Other')
+        self.assertFalse(tail['has_next'])
+
     def test_answers(self):
         with patch('django.utils.timezone.now', return_value=datetime(2026, 1, 1, tzinfo=timezone.utc)):
             Movie.objects.create(pk=101, tmdb_id=1, title='Alpha', content_type='movie')
@@ -106,6 +124,10 @@ class CatalogueSpeedParityTests(CatalogueCoverageTestCase):
             ]
             for actual, baseline in zip(answers, expected, strict=True):
                 self.assertEqual(actual, baseline)
+            with CaptureQueriesContext(connection) as queries:
+                first = self.client.get('/api/catalog/unified/?page_size=1&current_country=NL')
+            self.assertEqual(first.json(), dict(expected[1], page_size=1, total_pages=7, results=[alpha]))
+            self.assertLessEqual(len(queries), 20)
             with CaptureQueriesContext(connection) as captured:
                 self.client.get('/api/catalog/coverage/?provider=recon-netflix&country=NL')
             sql = [q['sql'] for q in captured if 'FROM "availability_contentmapping"' in q['sql']]

@@ -221,6 +221,18 @@ def listable_matched_entries(entries, media_type):
     )
 
 
+def unfiltered_matched_count(exclude_identities):
+    """Count the matched tail when the requested page is entirely Movie rows."""
+    total = 0
+    for kind in MAPPING_TYPES_BY_MEDIA_TYPE:
+        rows = listable_matched_entries(ProviderContent.objects.all(), kind)
+        excluded = {key[0] for key in exclude_identities if key and key[1] == kind}
+        if excluded:
+            rows = rows.exclude(mapped_tmdb_id__in=excluded)
+        total += rows.order_by().values('mapped_tmdb_id').distinct().count()
+    return total
+
+
 def matched_catalogue_items(params, *, allowed_provider_slugs, exclude_identities) -> list[dict]:
     """Matched titles without a ``Movie``: one item each, from the service that saw it last."""
     watched = _text(params, "watched", "watched_status")
