@@ -1,6 +1,7 @@
 """Per-source catalogue queue. PostgreSQL partial uniqueness serializes admission."""
 from datetime import timedelta
 import logging
+from threading import Event, Thread
 from typing import NamedTuple
 from uuid import uuid4
 
@@ -23,6 +24,14 @@ class SourceGuard:
     audit_id = None
     acquired = False
     heartbeat = None
+
+    def before_fetch(self):
+        self.check_session()
+        if self.heartbeat:
+            beat = self.heartbeat
+            if beat.failed.is_set() or not owned(beat.pk, beat.token).exists():
+                beat.interrupted = True
+                raise RuntimeError('catalogue ownership uncertain')
 
     def __init__(self, source):
         self.source = source
@@ -168,7 +177,60 @@ def settle(pk, token, guard, error):
     return row.status
 
 
+class Heartbeat(Thread):
+    interval = 30
+    interrupted = False
+    lost = False
+    renewed_at = None
+
+    def __init__(self, pk, token):
+        super().__init__(daemon=True)
+        self.pk, self.token = pk, token
+        self.stop, self.ready, self.failed = Event(), Event(), Event()
+
+    def run(self):
+        try:
+            # Only change the thread-local wrapper, never shared settings.
+            settings = connection.settings_dict
+            connection.settings_dict = dict(settings, OPTIONS={**settings['OPTIONS'], 'connect_timeout': 5})
+            with connection.cursor() as cursor:
+                cursor.execute("SET lock_timeout = '2s'")
+                cursor.execute("SET statement_timeout = '5s'")
+            self.ready.set()
+            while not self.stop.wait(self.interval):
+                if not owned(self.pk, self.token).update(lease_expires_at=Now() + LEASE):
+                    self.lost = True
+                    return
+                self.renewed_at = timezone.now()
+        except BaseException:
+            self.failed.set()
+            logger.exception('catalogue heartbeat failed work=%s', self.pk)
+        finally:
+            if not self.stop.is_set() or self.lost:
+                self.failed.set()
+            self.ready.set()
+            connection.close()
+
+
 def execute(pk, token, guard, snapshot, run):
+    beat = guard.heartbeat = Heartbeat(pk, token)
+    try:
+        beat.start()
+        if not beat.ready.wait(10) or beat.failed.is_set():
+            return 'unknown'
+        error = collect(pk, token, guard, snapshot, run)
+    finally:
+        beat.stop.set()
+        if beat.ident is not None:
+            beat.join(10)
+            if beat.is_alive():
+                raise SystemExit('catalogue heartbeat failed to stop')
+    if beat.lost or beat.interrupted:
+        return 'lost' if beat.lost else 'unknown'
+    return settle(pk, token, guard, error)
+
+
+def collect(pk, token, guard, snapshot, run):
     guard.check_session()
     if not owned(pk, token).exists():
         return 'lost'
@@ -178,7 +240,7 @@ def execute(pk, token, guard, snapshot, run):
     except Exception as exc:
         logger.exception('catalogue runner failed source=%s', guard.source)
         error = str(exc) or type(exc).__name__
-    return settle(pk, token, guard, error)
+    return error
 
 
 def tick(run):

@@ -115,3 +115,23 @@ class WorkerTests(TransactionTestCase):
         with self.assertRaises(RuntimeError):
             self.tick(replace)
         self.assertEqual(self.work.get().status, 'running')
+
+    def test_heartbeat_rejects_replaced_token(self):
+        def run(source, guard, snapshot):
+            self.work.update(claim_token=uuid4())
+            self.assertTrue(guard.heartbeat.failed.wait(5))
+            return success(source)
+
+        with patch.object(self.q.Heartbeat, 'interval', 0.02):
+            self.assertEqual(self.tick(run), [('pbs', 'lost')])
+        self.assertEqual(self.work.get().status, 'running')
+
+    def test_heartbeat_blocked(self):
+        def run(source, guard, snapshot):
+            with transaction.atomic():
+                self.work.select_for_update().get()
+                self.assertTrue(guard.heartbeat.failed.wait(6))
+            return success(source)
+
+        with patch.object(self.q.Heartbeat, 'interval', 0.1):
+            self.assertEqual(self.tick(run), [('pbs', 'done')])
