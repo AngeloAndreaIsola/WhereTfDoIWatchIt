@@ -171,8 +171,9 @@ one by one. Undo that survives closing the tab would need a new table and a migr
 ## 5. Privacy
 
 - **Size.** A list may be 256 KiB and a history file 2 MiB. The browser checks first and
-  the server checks again before reading the upload. The history parser allows 5 MiB, but
-  Django by default writes uploads above 2.5 MB to a temporary file, and we want to avoid that.
+  the server checks the declared request length before touching the upload, then the real
+  size. The history parser allows 5 MiB, but Django writes larger uploads to a temporary
+  file, by default above 2.5 MB (confirm in the Django 5.2 documentation when building).
 - **No copy.** The file is read in memory and dropped when the preview is returned. Its name
   is not used. Zip files are refused.
 - **Logs.** Only the error type and counts are logged, never a title, a request body or the
