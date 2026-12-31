@@ -12,6 +12,23 @@ This document provides the complete API contract specification for the **WhereTf
 
 ---
 
+## POST `/api/subscriptions/refresh/`
+
+Queues whole catalogues for the viewer's saved provider subscriptions. The body
+is ignored. Subscriptions are unchanged. Name-only entries have no provider;
+with no linked providers the response is **202** `{"results":[]}`.
+
+**202** `results` contains one entry per provider with `slug`, `name` and `result`:
+
+- `queued` (new or existing pending work) or `already_running` includes `work_id`.
+  Providers sharing a source share that ID. Check provider cards for completion or errors.
+- `skipped` includes a readable `reason` for disabled providers, missing collectors,
+  metered sources and synchronous scrapers (refresh those from their own cards).
+
+Admission is atomic across sources. Database errors return **503**
+`{"error":"catalogue admission unconfirmed"}`. Like single-card refresh, this
+creates no `AvailabilityRefresh`: there is no watchlist batch or title scope to attribute.
+
 ## Rate Limiting and Caching Rules
 
 1. **Streaming Availability API Quota**:
