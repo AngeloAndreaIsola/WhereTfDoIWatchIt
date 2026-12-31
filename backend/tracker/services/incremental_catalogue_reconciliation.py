@@ -17,6 +17,7 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from availability.models import ContentMapping, TmdbDetailsCache, TmdbSearchCache
+from availability.services.write_barrier import MaintenanceInProgress, writer_barrier
 from availability.services.candidate_gateway import (
     CandidateDiscoveryBudget, CandidateDiscoveryBudgetExceeded, TMDbCandidateGateway,
 )
@@ -132,7 +133,7 @@ def _validate_association(record, media, year, result, *, lock=False):
 
 def _commit_record(record, result, *, run_id, owner, verifier, totals):
     """Evidence, association, outcome and successful cursor commit together."""
-    with transaction.atomic():
+    with writer_barrier("incremental reconciliation"), transaction.atomic():
         run = _assert_owner(run_id, owner)
         locked = DiscoveredCatalogueRecord.objects.select_for_update().select_related("provider").get(pk=record.pk)
         if fingerprint_v1(locked) != fingerprint_v1(record):
@@ -330,6 +331,10 @@ def _run_reconciliation(provider_slug, *, limit=25, request_budget=50,
             if result["status"] in {"BUDGET_EXHAUSTED", "BLOCKED"}:
                 report["status"] = "BLOCKED" if result["status"] == "BLOCKED" else "PARTIAL"
                 break
+        return report
+    except MaintenanceInProgress as exc:
+        report["status"] = "PARTIAL"
+        report["last_error"] = type(exc).__name__
         return report
     except BaseException as exc:
         report["status"] = "INTERRUPTED" if isinstance(exc, KeyboardInterrupt) else "FAILED"

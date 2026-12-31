@@ -71,7 +71,7 @@ from tracker.services.watchability import (
 )
 from tracker.services.access import SubscriptionAccessMode
 from availability.services.legacy_ingest import ingest_scraped_mapping
-from availability.services.write_barrier import MaintenanceInProgress, writer_barrier
+from availability.services.write_barrier import MaintenanceInProgress, deletion_barrier
 from availability.sources import DEFAULT_SOURCE_SLUG
 import math
 
@@ -1246,15 +1246,17 @@ def provider_delete(request, slug: str):
 
     # The availability tables PROTECT their provider, so the canonical rows
     # this provider owns are removed first (the legacy mappings cascade away
-    # with the provider itself).  The shared writer barrier is acquired before
-    # the transaction opens and held through its commit, so this deletion can
-    # never race an availability refresh or the remediation.  The nested
-    # projection deletion fired by the ``ScrapedContentMapping`` cascade reuses
-    # this acquisition (``writer_barrier`` is re-entrant); it never takes a
-    # second session lock.
+    # with the provider itself). The exclusive barrier covers the transaction
+    # and its nested deletion mirror. Subscription changes take no barrier,
+    # so lock the provider before touching any dependent rows, as they do.
     try:
-        with writer_barrier(f"provider deletion for {provider.slug}"):
+        with deletion_barrier(f"provider deletion for {provider.slug}"):
             with transaction.atomic():
+                provider = Provider.objects.select_for_update().filter(pk=provider.pk).first()
+                if provider is None:
+                    return Response({"error": "Provider not found."}, status=404)
+                if provider.is_major:
+                    return Response({"error": "Major canonical providers cannot be deleted."}, status=400)
                 ContentMapping.objects.filter(provider=provider).delete()
                 ProviderContent.objects.filter(provider=provider).delete()
                 AvailabilityOffer.objects.filter(provider=provider).delete()
@@ -1366,6 +1368,8 @@ def scraper_confirm_match(request):
     try:
         mapping = confirm_mapping(mapping_id, tmdb_id, content_type,
                                   expected_updated_at=data.get("expected_updated_at"))
+    except MaintenanceInProgress:
+        return Response({"error": "Review temporarily unavailable. Please try again."}, status=503)
     except ManualReviewBlocked as exc:
         return Response(exc.payload(), status=exc.status)
     return Response(ScrapedContentMappingSerializer(

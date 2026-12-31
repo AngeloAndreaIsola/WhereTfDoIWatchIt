@@ -305,12 +305,15 @@ def delete_scraped_mapping(mapping) -> None:
 def _delete_scraped_mapping_locked(mapping) -> None:
     """The deleting body of :func:`delete_scraped_mapping`, barrier held."""
     provider_content_id = _provider_content_id(mapping)
+    contents = ProviderContent.objects.filter(
+        provider=mapping.provider, provider_content_id=provider_content_id
+    )
+    # Match candidate review's content-before-mapping lock order.
+    list(contents.select_for_update().order_by("pk").values_list("pk", flat=True))
     ContentMapping.objects.filter(
         provider=mapping.provider, provider_content_id=provider_content_id
     ).delete()
-    ProviderContent.objects.filter(
-        provider=mapping.provider, provider_content_id=provider_content_id
-    ).delete()
+    contents.delete()
 
 
 def ingest_all() -> int:

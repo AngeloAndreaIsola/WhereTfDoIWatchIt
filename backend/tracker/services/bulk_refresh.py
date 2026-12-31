@@ -245,6 +245,8 @@ def stale_refresh_scopes(
         refreshable if aggregators is None else aggregators, country, content_type,
         configurations=configurations,
     )
+    if not aggregators:
+        return sorted(stale)
     checks_qs = TitleAvailabilityCheck.objects.filter(
             movie_id=movie_id, tmdb_id=tmdb_id, content_type=content_type,
             country=country, source__in=aggregators,
