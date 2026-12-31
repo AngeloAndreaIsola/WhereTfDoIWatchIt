@@ -372,7 +372,8 @@ and `--confirm-target <database>@<host>`. Take a verified backup first.
 
 The stored title must be a TMDb title of that number under the target type, in
 any language. Refused are title overrides, rows whose target identity already
-exists, and rows with availability, mappings or reviews under the current type.
+exists, and rows with availability, mappings, suggested matches or reviews under
+the current type.
 
 The TMDb number, title, watchlist, rating and watch history stay. The identity
 revision is retired and replaced, all TMDb metadata is overwritten, and one

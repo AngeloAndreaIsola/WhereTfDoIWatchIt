@@ -6,13 +6,13 @@ from unittest.mock import patch
 import requests
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.test import TestCase
 from django.utils import timezone
 
 from tracker.models import (
-    Movie, MovieIdentityAudit, MovieIdentityRevision, RefreshRequest, RefreshRequestStatus,
-    UserMovieData, WatchlistItem,
+    Movie, MovieIdentityAudit, MovieIdentityRevision, MovieWatchEvent, RefreshRequest,
+    RefreshRequestStatus, UserMovieData, WatchlistItem,
 )
 from tracker.services.identity_revisions import current_revision, current_revision_id
 from tracker.services.tmdb import TMDbItem
@@ -37,7 +37,8 @@ class RepairContentTypeTests(TestCase):
     def setUp(self):
         self.movie = Movie.objects.create(
             tmdb_id=1398, title="I Soprano", year=1979, overview="Three men enter the Zone.",
-            director=["Andrei Tarkovsky"], poster_path="/zone.jpg", runtime_minutes=162,
+            director=["Andrei Tarkovsky"], cast=[{"id": 1, "name": "Alexander Kaidanovsky"}],
+            genres=[{"id": 878, "name": "Science Fiction"}], genre_ids=[878], poster_path="/zone.jpg", runtime_minutes=162,
             canonical_title="Stalker", english_title="Stalker", titles_fetched_at=timezone.now(),
         )
         self.old_revision = current_revision(self.movie, lock=True)
@@ -86,6 +87,7 @@ class RepairContentTypeTests(TestCase):
     def test_apply_replaces_the_type_and_all_metadata_and_keeps_user_state(self):
         WatchlistItem.objects.create(movie=self.movie, user_id=1)
         UserMovieData.objects.create(movie=self.movie, user_id=1, rating=9)
+        MovieWatchEvent.objects.create(movie=self.movie, user_id=1, watched_date="2026-01-02")
         pending = RefreshRequest.objects.create(movie=self.movie, identity_revision=self.old_revision)
         [line] = self.apply()
         self.assertEqual(line["status"], "changed")
@@ -101,6 +103,9 @@ class RepairContentTypeTests(TestCase):
             ("The Sopranos", 1999, "A mob boss.", ["David Chase"], 8.6, None, ""),
         )
         self.assertEqual(len(self.movie.seasons_data), 1)
+        self.assertEqual((self.movie.cast, self.movie.genre_ids, self.movie.genres),
+                         ([], [18], [{"id": 18, "name": "Drama"}]))
+        self.assertEqual(MovieWatchEvent.objects.get().movie_id, self.movie.pk)
         self.assertEqual((self.movie.english_title, self.movie.translated_titles["it-IT"]), ("The Sopranos", "I Soprano"))
         self.assertIsNotNone(self.movie.titles_fetched_at)
         self.assertEqual(WatchlistItem.objects.get().movie_id, self.movie.pk)
@@ -113,7 +118,10 @@ class RepairContentTypeTests(TestCase):
         audit = MovieIdentityAudit.objects.get()
         self.assertEqual((audit.operation, audit.provenance), ("repair", "content_type_repair"))
         self.assertEqual(audit.changes["content_type"], {"old": "movie", "new": "series"})
-        self.assertEqual(audit.changes["overview"]["old"], "Three men enter the Zone.")
+        self.assertEqual(
+            [audit.changes[field]["old"] for field in ("overview", "runtime_minutes", "english_title")],
+            ["Three men enter the Zone.", 162, "Stalker"],
+        )
 
         [again] = self.apply()
         self.assertEqual(again["status"], "already_correct")
@@ -127,8 +135,11 @@ class RepairContentTypeTests(TestCase):
 
     def test_unusable_answers_are_refused(self):
         before = self.stored()
-        for answer in (requests.HTTPError("https://example.test/?api_key=secret"), sopranos(content_type="movie")):
-            with self.subTest(answer=type(answer).__name__):
+        for answer in (
+            requests.HTTPError("https://example.test/?api_key=secret"), sopranos(content_type="movie"),
+            sopranos(tmdb_id=1399), sopranos(title=" "), sopranos(title="x" * 256),
+        ):
+            with self.subTest(answer=str(answer)[:80]):
                 [line] = self.apply(details=answer, error="1 refused")
                 self.assertNotIn("secret", line["reason"])
                 self.assertUntouched(before)
@@ -165,6 +176,24 @@ class RepairContentTypeTests(TestCase):
                          "--apply", "--confirm-target", _target_token(), stdout=StringIO())
         self.assertEqual((self.stored()["title"], self.stored()["content_type"]), ("Edited", "movie"))
         self.assertFalse(MovieIdentityAudit.objects.exists())
+
+    def test_a_simultaneous_insert_of_the_target_is_a_refusal(self):
+        before = self.stored()
+        with patch.object(Movie, "save", side_effect=IntegrityError("duplicate key")):
+            [line] = self.apply(error="1 refused")
+        self.assertIn("another writer", line["reason"])
+        self.assertUntouched(before)
+
+    def test_a_film_stored_as_a_series_loses_its_seasons(self):
+        film = Movie.objects.create(tmdb_id=77, title="Stalker", content_type="series",
+                                    seasons_data=[{"season_number": 1}])
+        with patch(CLIENT) as client:
+            client.return_value.details.return_value = TMDbItem(
+                tmdb_id=77, title="Stalker", year=1979, translated_titles={})
+            call_command("repair_content_type", "--to", "movie", "--movie-id", str(film.pk),
+                         "--apply", "--confirm-target", _target_token(), stdout=StringIO())
+        film.refresh_from_db()
+        self.assertEqual((film.content_type, film.year, film.seasons_data), ("movie", 1979, []))
 
     def test_one_refusal_does_not_stop_the_others(self):
         lines = self.apply(ids=[999999, self.movie.pk], error="1 refused")
