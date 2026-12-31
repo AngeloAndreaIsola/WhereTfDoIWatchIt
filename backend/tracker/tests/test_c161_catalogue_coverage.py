@@ -17,8 +17,9 @@ from availability.models import (
 )
 from availability.services.coverage import TITLE_GROUPS
 from availability.tests.reconciliation_fixtures import ReconciliationFixtureMixin
-from tracker.models import Movie, Provider
+from tracker.models import Movie, Provider, TitleAvailabilityCheck
 from tracker.services.catalogue_coverage import catalogue_coverage
+from tracker.services.identity_revisions import current_revision
 
 
 class CatalogueCoverageTestCase(ReconciliationFixtureMixin, TestCase):
@@ -61,6 +62,23 @@ class CatalogueCoverageTestCase(ReconciliationFixtureMixin, TestCase):
 
 
 class TitleGroupTests(CatalogueCoverageTestCase):
+    def source_reported_offer(self, *, tmdb_id):
+        """An offer vouched for by a completed title check, not a catalogue read."""
+        seen = self.now - timedelta(hours=1)
+        source, _ = Source.objects.get_or_create(slug="justwatch", defaults={"name": "JustWatch"})
+        run = SyncRun.objects.create(
+            provider=self.netflix, source=source, country=self.us,
+            mode=SyncMode.TARGETED, status=SyncStatus.SUCCEEDED, completed_at=seen,
+        )
+        self.offer(tmdb_id=tmdb_id, provider_content_id="reported", source=source,
+                   sync_run=run, last_seen=seen)
+        movie = Movie.objects.create(tmdb_id=tmdb_id, title="Reported", content_type="movie")
+        TitleAvailabilityCheck.objects.create(
+            movie=movie, identity_revision=current_revision(movie), tmdb_id=tmdb_id,
+            content_type="movie", country="US", source=source.slug,
+            last_attempted_at=seen, last_succeeded_at=seen, successful_run_ids=[run.pk],
+        )
+
     def test_groups_add_up_to_known_titles(self):
         no_window = Source.objects.create(slug="recon-no-window", name="No window")
         self.offer(tmdb_id=1, provider_content_id="a")
@@ -70,15 +88,13 @@ class TitleGroupTests(CatalogueCoverageTestCase):
         self.offer(tmdb_id=4, provider_content_id="d", offer_type=OfferType.UNKNOWN)
         self.offer(tmdb_id=5, provider_content_id="e", currently_available=False)
         self.offer(tmdb_id=6, provider_content_id="f", source=no_window)
+        self.source_reported_offer(tmdb_id=7)
 
-        titles = self.coverage()["titles"]
-
-        self.assertEqual(titles["known"], 6)
-        self.assertEqual(sum(titles[group] for group in TITLE_GROUPS), 6)
-        self.assertEqual(titles["confirmed_included_or_free"], 1)
-        self.assertEqual(titles["confirmed_extra_payment"], 1)
-        self.assertEqual(titles["last_seen_earlier"], 1)
-        self.assertEqual(titles["not_available_now"], 1)
+        self.assertTitles(
+            self.coverage()["titles"],
+            confirmed_included_or_free=1, confirmed_extra_payment=1, source_reported=1,
+            last_seen_earlier=1, uncertain=2, not_available_now=1,
+        )
 
     def test_stale_offer_is_not_confirmed(self):
         self.offer(last_seen=self.now - timedelta(days=9))
