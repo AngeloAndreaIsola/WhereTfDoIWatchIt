@@ -92,7 +92,7 @@ function ReviewRow({ item, original, update, search }: {
       <p className="font-semibold">
         {match?.status === "found" ? "Found" : match?.status === "choose" ? "Choose one" :
           match?.status === "not_found" ? "Not found" : "Not looked up yet"}
-        {match && ` ${messages[match.reason] ?? ""}`}
+        {match && messages[match.reason] && `. ${messages[match.reason]}`}
       </p>
       {match?.candidates.map((candidate, index) => (
         <div key={`${candidate.content_type}-${candidate.tmdb_id}`}>

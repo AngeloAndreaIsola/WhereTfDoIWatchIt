@@ -118,6 +118,12 @@ class PreviewAndMatchTests(PersonalImportCase):
             [(c["content_type"], c["in_watchlist"], c["is_watched"]) for c in result["candidates"]],
             [("movie", True, True), ("series", False, False)],
         )
+        self.shows = [show(12, "Paper Lantern", 2004)]
+        result = self.match(("Paper Lantern", 1999), content_type="all").data["results"][0]
+        self.assertEqual((result["status"], result["candidates"][0]["content_type"]), ("found", "movie"))
+        self.shows = [show(12, "Paper Lantern")]
+        result = self.match(("Paper Lantern", 1999), content_type="all").data["results"][0]
+        self.assertEqual(result["status"], "choose")
         result = self.match(("Paper Lantern", 1999), content_type="series").data["results"][0]
         self.assertEqual([c["content_type"] for c in result["candidates"]], ["series"])
         self.assertEqual(self.match(("Paper Lantern", None), content_type=None).status_code, 400)

@@ -105,6 +105,16 @@ def preview_list(data: bytes) -> dict:
 def _decide(results: list, title: str, year: int | None) -> tuple[str, str]:
     if not results:
         return "not_found", "no_results"
+    if year is not None:
+        # The year may single out one of a film and a series with the same title,
+        # unless another result with that title has no year to compare.
+        target = _normalize_title(title)
+        same_title = [item for item in results if target in (
+            _normalize_title(item.title), _normalize_title(item.original_title))]
+        if [item.year for item in same_title].count(year) == 1 and all(
+            item.year is not None for item in same_title
+        ):
+            return "found", "exact_title_unique_year"
     pick, reason = _exact_title_decision(results, year, title)
     if pick is None:
         return "choose", reason
