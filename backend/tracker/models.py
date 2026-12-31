@@ -1180,6 +1180,12 @@ class CatalogueRefreshStatus(models.TextChoices):
 
 
 class CatalogueSourceWork(models.Model):
+    """One catalogue source to refresh: its state, claim and lease.
+
+    At most one row per source is pending or running. See
+    ``docs/CATALOGUE_QUEUE_CLAIM_DESIGN.md``.
+    """
+
     source = models.CharField(max_length=50)
     status = models.CharField(max_length=12, default="pending")
     requested_at = models.DateTimeField(default=timezone.now)
@@ -1224,7 +1230,9 @@ class CatalogueWorkRequester(models.Model):
 
 
 class CatalogueRefreshRequest(models.Model):
-    """One queued "sync the catalogue-capable sources" job for the worker.
+    """Legacy queue marker, replaced by ``CatalogueSourceWork``; kept as history.
+
+    One queued "sync the catalogue-capable sources" job for the worker.
 
     The per-title ``RefreshRequest`` queue only covers title-targeted
     sources; sources that sync their *whole* catalogue (CBC Gem, Prime,
@@ -1334,7 +1342,7 @@ class AvailabilityRefresh(models.Model):
     redraws the same progress it showed before.
 
     Deliberately *not* an owner of work. ``RefreshRequest`` and
-    ``CatalogueRefreshRequest`` remain the units of work — this row is the
+    ``CatalogueSourceWork`` remain the units of work — this row is the
     run's identity, its summary counters, and its per-source progress
     (:class:`AvailabilityRefreshSource`), so there is no second scheduling
     system to keep consistent. ``batch`` is the join key back to the
@@ -1569,8 +1577,8 @@ class ExtensionPlaybackRecord(models.Model):
 # refresh". It deliberately does NOT mean "this refresh owns this execution",
 # because the queues coalesce:
 #
-#   * one CatalogueRefreshRequest merges repeat requests, so two refreshes
-#     routinely share a single marker (and therefore a single RefreshRun);
+#   * one CatalogueSourceWork joins repeat requests, so two refreshes
+#     routinely share a single row (and therefore a single RefreshRun);
 #   * one title-drain tick may process RefreshRequests from several batches and
 #     still write exactly one RefreshRun.
 #

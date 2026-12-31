@@ -927,8 +927,8 @@ def provider_refresh(request, slug: str):
     mapping the cards use (``provider_status.refresh_target``) and is never a
     request parameter, so one press can only ever run one collector:
 
-    - catalogue sources enqueue the existing ``CatalogueRefreshRequest``
-      marker; the running ``refresh_worker`` drains it through
+    - catalogue sources enqueue (or join) one ``CatalogueSourceWork`` row;
+      the running ``refresh_worker`` drains it through
       ``process_catalogue_refresh(source_slug=...)`` under the per-source
       advisory lock. Enqueue-only by contract (202 ``queued: true``), so the
       HTTP request never contacts a provider;
@@ -2125,8 +2125,8 @@ def watchlist_refresh_explicit(request):
     rows opened earlier by other events collapse into the same batch.
 
     Catalogue-capable sources (the scheduled whole-catalogue syncers) are
-    not per-title work: when any of them reads stale, a
-    ``CatalogueRefreshRequest`` marker is queued too and the worker syncs
+    not per-title work: each one that reads stale gets a
+    ``CatalogueSourceWork`` row too and the worker syncs
     those whole catalogues after the title queue — so "Refresh all" genuinely
     covers every source, not only the default title-targeted one.
     ``catalogue_queued`` reports which.

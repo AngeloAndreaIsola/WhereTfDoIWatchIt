@@ -15,7 +15,7 @@ Refresh targets are registry-driven, never a slug list hardcoded in a view:
 
 - ``catalogue`` — a registered availability source whose capabilities declare
   ``supports_catalogue_sync`` *and* name this provider; refreshing it
-  enqueues the existing ``CatalogueRefreshRequest`` marker the
+  enqueues a ``CatalogueSourceWork`` row the
   ``refresh_worker`` drains through
   ``process_catalogue_refresh(source_slug=...)`` under the per-source
   advisory lock;
@@ -43,8 +43,8 @@ offers the default title-targeted scope has written for them.
   *this provider* — per-provider evidence rather than a shared timestamp.
 
 ``refreshing`` is queue/worker state, never derived client-side: a provider
-is refreshing while its source sits in a pending ``CatalogueRefreshRequest``
-marker or while that source's newest ``RefreshRun`` has not finished yet
+is refreshing while its source has a pending or running
+``CatalogueSourceWork`` row or while that source's newest ``RefreshRun`` has not finished yet
 (a crashed run self-heals as soon as a later run finishes). Active/inactive
 is a completely separate concept (the ``Subscription`` row) and is never
 touched here.
