@@ -49,7 +49,7 @@ So unmatched entries can be counted per service, but **not per country**. The pa
 | Unmatched entries | `ProviderContent`, `ContentMapping` | Of those entries, count the ones with no trusted mapping for the same service and the same service-side ID. Use `trusted_mapping_query` (`availability/services/identity_policy.py:55-80`), because an automatic title match is not trusted for Mediaset and YouTube. |
 | Entries not listed | The same, plus `Movie` | Of those entries, leave out scraper services and `legacy_scraper` rows. Count the rest that have no trusted mapping to a visible `Movie` of the same type. This is the gap from section 1. |
 
-These are entries, not unique titles. Two sources can store the same film under different service-side IDs. "Marked available" is also not proof: a normal read that does not see a title leaves the old mark in place (`availability/models.py:344-347`).
+The last two counters overlap, so never add them together. These are entries, not unique titles. Two sources can store the same film under different service-side IDs. "Marked available" is also not proof: a normal read that does not see a title leaves the old mark in place (`availability/models.py:344-347`).
 
 ### Counters per service and country
 
@@ -91,3 +91,138 @@ The API returns one of three read states. None of them means "complete", because
 | `catalogue_read` | At least one successful catalogue run. | "Catalogue last read on [date]. Some titles may still be missing." |
 
 If the newest run failed or was partial, the page adds "The latest read did not finish properly." A state of `no_recorded_read` can still come with known titles, so the page shows both. With no titles at all, it says "No titles known yet", never "Nothing available". It never shows a percentage, because the real size of a service's catalogue is not known.
+
+## 3. Browsing by service and country
+
+Keep the current Catalog page and endpoint. A second catalogue page would duplicate the filters and paging for little gain.
+
+- **Filters.** Keep the current ones. When you choose both a service and a country, the same offer must match both (`tracker/services/filtering.py:345-352`). That is already right for this view.
+- **Country for unofficial titles.** That filter uses the service's home country or a country stored on the row (`repositories.py:748-751`), not an offer. The page should not call such a result confirmed in that country.
+- **Sorting.** Keep rating, year and title. Do not sort by freshness: a recent check does not make a title a better choice.
+- **Paging.** Keep page numbers and 24 results per page until the measurements in section 4 show a problem.
+- **Subscription, rent and buy.** The access filter already offers included, free, rent and buy choices (`frontend/components/AccessTypeFilter.tsx:14-19`). Keep extra payment in its own group in the counters, and never add it to "included or free".
+- **Unknown availability.** Show "Not confirmed" with the last-seen date if there is one. Never turn an unknown into "not available".
+- **Entries without a matched title.** Show them in a separate "Not matched yet" list for one service, with the service's own title, year, link and last-seen date. They have no country, so a country filter must not apply to them. Mixing them into the main list would break its rule of one result per title.
+
+The specification and the code disagree about rent and buy. `docs/SPEC.md:57` says that these offers are never stored, but a test requires a stored rent offer (`availability/tests/test_justwatch_provider_resolution.py:17-18, 92-96`). This design follows the code. The owner should settle the rule (section 6).
+
+## 4. Performance
+
+### Indexes that exist
+
+| Table | Useful indexes |
+|---|---|
+| `Offer` | service + country; type + TMDb number; `currently_available` (`availability/models.py:448-471, 497-500`) |
+| `ProviderContent` | service + service-side ID; type; `currently_available`; unique identity (`availability/models.py:373-393, 409-430`) |
+| `ContentMapping` | unique service + service-side ID (`availability/models.py:758-764`) |
+| `SyncRun` | status, plus the automatic indexes on service, source and country (`availability/models.py:295-306`) |
+
+The counters start from service + country on `Offer` and from service on `ProviderContent`. Both have an index, so the first slice needs no migration.
+
+### Work that grows with the catalogue
+
+- **The current list.** Every request loads and reconciles offers for all `Movie` records left after the title filters (`filtering.py:300-318`). It then merges, sorts and cuts the page in Python (`views.py:427-510`). Asking for page 1 costs about as much as asking for the last page.
+- **Title search.** It looks for text anywhere in the title (`repositories.py:746-747`). An ordinary index does not help with that.
+- **The new counters.** They reconcile every offer of one service in one country, including season and episode offers. That is why the endpoint accepts one pair at a time and why the page loads the counters separately from the list.
+
+### What to measure before changing anything
+
+Measure on a copy of real data, without outside traffic: the number of `Movie`, `ProviderContent` and `Offer` rows; the size of the largest service and country pair; the number of queries, total time and memory for one counter request on that pair; and the time for page 1 of the list with and without a service filter.
+
+As a proposed limit, not a measured one: if the largest pair takes more than one second, store the counters after each refresh instead of adding indexes by guesswork.
+
+## 5. First slice: a coverage panel on the Catalog page
+
+One PR, with no migration, no new dependency and no outside traffic. When you filter on exactly one service and one country, the page shows what the app knows about that pair and what it does not know. The result list itself does not change.
+
+### Endpoint
+
+`GET /api/catalog/coverage/?provider=<slug>&country=<two letters>`, added next to `catalog/unified/` in `tracker/urls.py:19`.
+
+- Both parameters are required. A missing or badly formed one gives 400. An unknown service or country gives 404.
+- Accept services with `is_enabled=False`: they can have stored offers (`availability/tests/test_justwatch_provider_resolution.py:80-96`).
+- Match the service slug and the country without regard to upper or lower case.
+- The endpoint only reads the database. It never starts a refresh.
+
+| Field | Meaning |
+|---|---|
+| `provider` | Object with `slug` and `name`. |
+| `country` | Two-letter code in capitals. |
+| `generated_at` | Time of the calculation, also used as "now" for every freshness check. |
+| `titles.known` | Number of different titles with a stored offer for this pair. |
+| `titles.confirmed_included_or_free`, `titles.confirmed_extra_payment`, `titles.source_reported`, `titles.last_seen_earlier`, `titles.uncertain`, `titles.not_available_now` | The six groups from section 2, in that order. Together they equal `titles.known`. |
+| `service_wide.catalogue_entries`, `service_wide.unmatched_entries`, `service_wide.entries_not_listed` | The three service counters from section 2, for all countries together. |
+| `reads.state` | `no_recorded_read`, `title_checks_only` or `catalogue_read`. |
+| `reads.last_catalogue_read_at`, `reads.last_title_check_at` | Newest successful date of each kind, or null. |
+| `reads.latest_incomplete` | True if any source's newest finished run for this pair is `PARTIAL` or `FAILED`. |
+| `reads.sources` | One object per source with a successful run: `slug`, `name`, `last_catalogue_read_at`, `last_title_check_at`. |
+
+There is deliberately no `complete` field and no percentage.
+
+### Backend work
+
+1. In `OfferRepository`, add a read that returns all offers for one service and country, with the same related rows and order as `observations_for_contents` (`repositories.py:398-414`).
+2. In `AvailabilityQueryService`, add a method that reconciles those rows in one pass, as `get_reconciled_for_contents` does (`availability/services/query.py:193-221`). Unlike that method, keep offers that are not available now, because the counters need them.
+3. Add `availability/services/coverage.py` for the title groups, unmatched entries and reads. Compute `entries_not_listed` in a small `tracker/services/catalogue_coverage.py`, because it needs `Movie`, and build the response there.
+4. Add a thin view next to `unified_catalog` in `tracker/views.py`, and one row in `docs/API.md` next to line 70.
+
+### Page change
+
+- Add `fetchCatalogCoverage(provider, country, signal)` next to `fetchUnifiedCatalog` in `frontend/lib/api.ts:461`.
+- Add `frontend/components/CatalogCoverage.tsx` and place it between the filter bar and the scrape panel (`page.tsx:506-508`).
+- Use the chosen filters `filters.providers` and `filters.country`. Do not use `current_country`, which is where you are and not what you filtered on (`page.tsx:165-169`).
+- Without exactly one service and one country, show "Choose one service and one country to see how much we know about it." and send no request.
+- Show the read-state sentence from section 2 first, then the title groups, then the service-wide numbers under the heading "For this service in all countries".
+- Explain `entries_not_listed` as "Stored entries that this page cannot show yet."
+- If the request fails, show "Coverage could not be loaded." The result list must keep working.
+- Cancel the old request when the filters change, so that an old answer never appears under a new service.
+- Change the intro to "Browse the titles we know about. This is not a complete list of what each service offers." and update the test that expects the old text (`frontend/__tests__/unofficial-catalog.test.tsx:95`).
+
+### Tests to write
+
+All names below are new; none of these tests exist yet. Backend tests go in `tracker/tests/test_c161_catalogue_coverage.py` and can use `ReconciliationFixtureMixin` (`availability/tests/reconciliation_fixtures.py:24`). Its sources have no freshness period of their own, so set `expected_refresh_interval_seconds` in the source configuration (`availability/freshness.py:98-109`); without it nothing counts as confirmed.
+
+| Test | What it proves |
+|---|---|
+| `test_requires_one_known_service_and_country` | 400 and 404 answers, and a disabled service still works. |
+| `test_groups_add_up_to_known_titles` | One title per group, and the sum is right. |
+| `test_stale_offer_is_not_confirmed` | An old offer lands in "last seen earlier". |
+| `test_rent_only_title_is_extra_payment` | Rent never counts as included. |
+| `test_included_offer_wins_over_rent` | A title with both counts once, as included. |
+| `test_season_offers_count_as_one_series` | Several seasons give one title. |
+| `test_same_number_movie_and_series_are_two_titles` | The two types stay separate. |
+| `test_other_service_and_country_are_not_counted` | Offers outside the chosen pair are ignored. |
+| `test_unmatched_entries_are_service_wide` | The number is the same for every country. |
+| `test_untrusted_mapping_counts_as_unmatched` | The Mediaset and YouTube rule is used. |
+| `test_official_entry_without_movie_is_not_listed` | The gap from section 1 is counted. |
+| `test_no_recorded_read_is_not_reported_as_complete` | Known titles without a run keep the warning state. |
+| `test_title_checks_are_not_a_catalogue_read` | Title checks have their own state. |
+| `test_latest_failed_read_is_flagged` | A failure after a success stays visible. |
+| `test_coverage_never_fetches_or_refreshes` | Uses the same approach as `test_unified_catalog_canonical.py:329`. |
+| `test_query_count_does_not_grow_with_titles` | Two titles and twenty titles need the same number of queries. |
+
+Run them with `./scripts/test-backend-isolated.sh tracker.tests.test_c161_catalogue_coverage -v 2`.
+
+Page tests go in `frontend/components/__tests__/CatalogCoverage.test.tsx`: "asks for one service and one country without sending a request", "shows the warning when no read is recorded", "keeps extra payment apart from included titles", "labels unmatched entries as covering all countries", "shows an error without hiding the results" and "ignores an old answer after the filters change". The fifth one must render the whole Catalog page. Run them with `npm test` in `frontend/`.
+
+### Done when
+
+All these tests pass, `makemigrations --check` finds no change, and the PR states the measured time and query count for the largest pair available to the builder.
+
+## 6. Later slices and open decisions
+
+### Later slices
+
+1. Add a paged "Not matched yet" list for one service.
+2. List matched titles from official services that have no `Movie` record, without creating records while someone browses.
+3. Show the source and last-seen date on every result, starting with the `last_seen` value that is dropped today.
+4. Record catalogue reads per service and country even when they produce no offers. This may need a model change.
+5. Store the counters or move paging into the database, but only if the measurements show a need.
+
+### Decisions for the owner
+
+1. **Should offers to rent or buy be stored?** The specification says no, but the code stores them. Recommendation: keep them, show them separately, and correct the specification. The first slice works either way.
+2. **Should titles without a match be visible to you, or only counted?** Showing them is more honest, but the names can be messy and may include duplicates. Recommendation: count them first, then decide when you have seen the number.
+3. **Should titles from official services appear in the main list before the app has its own record for them?** They would have less information, such as no rating. Recommendation: decide after the first slice shows how many there are.
+
+None of these decisions blocks the first slice.
