@@ -31,9 +31,11 @@ explicit correction.
 
 | Field | Meaning | Written by |
 |---|---|---|
-| `Movie.title` | Display title shown to the user. | Creation, manual edit, relink, guarded repair. Verified candidate acceptance can also fill an empty title. |
+| `Movie.title` | Stored title. Shown when it is an override or no better variant is stored; see [Shown title](#shown-title). | Creation, manual edit, relink, guarded repair. Verified candidate acceptance can also fill an empty title. |
 | `Movie.canonical_title` | Latest trusted TMDb title evidence for review. | Enrichment from TMDb details, verified candidate acceptance, relink, guarded repair. |
 | `Movie.title_is_override` | `True` records an explicit display choice. `False` also covers older titles with unknown provenance. | Manual title edit (`PATCH /api/movie/<tmdb_id>/`), explicit relink. |
+| `Movie.original_title`, `original_language`, `english_title`, `translated_titles` | Title variants from one TMDb answer, for display only. | Enrichment from TMDb details, `backfill_display_titles`. Cleared when an identity revision is retired. |
+| `Movie.titles_fetched_at` | When the variants were last stored; null means never fetched. | Same as the variants. |
 
 1. Enrichment and re-resolution preserve every existing display title and the
    override flag. They refresh canonical evidence and other TMDb metadata, so
@@ -64,6 +66,30 @@ explicit correction.
 Link and manual edit audits record the override flag under the
 `title_override` key, only when the stored flag changes. The model field and
 API responses call it `title_is_override`. Existing audit rows keep their keys.
+
+### Shown title
+
+Each viewer chooses English (default), original or local titles. The API picks
+the shown title in `tracker/services/display_titles.py`:
+
+1. A manual override (`title_is_override`) always wins.
+2. A title whose variants were never fetched shows `Movie.title`.
+3. Otherwise the first non-empty title is used:
+
+   | Choice | Order |
+   |---|---|
+   | English | English, `Movie.title` |
+   | Original | original, English, `Movie.title` |
+   | Local | exact locale, the same language in another region (by locale code), the original if it is in that language, English, `Movie.title` |
+
+   For a local choice of English, the English title comes directly after the
+   exact locale.
+
+TMDb sends an empty translated title for "not given"; those are not stored.
+
+The shown title is never evidence. Matching, identity, `canonical_title`,
+audits, exports, imports, admin and candidate review do not use it, and the
+edit dialog edits `Movie.title`.
 
 ## Manual edits
 
