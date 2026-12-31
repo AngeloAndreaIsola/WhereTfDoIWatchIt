@@ -1,5 +1,5 @@
 from django.urls import path, re_path
-from . import views, api_v2, views_leaving_soon, views_rating
+from . import views, api_v2, views_leaving_soon, views_personal_import, views_rating
 from . import extension_views
 from .views_subscription_refresh import subscription_refresh
 
@@ -114,4 +114,7 @@ urlpatterns = [
     path("importers/google-interests/", views.google_interests_import, name="google-interests-import"),
     # --- Letterboxd public-profile URL importer ---
     path("importers/letterboxd-url/", views.letterboxd_url_import, name="letterboxd-url-import"),
+    # --- A person's own list of titles ---
+    path("importers/personal/preview/", views_personal_import.preview, name="personal-import-preview"),
+    path("importers/personal/match/", views_personal_import.match, name="personal-import-match"),
 ]
