@@ -20,8 +20,11 @@ from enum import Enum
 from django.conf import settings
 from django.db import DEFAULT_DB_ALIAS, transaction
 from django.db.models import OuterRef, Subquery
+from django.utils import timezone
 
-from .identity_revisions import identity_revisions_available, same_current_revision
+from .identity_revisions import (
+    DISPLAY_TITLE_FIELDS, identity_revisions_available, same_current_revision,
+)
 from .tmdb import TMDbClient, TMDbItem
 from ..models import Movie, MovieIdentityRevision
 
@@ -32,6 +35,7 @@ _CONTENT_TYPES = ("movie", "series")
 _OBSERVED_FIELDS = (
     "title", "title_is_override", "canonical_title", "overview", "poster_path", "genres",
     "genre_ids", "cast", "director", "tmdb_rating", "year", "seasons_data",
+    *DISPLAY_TITLE_FIELDS,
 )
 
 
@@ -268,7 +272,35 @@ def apply_publication_metadata(
             continue
         setattr(persisted, field, value)
         changed.append(field)
-    return changed
+    return changed + apply_display_titles(persisted, details, snapshot)
+
+
+def apply_display_titles(
+    persisted: Movie, details: TMDbItem, snapshot: PublicationSnapshot,
+) -> list[str]:
+    """Set the display titles on the locked row and return the fields to save.
+
+    They are one group from one answer. Without a usable translations list, or
+    when another fetch stored titles since capture, all of them are left alone.
+    """
+    if details.translated_titles is None:
+        return []
+    titles = {
+        "original_title": details.original_title,
+        "original_language": details.original_language,
+        "english_title": details.english_title,
+        "translated_titles": details.translated_titles,
+    }
+    changed = [field for field, value in titles.items() if getattr(persisted, field) != value]
+    if not changed and persisted.titles_fetched_at is not None:
+        return []
+    if any(snapshot.edited_since_capture(persisted, field) for field in DISPLAY_TITLE_FIELDS):
+        logger.info("Kept display titles stored during TMDb fetch for movie %s", persisted.pk)
+        return []
+    for field in changed:
+        setattr(persisted, field, titles[field])
+    persisted.titles_fetched_at = timezone.now()
+    return [*changed, "titles_fetched_at"]
 
 
 def sync_movie_fields(

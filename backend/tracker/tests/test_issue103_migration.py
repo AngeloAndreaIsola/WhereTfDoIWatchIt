@@ -38,7 +38,11 @@ class EntitlementMigrationTests(TransactionTestCase):
         ]
         country, _ = Country.objects.get_or_create(code="NL", defaults={"name": "Netherlands"})
         source = Source.objects.create(slug="synthetic-legacy", name="Legacy")
-        movie = Movie.objects.create(tmdb_id=910101, title="Migration test title")
+        # Insert through the historical model: later Movie columns do not exist here.
+        legacy_apps = MigrationExecutor(connection).loader.project_state([self.before]).apps
+        legacy_movie = legacy_apps.get_model("tracker", "Movie").objects.create(
+            tmdb_id=910101, title="Migration test title")
+        movie = Movie(pk=legacy_movie.pk, tmdb_id=legacy_movie.tmdb_id, title=legacy_movie.title)
         offer = Offer.objects.create(
             provider=storefront, country=country, source=source, content_type="movie",
             tmdb_id=movie.tmdb_id, offer_type="rent", currently_available=False,

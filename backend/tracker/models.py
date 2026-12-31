@@ -58,6 +58,15 @@ class Movie(models.Model):
     canonical_title = models.CharField(max_length=255, blank=True, default="")
     title_is_override = models.BooleanField(default=False)
     is_quarantined = models.BooleanField(default=False)
+    # Display-only titles from TMDb (#156), written and cleared as one group. Never
+    # used for matching. A null titles_fetched_at means they were not fetched yet.
+    original_title = models.CharField(max_length=255, blank=True, default="", editable=False)
+    original_language = models.CharField(max_length=16, blank=True, default="", editable=False)
+    english_title = models.CharField(max_length=255, blank=True, default="", editable=False)
+    translated_titles = models.JSONField(
+        default=dict, blank=True, editable=False, help_text='Non-empty titles by locale, e.g. {"it-IT": "..."}.',
+    )
+    titles_fetched_at = models.DateTimeField(null=True, blank=True, editable=False)
 
     objects = MovieQuerySet.as_manager()
 
@@ -757,6 +766,13 @@ class Preference(models.Model):
             "User-configurable source ranking preferences (official/local/unofficial, "
             "provider priorities, and independent ordering booleans)."
         ),
+    )
+    title_mode = models.CharField(
+        max_length=10, default="english",
+        choices=[("english", "English"), ("original", "Original"), ("local", "Local")],
+    )
+    title_locale = models.CharField(
+        max_length=5, default="en-US", help_text="Locale of the titles shown in local mode, e.g. it-IT.",
     )
 
     def __str__(self):

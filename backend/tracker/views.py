@@ -157,7 +157,7 @@ from .services.letterboxd import (
 )
 from .services.ranking import rank_offers
 from .services.preferences import resolve_preferences
-from .services.identity_revisions import current_evidence
+from .services.identity_revisions import DISPLAY_TITLE_FIELDS, current_evidence
 from .services.enrichment import (
     ProviderIdentityMismatch, StaleTitleIdentity, UnverifiedTitleIdentity,
     apply_publication_metadata, capture_publication_snapshot, lock_publication_row,
@@ -3425,7 +3425,8 @@ def link_tmdb(request, pk: int):
         if title_edited and explicit_title:
             return Response({"error": "Title changed during the link; review the current title and retry",
                              "code": "TITLE_EDIT_CONFLICT", "retryable": True}, status=409)
-        fields = [field.attname for field in Movie._meta.concrete_fields]
+        fields = [field.attname for field in Movie._meta.concrete_fields
+                  if field.attname not in DISPLAY_TITLE_FIELDS]
         before = {field: getattr(movie, field) for field in fields}
         update_fields = apply_publication_metadata(movie, details, snapshot)
         # An omitted title resets to the TMDb one, but yields to a newer edit.
