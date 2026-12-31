@@ -14,9 +14,10 @@ import requests
 from django.conf import settings
 from django.core.management.base import CommandError
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.utils import timezone
 
-from availability.models import ContentMapping, TmdbDetailsCache, TmdbSearchCache
+from availability.models import ContentMapping, ProviderContent, TmdbDetailsCache, TmdbSearchCache
 from availability.services.write_barrier import MaintenanceInProgress, writer_barrier
 from availability.services.candidate_gateway import (
     CandidateDiscoveryBudget, CandidateDiscoveryBudgetExceeded, TMDbCandidateGateway,
@@ -131,14 +132,28 @@ def _validate_association(record, media, year, result, *, lock=False):
                       action=conflict["action"], evidence=result["evidence"] + conflict["evidence"])
 
 
+def _lock_movies_and_contents(record, media, tmdb_id):
+    """Lock existing rows in the shared order before validation locks the mapping."""
+    # The caller's lock on the discovery record keeps its proof from changing.
+    proven_id = CanonicalBootstrapEvidence.objects.filter(
+        discovered_record=record).values_list("movie_id", flat=True).first()
+    list(Movie.objects.select_for_update().filter(
+        Q(pk=proven_id) | Q(tmdb_id=tmdb_id, content_type=media)).order_by("pk"))
+    list(ProviderContent.objects.select_for_update().filter(
+        provider_id=record.provider_id, provider_content_id=_provider_content_id(record)).order_by("pk"))
+
+
 def _commit_record(record, result, *, run_id, owner, verifier, totals):
     """Evidence, association, outcome and successful cursor commit together."""
     with writer_barrier("incremental reconciliation"), transaction.atomic():
         run = _assert_owner(run_id, owner)
-        locked = DiscoveredCatalogueRecord.objects.select_for_update().select_related("provider").get(pk=record.pk)
+        locked = DiscoveredCatalogueRecord.objects.select_for_update(of=("self",)).select_related("provider").get(
+            pk=record.pk)
         if fingerprint_v1(locked) != fingerprint_v1(record):
             raise CommandError("Discovery changed during verification; retry current metadata")
         media, year = _type_evidence(record)[0], _extract_year(record)[0]
+        if result["status"] == "VERIFIED":
+            _lock_movies_and_contents(locked, media, result["tmdb_id"])
         _validate_association(locked, media, year, result, lock=True)
         if result["status"] == "VERIFIED":
             details = result.pop("verified_details", None)

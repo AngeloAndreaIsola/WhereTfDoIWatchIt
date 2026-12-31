@@ -118,7 +118,8 @@ class CanonicalVerifier:
 
     def persist_verified(self, record, media, year, details, trusted, totals, result, *, refresh_evidence=False):
         with transaction.atomic():
-            locked = DiscoveredCatalogueRecord.objects.select_for_update().select_related("provider").get(pk=record.pk)
+            locked = DiscoveredCatalogueRecord.objects.select_for_update(of=("self",)).select_related("provider").get(
+                pk=record.pk)
             if fingerprint_v1(locked) != fingerprint_v1(record):
                 raise CommandError("Source changed during verification; rerun for review")
             movie, created = Movie.objects.get_or_create(
