@@ -223,6 +223,8 @@ def confirm_mapping(mapping_id, tmdb_id, content_type=None, expected_updated_at=
             raise ManualReviewBlocked("manual_review_content_type_conflict")
         if expected_updated_at and mapping.updated_at.isoformat() != expected_updated_at:
             raise ManualReviewBlocked("manual_review_stale_observation")
+        # Lock an existing movie before the content, as a title refresh does.
+        Movie.objects.select_for_update().filter(tmdb_id=tmdb_id, content_type=kind).first()
         already_confirmed = bool(mapping.is_confirmed and mapping.movie_id)
         if mapping.movie_id:
             target = (mapping.movie.tmdb_id, mapping.movie.content_type)

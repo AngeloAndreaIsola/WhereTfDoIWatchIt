@@ -381,7 +381,7 @@ class AcceptanceInsertRaceTests(MappingRaceTestCase):
             verb = sql.split(" ", 1)[0]
             if verb in ("INSERT", "UPDATE") or sql.endswith("FOR UPDATE"):
                 for table, name in (("availability_contentmapping", "mapping"), ("tracker_movie", "movie")):
-                    if f'"{table}"' in sql and not (steps and steps[-1].endswith("movie")):
+                    if f'"{table}"' in sql and steps[-1:] not in (["INSERT movie"], ["UPDATE movie"]):
                         steps.append(f"{verb} {name}")
             return execute(sql, params, many, context)
 
@@ -394,17 +394,17 @@ class AcceptanceInsertRaceTests(MappingRaceTestCase):
 
     def test_new_mapping_is_inserted_before_the_movie_write(self):
         self.assertEqual(self._steps_to_first_movie_write(),
-                         ["SELECT mapping", "INSERT mapping", "INSERT movie"])
+                         ["SELECT movie", "SELECT mapping", "INSERT mapping", "INSERT movie"])
 
     def test_race_winner_is_locked_before_the_movie_write(self):
         self._movie_needing_enrichment()
         with self._competitor(self._winner(200, 0.8, MatchMethod.EXTERNAL_ID)):
             steps = self._steps_to_first_movie_write()
-        self.assertEqual(steps, ["SELECT mapping", "INSERT mapping", "SELECT mapping",
-                                 "UPDATE mapping", "UPDATE movie"])
+        self.assertEqual(steps, ["SELECT movie", "SELECT mapping", "INSERT mapping",
+                                 "SELECT mapping", "UPDATE mapping", "UPDATE movie"])
 
     def test_existing_mapping_is_updated_before_the_movie_write(self):
         self._movie_needing_enrichment()
         self._winner(200, 0.8, MatchMethod.EXTERNAL_ID)()
         self.assertEqual(self._steps_to_first_movie_write(expected_revision=1),
-                         ["SELECT mapping", "UPDATE mapping", "UPDATE movie"])
+                         ["SELECT movie", "SELECT mapping", "UPDATE mapping", "UPDATE movie"])
