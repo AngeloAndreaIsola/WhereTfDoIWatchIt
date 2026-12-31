@@ -1,4 +1,4 @@
-import { DetectedMetadata, SiteAdapter } from '../types.js';
+import { DetectedMetadata, ObservationContext, PlaybackObservation, SiteAdapter } from '../types.js';
 
 /**
  * Shared mock extraction. Chrome serializes this function itself, so its body
@@ -105,6 +105,8 @@ export function extractMockMetadata(expectedHref: string, previewDocument?: Docu
   };
 }
 
+export const MOCK_ADAPTER_VERSION = '1';
+
 /**
  * Mock streaming site adapter for offline testing and verification.
  * Target domain: mock-streaming.localhost
@@ -130,4 +132,53 @@ export class MockStreamingAdapter implements SiteAdapter {
     }
     return extractMockMetadata(url.toString(), document);
   }
+
+  observe(document: Document, url: URL, context: ObservationContext): PlaybackObservation | null {
+    if (!this.canHandle(url)) return null;
+    const titles = document.querySelectorAll('[data-testid="media-title"]');
+    const title = titles[0]?.textContent?.trim() ?? '';
+    const videos = document.querySelectorAll('video');
+    if (titles.length !== 1 || !/^[A-Za-z0-9 ]{1,255}$/.test(title) || videos.length !== 1 ||
+        document.querySelector('[data-testid="advert"]')) return null;
+    const { currentTime, duration } = videos[0];
+    if (!Number.isFinite(currentTime) || currentTime < 0) return null;
+
+    const types = new Set(Array.from(document.querySelectorAll('meta[name="media-type"]'), meta => {
+      const type = meta.getAttribute('content')?.trim().toLowerCase();
+      return type === 'episode' ? 'tv' : type;
+    }));
+    if (/\/movie(?:\/|\.html$|$)/.test(url.pathname)) types.add('movie');
+    if (/\/(tv|episode)(?:\/|\.html$|$)/.test(url.pathname) || document.querySelector(
+      '[data-testid="season-episode"], .season-episode, [data-testid="episode-title"], .episode-title')) types.add('tv');
+    const [type] = types;
+
+    const providerTitleId = singleValue(document, '[data-provider-title-id]',
+      (element) => element.getAttribute('data-provider-title-id'));
+    const episodeLabel = singleValue(document, '[data-testid="season-episode"], .season-episode',
+      (element) => element.textContent);
+    const match = /^(?:S(\d+)\s*:\s*E(\d+)|Season\s+(\d+)\s+Episode\s+(\d+))$/i.exec(episodeLabel ?? '');
+    const season = Number(match?.[1] ?? match?.[3]);
+    const episode = Number(match?.[2] ?? match?.[4]);
+    const exactEpisode = Number.isSafeInteger(season) && Number.isSafeInteger(episode);
+
+    return {
+      adapterId: this.id,
+      adapterVersion: MOCK_ADAPTER_VERSION,
+      providerTitleId: /^[A-Za-z0-9_-]{1,64}$/.test(providerTitleId ?? '') ? providerTitleId : null,
+      title,
+      mediaType: types.size === 1 && (type === 'movie' || type === 'tv') ? type : 'unknown',
+      season: exactEpisode ? season : null,
+      episode: exactEpisode ? episode : null,
+      positionSeconds: currentTime,
+      durationSeconds: Number.isFinite(duration) && duration > 0 ? duration : null,
+      observedAtMs: context.observedAtMs,
+      sessionId: context.sessionId,
+    };
+  }
+}
+
+/** Returns the value only when every matching element agrees on it. */
+function singleValue(document: Document, selector: string, read: (element: Element) => string | null): string | null {
+  const values = new Set(Array.from(document.querySelectorAll(selector), (element) => read(element)?.trim() ?? ''));
+  return values.size === 1 ? [...values][0] || null : null;
 }
