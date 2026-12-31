@@ -92,7 +92,7 @@ describe("Unified catalog page", () => {
 
     expect(screen.getByText("Catalog")).toBeInTheDocument();
     expect(
-      screen.getByText("Browse all titles across major, bvod, and scraper streaming providers in one place.")
+      screen.getByText("Browse the titles we know about. This is not a complete list of what each service offers.")
     ).toBeInTheDocument();
     expect(screen.queryByText("Official Sources")).not.toBeInTheDocument();
     expect(screen.queryByText("Unofficial Sources")).not.toBeInTheDocument();
