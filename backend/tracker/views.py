@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from datetime import datetime, time, timedelta, timezone as dt_timezone
 from typing import Any
@@ -59,6 +60,7 @@ from .serializers import (
     WatchlistReportRowSerializer,
 )
 from tracker.scrapers import ContentMatcher, ScrapedItem
+from tracker.services.catalogue_coverage import catalogue_coverage
 from tracker.services.filtering import apply_composable_filters, parse_actor_filters, requested_languages
 from tracker.services.unified_catalogue import (
     identity_key,
@@ -70,6 +72,7 @@ from tracker.services.watchability import (
     WatchabilityStatus,
 )
 from tracker.services.access import SubscriptionAccessMode
+from availability.models import Country
 from availability.services.legacy_ingest import ingest_scraped_mapping
 from availability.services.write_barrier import MaintenanceInProgress, deletion_barrier
 from availability.sources import DEFAULT_SOURCE_SLUG
@@ -510,6 +513,24 @@ def unified_catalog(request):
     paged_results, pagination = paginate_list(unified_items, page, page_size)
 
     return Response({**pagination, "results": paged_results})
+
+
+@api_view(["GET"])
+def catalog_coverage(request):
+    """GET /api/catalog/coverage/ — What is known about one service in one country."""
+    slug = request.GET.get("provider", "").strip()
+    code = request.GET.get("country", "").strip().upper()
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", slug):
+        return Response({"error": "provider must be one service slug"}, status=400)
+    if not re.fullmatch(r"[A-Z]{2}", code):
+        return Response({"error": "country must be one two-letter code"}, status=400)
+    provider = Provider.objects.filter(slug__iexact=slug).first()
+    if provider is None:
+        return Response({"error": f"Provider '{slug}' not found"}, status=404)
+    country = Country.objects.filter(code=code).first()
+    if country is None:
+        return Response({"error": f"Country '{code}' not found"}, status=404)
+    return Response(catalogue_coverage(provider, country))
 
 
 @api_view(["GET"])

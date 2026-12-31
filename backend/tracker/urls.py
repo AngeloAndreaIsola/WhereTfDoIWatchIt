@@ -17,6 +17,7 @@ urlpatterns = [
     path("homepage/", views.homepage_feed, name="homepage-feed"),
     path("catalog/", views.catalog_list, name="catalog-list"),
     path("catalog/unified/", views.unified_catalog, name="catalog-unified"),
+    path("catalog/coverage/", views.catalog_coverage, name="catalog-coverage"),
     path("movie/<int:tmdb_id>/poster/", views.movie_poster, name="movie-poster"),
     path("scrapers/poster/", views.scraper_poster, name="scraper-poster"),
     path("movie/<int:tmdb_id>/availability/", views.movie_availability, name="movie-availability"),

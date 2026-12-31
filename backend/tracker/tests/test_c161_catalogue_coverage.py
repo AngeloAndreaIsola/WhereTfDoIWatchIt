@@ -1,7 +1,9 @@
 """Catalogue coverage counters for one service and one country (issue #161)."""
 from __future__ import annotations
 
+from contextlib import ExitStack
 from datetime import timedelta
+from unittest.mock import patch
 
 from django.db import connection
 from django.test import TestCase
@@ -175,6 +177,62 @@ class RecordedReadTests(CatalogueCoverageTestCase):
 
         self.finished_run(age_hours=0)
         self.assertFalse(self.coverage()["reads"]["latest_incomplete"])
+
+
+class CoverageEndpointTests(CatalogueCoverageTestCase):
+    URL = "/api/catalog/coverage/"
+
+    def test_requires_one_known_service_and_country(self):
+        for query, expected in (
+            ("", 400),
+            ("?provider=recon-netflix", 400),
+            ("?country=US", 400),
+            ("?provider=recon-netflix,recon-prime&country=US", 400),
+            ("?provider=recon-netflix&country=USA", 400),
+            ("?provider=recon-netflix&country=1!", 400),
+            ("?provider=no-such-service&country=US", 404),
+            ("?provider=recon-netflix&country=ZZ", 404),
+        ):
+            with self.subTest(query=query):
+                self.assertEqual(self.client.get(self.URL + query).status_code, expected)
+
+        Provider.objects.filter(pk=self.netflix.pk).update(is_enabled=False)
+        self.offer()
+        response = self.client.get(self.URL + "?provider=Recon-NETFLIX&country=us")
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(set(data), {
+            "provider", "country", "generated_at", "titles", "service_wide", "reads",
+        })
+        self.assertEqual(data["provider"], {"slug": "recon-netflix", "name": "Netflix"})
+        self.assertEqual(data["country"], "US")
+        self.assertEqual(data["titles"]["confirmed_included_or_free"], 1)
+
+    def test_coverage_never_fetches_or_refreshes(self):
+        self.offer()
+        self.entry("stored")
+        seams = [
+            "tracker.services.streaming_api.StreamingAvailabilityClient.get_availability",
+            "availability.services.refresh.AvailabilityRefreshService.refresh_content",
+            "availability.services.refresh.AvailabilityRefreshService.refresh_catalogue",
+            "tracker.services.tmdb.TMDbClient.search",
+            "tracker.services.tmdb.TMDbClient.details",
+            "availability.sources.streaming_availability.StreamingAvailabilitySource.fetch",
+        ]
+        with ExitStack() as stack:
+            spies = [
+                stack.enter_context(
+                    patch(seam, side_effect=AssertionError(f"called {seam}"))
+                )
+                for seam in seams
+            ]
+            with CaptureQueriesContext(connection) as queries:
+                response = self.client.get(self.URL + "?provider=recon-netflix&country=US")
+        self.assertEqual(response.status_code, 200)
+        for spy in spies:
+            spy.assert_not_called()
+        for query in queries.captured_queries:
+            self.assertNotRegex(query["sql"], r"^\s*(INSERT|UPDATE|DELETE)\b")
 
 
 class CoverageQueryCountTests(CatalogueCoverageTestCase):

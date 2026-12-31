@@ -68,6 +68,7 @@ creates no `AvailabilityRefresh`: there is no watchlist batch or title scope to 
 | `POST` | `/api/watchlist/refresh-explicit/` | Queue an explicit bulk refresh for every watchlisted title (enqueue-only, `202`). Returns a `batch` id for progress scoping and lists any stale catalogue sources queued alongside. |
 | `GET` | `/api/watchlist/refresh-status/` | Progress counters (`pending` / `refreshed` / `failed`) for a bulk refresh — scoped by `since` epoch and/or `batch` id — plus the shared daily quota (`rate_limited` / `quota_*` / `resets_at`). |
 | `GET` | `/api/catalog/unified/` | Unified catalogue: official titles with watchability merged with scraper sources, filtered and paginated. |
+| `GET` | `/api/catalog/coverage/` | What the stored data says about one service in one country (required `provider` slug and two-letter `country`): known titles by group, service-wide entry counts and recorded reads. Database only; it never claims a complete catalogue. Returns `400` for a missing or malformed parameter and `404` for an unknown one. |
 | `GET` | `/api/prime/popular/` | Return trending/popular movies from TMDb for the homepage browse grid. |
 | `GET` | `/api/prime/movie/<tmdb_id>/` | Return ranked Prime Video availability offers for a single movie. |
 | `GET` | `/api/prime/series/<tmdb_id>/` | Return ranked Prime Video availability offers for a single TV series. |
