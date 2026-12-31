@@ -1,6 +1,6 @@
 import React from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 vi.mock("next/link", () => ({
@@ -224,6 +224,51 @@ describe("Unified catalog page", () => {
     expect(requests).toHaveLength(1);
     expect(requests[0][0]).toBe("/api/movie/8123/poster/");
     expect(JSON.parse(requests[0][1].body)).toEqual({ content_type: "series", poster_path: "" });
+  });
+
+  it.each([
+    ["movie", "", "/movie/8123"],
+    ["series", "/stored.jpg", "/tv/8123"],
+  ])("shows a matched %s with its last-seen date and no poster lookup", async (contentType, poster, href) => {
+    const seen = "2026-03-04T12:00:00Z";
+    setupFetch({
+      count: 1,
+      page: 1,
+      total_pages: 1,
+      results: [{
+        id: `matched_${contentType}_8123`,
+        tmdb_id: 8123,
+        source: "matched",
+        source_indicator: "SVOD",
+        title: "Stored Title",
+        year: null,
+        poster_path: poster,
+        content_type: contentType,
+        provider: { slug: "netflix", name: "Netflix", category: "official" },
+        watchability: null,
+        unofficial_details: null,
+        watch_url: null,
+        last_seen: seen,
+      }],
+    }, { posterPath: "/looked-up.jpg" });
+
+    const CatalogPage = (await import("@/app/catalog/page")).default;
+    render(React.createElement(CatalogPage));
+
+    const heading = await screen.findByRole("heading", { name: "Stored Title" });
+    const card = within(heading.closest("div.rounded-xl") as HTMLElement);
+    const date = new Date(seen).toLocaleDateString(undefined, {
+      year: "numeric", month: "short", day: "numeric",
+    });
+    expect(card.getByText(`Last seen on ${date}, not confirmed now`)).toBeInTheDocument();
+    expect(card.getByText(/Netflix/)).toBeInTheDocument();
+    expect(card.getByText("SVOD")).toBeInTheDocument();
+    expect(card.getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual([href]);
+    expect(card.queryByRole("button")).not.toBeInTheDocument();
+    if (poster) fireEvent.error(card.getByAltText("Stored Title"));
+    expect(await card.findByText("No Poster")).toBeInTheDocument();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(mockFetch.mock.calls.filter(([url]) => String(url).endsWith("/poster/"))).toEqual([]);
   });
 
   it("shows scrape panel when clicking Scrape Unofficial Sources", async () => {

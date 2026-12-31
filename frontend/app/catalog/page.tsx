@@ -34,6 +34,13 @@ interface BestOffer {
   is_current_country: boolean;
 }
 
+function matchedLastSeen(iso?: string): string {
+  const seen = new Date(iso ?? NaN);
+  if (Number.isNaN(seen.getTime())) return "Last seen date unknown, not confirmed now";
+  const date = seen.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+  return `Last seen on ${date}, not confirmed now`;
+}
+
 function isTypedScraperCard(item: UnifiedCatalogItem): item is TypedScraperCard {
   return item.source === "scraper" && item.tmdb_id === null && item.provider !== null;
 }
@@ -287,6 +294,8 @@ function CatalogPageClient() {
   const [showScrapePanel, setShowScrapePanel] = useState(false);
 
   const { viewersRule } = useViewerPreferences();
+  // Matched titles show stored data only; browsing them must not start a poster lookup.
+  const posterTitles = useMemo(() => items.filter((item) => item.source !== "matched"), [items]);
   const preferredLanguages = useMemo(() => extractViewerLanguages(viewersRule), [viewersRule]);
 
   const [vpnModalState, setVpnModalState] = useState<{
@@ -588,7 +597,7 @@ function CatalogPageClient() {
           </p>
         </div>
       ) : (
-        <PosterInventory titles={items} active={loadedPosterPage === reportSignature}>
+        <PosterInventory titles={posterTitles} active={loadedPosterPage === reportSignature}>
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
             {items.map((item) => {
               const watchRes = item.watchability || {};
@@ -601,6 +610,7 @@ function CatalogPageClient() {
                 status === "watchable_here" || status === "watchable_vpn";
 
               const isOfficial = item.source === "official";
+              const isMatched = item.source === "matched";
               const unofficialDetails = item.unofficial_details;
 
               return (
@@ -618,7 +628,7 @@ function CatalogPageClient() {
                     >
                       <div className="aspect-[2/3] bg-gray-100 dark:bg-gray-800 relative">
                         <TitlePoster
-                          tmdbId={item.tmdb_id}
+                          tmdbId={isMatched ? null : item.tmdb_id}
                           contentType={item.content_type}
                           posterPath={item.poster_path}
                           title={item.title}
@@ -671,11 +681,16 @@ function CatalogPageClient() {
                       <h3 className="font-bold text-gray-900 dark:text-gray-100 line-clamp-1">
                         {item.title}
                       </h3>
-                      <p className="text-xs text-gray-500">
+                      <p className="text-xs text-gray-500 dark:text-gray-400">
                         {item.content_type === "series" ? "TV Series" : "Movie"}{" "}
                         {item.year && `• ${item.year}`}
                         {item.provider && ` • ${item.provider.name}`}
                       </p>
+                      {isMatched && (
+                        <p className="mt-2 text-xs text-gray-700 dark:text-gray-300">
+                          {matchedLastSeen(item.last_seen)}
+                        </p>
+                      )}
 
                       {/* Languages for scraper items */}
                       {!isOfficial && unofficialDetails && (
