@@ -15,7 +15,7 @@ const TITLE_GROUPS = [
 const SERVICE_COUNTS = [
   ["catalogue_entries", "Stored entries"],
   ["unmatched_entries", "Entries not matched to a title yet"],
-  ["entries_not_listed", "Stored entries that this page cannot show yet."],
+  ["entries_not_listed", "Stored entries that this page cannot show yet"],
 ] as const;
 
 function readSentence(reads: CatalogCoverageResponse["reads"]): string {
@@ -56,7 +56,7 @@ export function CatalogCoverage({ providers, country }: { providers: string[]; c
       className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4 text-sm text-gray-600 dark:text-gray-400"
     >
       {!key ? (
-        <p>Choose one service and one country to see how much we know about it.</p>
+        <p>Choose one service to see how much we know about it in your country.</p>
       ) : !current ? (
         <p role="status">Loading coverage…</p>
       ) : !current.data ? (

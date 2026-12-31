@@ -8,10 +8,11 @@ vi.mock("next/link", () => ({
     React.createElement("a", { href, ...props }, children),
 }));
 
+let query = "providers=netflix&country=US";
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
   usePathname: () => "/catalog",
-  useSearchParams: () => new URLSearchParams("providers=netflix&country=US"),
+  useSearchParams: () => new URLSearchParams(query),
 }));
 
 vi.mock("@/components/CurrentLocationProvider", () => ({
@@ -50,7 +51,7 @@ describe("CatalogCoverage", () => {
   });
 
   it("asks for one service and one country without sending a request", () => {
-    const message = "Choose one service and one country to see how much we know about it.";
+    const message = "Choose one service to see how much we know about it in your country.";
     const { rerender } = render(<CatalogCoverage providers={[]} country="US" />);
     expect(screen.getByText(message)).toBeInTheDocument();
     rerender(<CatalogCoverage providers={["netflix", "tubi"]} country="US" />);
@@ -83,7 +84,21 @@ describe("CatalogCoverage", () => {
     const heading = await screen.findByText("For this service in all countries");
     const counts = within(heading.nextElementSibling as HTMLElement);
     expect(counts.getByText("Entries not matched to a title yet").nextElementSibling).toHaveTextContent("80");
-    expect(counts.getByText("Stored entries that this page cannot show yet.")).toBeInTheDocument();
+    expect(counts.getByText("Stored entries that this page cannot show yet")).toBeInTheDocument();
+  });
+
+  it("uses the current location when no country is filtered", async () => {
+    query = "providers=netflix";
+    try {
+      mockFetch.mockImplementation(() => Promise.resolve(Response.json({ results: [] })));
+      const CatalogPage = (await import("@/app/catalog/page")).default;
+      render(<CatalogPage />);
+      await vi.waitFor(() => expect(mockFetch.mock.calls.map(([url]) => String(url))).toContain(
+        "/api/catalog/coverage/?provider=netflix&country=NL"
+      ));
+    } finally {
+      query = "providers=netflix&country=US";
+    }
   });
 
   it("shows an error without hiding the results", async () => {

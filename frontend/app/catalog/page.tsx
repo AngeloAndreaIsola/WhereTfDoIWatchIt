@@ -506,7 +506,8 @@ function CatalogPageClient() {
         showProviderCategories={true}
       />
 
-      <CatalogCoverage providers={filters.providers} country={filters.country} />
+      {/* The filter bar only sets the current location, so that is the default country. */}
+      <CatalogCoverage providers={filters.providers} country={filters.country || currentCountry || ""} />
 
       {/* Scrape panel */}
       <div className="space-y-3">
