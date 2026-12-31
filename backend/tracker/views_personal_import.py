@@ -8,6 +8,7 @@ from .services import personal_import
 from .services.entitlement_selections import viewer_id
 from .services.personal_import import PersonalImportError
 from .services.watch_intention_preview import MAX_BYTES
+from .views import _active_country
 
 # Room for the multipart boundaries and headers around the file itself.
 _MULTIPART_OVERHEAD = 16_384
@@ -59,6 +60,33 @@ def match(request):
         data = _json_body(request)
         return Response(personal_import.match_rows(
             data.get("rows"), data.get("content_type"), user_id=viewer_id(request),
+        ))
+    except PersonalImportError as exc:
+        return _refused(exc.code)
+
+
+@api_view(["POST"])
+@parser_classes([JSONParser])
+def confirm(request):
+    """Add at most ten chosen titles to the watchlist."""
+    try:
+        data = _json_body(request)
+        return Response(personal_import.confirm_items(
+            data.get("kind"), data.get("items"),
+            user_id=viewer_id(request), country=_active_country(request),
+        ))
+    except PersonalImportError as exc:
+        return _refused(exc.code)
+
+
+@api_view(["POST"])
+@parser_classes([JSONParser])
+def undo(request):
+    """Remove what one confirmed group added."""
+    try:
+        data = _json_body(request)
+        return Response(personal_import.undo_import(
+            data.get("undo_receipt"), user_id=viewer_id(request),
         ))
     except PersonalImportError as exc:
         return _refused(exc.code)

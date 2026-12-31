@@ -117,4 +117,6 @@ urlpatterns = [
     # --- A person's own list of titles ---
     path("importers/personal/preview/", views_personal_import.preview, name="personal-import-preview"),
     path("importers/personal/match/", views_personal_import.match, name="personal-import-match"),
+    path("importers/personal/confirm/", views_personal_import.confirm, name="personal-import-confirm"),
+    path("importers/personal/undo/", views_personal_import.undo, name="personal-import-undo"),
 ]

@@ -8,10 +8,17 @@ import re
 
 import requests
 from django.conf import settings
+from django.core import signing
+from django.db import transaction
 
-from ..models import UserMovieData, WatchlistItem
+from ..models import Movie, MovieIdentityRevision, RefreshPriority, UserMovieData, WatchlistItem
+from .enrichment import (
+    capture_publication_snapshot, lock_publication_row, resolve_movie_for_association,
+)
 from .letterboxd import _candidate_dict, _exact_title_decision, _normalize_title
+from .membership import get_or_create_watchlist_membership
 from .rate_limit import RateLimiter, RateLimitExceeded
+from .refresh_requests import request_availability_refresh
 from .tmdb import TMDbClient
 from .watch_intention_preview import SOURCE_FORMAT, _url_only, preview_manual_editorial
 
@@ -24,6 +31,9 @@ GROUP_SIZE = 10
 MAX_TITLE_LENGTH = 200
 MAX_CANDIDATES = 5
 MIN_YEAR, MAX_YEAR = 1870, 2100
+MAX_TMDB_ID = 2_147_483_647
+RECEIPT_SALT = "tracker.personal_import.undo"
+RECEIPT_MAX_AGE = 7 * 24 * 60 * 60
 
 _LIST_NUMBER = re.compile(r"[0-9]{1,4}[.)](?:\s+|$)")
 _FINAL_YEAR = re.compile(r"(.*?)\s*\(([0-9]{4})\)")
@@ -177,3 +187,77 @@ def match_rows(rows, content_type, *, user_id: int) -> dict:
             "row": row["row"], "status": status, "reason": reason, "candidates": candidates,
         })
     return {"results": results, "limit_reached": limit_reached}
+
+
+def _own_title(tmdb_id: int, content_type: str):
+    """The verified ownership of a title. Only an unknown title costs a request."""
+    movie = Movie.objects.filter(tmdb_id=tmdb_id, content_type=content_type).first()
+    if movie is not None:
+        return capture_publication_snapshot(movie)
+    reserve_tmdb_request()
+    return resolve_movie_for_association(tmdb_id, content_type=content_type)[1]
+
+
+def _add_to_watchlist(item: dict, *, user_id: int, country: str) -> WatchlistItem | None:
+    """Add one title completely or not at all. None means it was already there."""
+    owned = _own_title(item["tmdb_id"], item["content_type"])
+    with transaction.atomic():
+        movie = lock_publication_row(owned) if owned is not None else None
+        if movie is None:
+            raise PersonalImportError("title_unavailable")
+        entry, created = get_or_create_watchlist_membership(movie, user_id=user_id, source=SOURCE)
+        if not created:
+            return None
+        request_availability_refresh(
+            movie, priority=RefreshPriority.WATCHLIST, country=country,
+            expected_revision=MovieIdentityRevision.objects.get(pk=owned.revision_id),
+        )
+    return entry
+
+
+def confirm_items(kind, items, *, user_id: int, country: str) -> dict:
+    """Add the chosen titles and return a signed receipt for undoing exactly that."""
+    if kind != "list":
+        raise PersonalImportError("unsupported_kind")
+    for item in _group(items):
+        tmdb_id = item.get("tmdb_id")
+        if type(tmdb_id) is not int or not 0 < tmdb_id <= MAX_TMDB_ID:
+            raise PersonalImportError("invalid_tmdb_id")
+        if item.get("content_type") not in ("movie", "series"):
+            raise PersonalImportError("invalid_content_type")
+    results, added = [], []
+    for item in items:
+        try:
+            entry = _add_to_watchlist(item, user_id=user_id, country=country)
+        except RateLimitExceeded:
+            status = "limit_reached"
+        except Exception as exc:  # One failed title must not stop the others or lose the receipt.
+            logger.warning("personal_import_confirm_failed error=%s", type(exc).__name__)
+            status = "failed"
+        else:
+            status = "already_there" if entry is None else "added"
+            if entry is not None:
+                added.append([entry.pk, entry.movie_id])
+        results.append({"row": item["row"], "status": status})
+    receipt = signing.dumps({"user": user_id, "watchlist": added}, salt=RECEIPT_SALT) if added else None
+    return {"results": results, "undo_receipt": receipt}
+
+
+def undo_import(receipt, *, user_id: int) -> dict:
+    """Remove the entries named in a receipt. Repeating it changes nothing."""
+    try:
+        data = signing.loads(receipt, salt=RECEIPT_SALT, max_age=RECEIPT_MAX_AGE)
+    except signing.SignatureExpired:
+        raise PersonalImportError("receipt_expired") from None
+    except (signing.BadSignature, TypeError, ValueError, AttributeError):
+        raise PersonalImportError("invalid_receipt") from None
+    if data["user"] != user_id:
+        raise PersonalImportError("invalid_receipt")
+    entries = WatchlistItem.objects.filter(user_id=user_id)
+    with transaction.atomic():
+        removed = entries.filter(
+            pk__in=[pk for pk, _ in data["watchlist"]], source=SOURCE,
+        ).delete()[1].get(WatchlistItem._meta.label, 0)
+        # Still listed means the entry was changed, or removed and added again.
+        kept = entries.filter(movie_id__in=[movie for _, movie in data["watchlist"]]).count()
+    return {"removed_count": removed, "kept_count": kept}
