@@ -6,13 +6,20 @@ from django.contrib import admin
 from django.db import connection, transaction
 from django.test import Client, TransactionTestCase
 
-from tracker.models import Movie, Provider, ScrapedContentMapping, Subscription
+from tracker.models import (
+    CatalogueReconciliationRecord, CatalogueReconciliationRun, Movie, Provider,
+    ScrapedContentMapping, Subscription,
+)
+from tracker.scrapers.base import ScrapedItem
+from tracker.services.catalogue_discovery import _persist_unclassified_observation
+from tracker.services.incremental_catalogue_reconciliation import run_incremental_reconciliation
+from tracker.tests.discovery_fixtures import enable_discovery_fixtures
 
 from ..domain.enums import CandidateResolutionCategory, CandidateReviewState, ContentType
 from ..models import ContentMapping, ProviderContent, ProviderContentCandidate
 from ..services.candidate_acceptance import CandidateAcceptanceService
 from ..services.legacy_ingest import ingest_scraped_mapping
-from ..services.write_barrier import writer_barrier
+from ..services.write_barrier import deletion_barrier, writer_barrier
 
 
 class ProviderDeletionTests(TransactionTestCase):
@@ -134,3 +141,26 @@ class ProviderDeletionTests(TransactionTestCase):
         request.user.has_perm.return_value = True
         self.assertFalse(model_admin.has_delete_permission(request, self.content))
         self.assertNotIn("delete_selected", model_admin.get_actions(request))
+
+    def _hold_deletion_barrier(self):
+        with deletion_barrier("test deletion"), transaction.atomic():
+            Provider.objects.select_for_update().get(pk=self.provider.pk)
+
+    def test_refused_reconciliation_ends_partial_and_keeps_its_checkpoint(self):
+        enable_discovery_fixtures(self)
+        provider, _ = Provider.objects.get_or_create(slug="hydrahd", defaults={"name": "HydraHD"})
+        item = ScrapedItem(title="Synthetic", provider_slug=provider.slug, content_type="movie",
+                           source_url="https://hydrahd.gd/movie/synthetic", raw_payload={"id": "synthetic"})
+        _persist_unclassified_observation(provider=provider, item=item, partition="movies")
+        with self._during_write(self._hold_deletion_barrier, Provider):
+            report = run_incremental_reconciliation(provider.slug, apply=True, interval=0)
+        self.assertEqual(report["status"], "PARTIAL")
+        self.assertEqual(report["last_error"], "MaintenanceInProgress")
+        run = CatalogueReconciliationRun.objects.get(provider=provider)
+        self.assertEqual(run.status, "PARTIAL")
+        self.assertEqual(run.lease_owner, "")
+        self.assertIsNone(run.lease_expires_at)
+        self.assertIsNone(run.last_completed_record_id)
+        self.assertFalse(CatalogueReconciliationRecord.objects.exists())
+        resumed = run_incremental_reconciliation(provider.slug, apply=True, interval=0)
+        self.assertEqual(len(resumed["records"]), 1)

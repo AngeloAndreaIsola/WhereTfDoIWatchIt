@@ -16,6 +16,7 @@ from django.db import transaction
 
 from availability.models import ContentMapping, ProviderContent, Source
 from availability.models import TmdbDetailsCache
+from availability.services.write_barrier import writer_barrier
 from tracker.models import CanonicalBootstrapEvidence, DiscoveredCatalogueRecord, Movie, ScrapedContentMapping
 from django.utils import timezone
 
@@ -364,7 +365,8 @@ def reconcile_catalogue(*, provider_slugs=None, record_ids=None, limit=None, app
         }
         if apply and media_type and extracted:
             try:
-                proposal["action"] = _apply_classification(record, media_type, year, match)
+                with writer_barrier("catalogue reconciliation"):
+                    proposal["action"] = _apply_classification(record, media_type, year, match)
                 counters[f"applied_{proposal['action'].lower()}"] += 1
             except Exception as exc:  # one damaged source row must not block other records
                 proposal["action"] = "APPLY_FAILED"
