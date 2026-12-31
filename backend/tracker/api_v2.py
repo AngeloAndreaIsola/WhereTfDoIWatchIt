@@ -32,7 +32,8 @@ from tracker.models import (
 )
 from tracker.scrapers.base import ScrapedItem, ContentMatcher
 from tracker.services.entitlement_selections import viewer_id
-from tracker.services.preferences import resolve_preferences
+from tracker.services.display_titles import display_title
+from tracker.services.preferences import build_preference, resolve_preferences
 from tracker.services.ranking import rank_offers
 from tracker.services.scraped_offers import BVOD_CATEGORIES, get_scraped_offers
 from tracker.services.search_titles import searched_title_metadata, unchecked_availability
@@ -175,6 +176,7 @@ def _serialize_unofficial_entries(entries, user: int) -> list[dict]:
         for slug, provider in providers.items()
     }
 
+    preference = build_preference(user)
     results = []
     for entry in entries:
         pdata = provider_data.get(entry.provider) or {}
@@ -194,7 +196,10 @@ def _serialize_unofficial_entries(entries, user: int) -> list[dict]:
             "scraped_year": entry.year,
             "scraped_url": entry.provider_url,
             "country_code": entry.country,
-            "movie": MovieSerializer(movie).data if movie is not None else None,
+            "movie": (
+                MovieSerializer(movie, context={"preference": preference}).data
+                if movie is not None else None
+            ),
             "is_confirmed": entry.match_method == MatchMethod.MANUAL,
             "confidence_score": entry.confidence if entry.confidence is not None else 0.0,
             "raw_payload": raw_payload,
@@ -452,9 +457,10 @@ def unofficial_movie_offers(request, tmdb_id: int):
         or ""
     )
 
+    preference = build_preference(user)
     movie_payload = {
         "tmdb_id": movie.tmdb_id,
-        "title": movie.title,
+        "title": display_title(movie, preference),
         "year": movie.year,
         "poster_path": movie.poster_path,
         "content_type": movie.content_type,
@@ -468,9 +474,7 @@ def unofficial_movie_offers(request, tmdb_id: int):
         })
 
     from tracker.services.access import build_reach, build_user_access, classify_offer
-    from tracker.services.preferences import build_preference
 
-    preference = build_preference(user)
     preference.current_country = (country or preference.current_country).upper().strip()
 
     include_bvod = request.GET.get("include_bvod", "").lower() == "true"

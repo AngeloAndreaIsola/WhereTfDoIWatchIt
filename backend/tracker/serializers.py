@@ -1,6 +1,8 @@
 """DRF serializers for Phase 2 endpoints."""
 from __future__ import annotations
 
+import re
+
 from rest_framework import serializers
 
 from .languages import CANONICAL_LANGUAGE_MAP, normalize_language_code
@@ -16,6 +18,8 @@ from .models import (
     UserMovieData,
     WatchlistItem,
 )
+from .services.display_titles import display_title
+from .services.preferences import build_preference
 
 
 class MovieSerializer(serializers.ModelSerializer):
@@ -38,8 +42,17 @@ class MovieSerializer(serializers.ModelSerializer):
             "tmdb_rating",
         ]
 
+    def to_representation(self, instance):
+        # Without ``preference`` in context the stored title is returned.
+        data = super().to_representation(instance)
+        data["title"] = display_title(instance, self.context.get("preference"))
+        return data
+
 
 class MovieDetailSerializer(serializers.ModelSerializer):
+    title = serializers.SerializerMethodField()
+    # What the edit dialog edits; ``title`` is what this viewer is shown.
+    stored_title = serializers.CharField(source="title", read_only=True)
     user_data = serializers.SerializerMethodField()
     watch_events = serializers.SerializerMethodField()
 
@@ -60,9 +73,15 @@ class MovieDetailSerializer(serializers.ModelSerializer):
             "seasons_data",
             "runtime_minutes",
             "tmdb_rating",
+            "original_title",
+            "stored_title",
             "user_data",
             "watch_events",
         ]
+
+    def get_title(self, obj: Movie):
+        user = self.context.get("viewer_id")
+        return display_title(obj, None if user is None else build_preference(user))
 
     def get_user_data(self, obj: Movie):
         # Without ``viewer_id`` in context the owner is unknown: nothing personal.
@@ -354,7 +373,14 @@ class PreferenceSerializer(serializers.ModelSerializer):
             "language_rule",
             "vpn_enabled",
             "ranking_preferences",
+            "title_mode",
+            "title_locale",
         ]
+
+    def validate_title_locale(self, value: str) -> str:
+        if not re.fullmatch(r"[a-z]{2}-[A-Z]{2}", value):
+            raise serializers.ValidationError("Expected a locale such as it-IT.")
+        return value
 
     def validate_audio_languages(self, value: list) -> list[str]:
         return validate_language_codes(value)
