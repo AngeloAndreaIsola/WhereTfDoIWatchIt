@@ -249,6 +249,12 @@ function isPreferenceResponse(
     return false;
   }
   if (
+    "title_mode" in payload &&
+    !(typeof data.title_mode === "string" && typeof data.title_locale === "string")
+  ) {
+    return false;
+  }
+  if (
     "current_country" in payload &&
     !(typeof country === "string" && (payload.current_country === "" ? country === "" : /^[A-Z]{2}$/.test(country)))
   ) {

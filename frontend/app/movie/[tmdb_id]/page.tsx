@@ -219,14 +219,20 @@ function MovieDetail({ tmdbId, userData, record, saveRating }: { tmdbId: number 
     : null;
 
   const handleUpdate = (title: string, posterPath: string | null) => {
-    setData((prev) =>
-      prev
-        ? {
-            ...prev,
-            movie: { ...prev.movie, title, poster_path: posterPath },
-          }
-        : prev
-    );
+    setData((prev) => {
+      if (!prev) return prev;
+      // The dialog edits the stored title; an unchanged one is not an override.
+      const unchanged = title === (prev.movie.stored_title ?? prev.movie.title);
+      return {
+        ...prev,
+        movie: {
+          ...prev.movie,
+          title: unchanged ? prev.movie.title : title,
+          stored_title: title,
+          poster_path: posterPath,
+        },
+      };
+    });
   };
 
   const handleLinked = useCallback(
@@ -241,7 +247,13 @@ function MovieDetail({ tmdbId, userData, record, saveRating }: { tmdbId: number 
         prev
           ? {
               ...prev,
-              movie: { ...prev.movie, title: movie.title, poster_path: movie.poster_path },
+              movie: {
+                ...prev.movie,
+                title: movie.title,
+                original_title: movie.original_title,
+                stored_title: movie.stored_title,
+                poster_path: movie.poster_path,
+              },
             }
           : prev
       );
@@ -441,6 +453,11 @@ function MovieDetail({ tmdbId, userData, record, saveRating }: { tmdbId: number 
                   </span>
                 )}
               </h1>
+              {data.movie.original_title && data.movie.original_title !== data.movie.title && (
+                <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                  Original title: {data.movie.original_title}
+                </p>
+              )}
 
               {/* TMDb rating */}
               {data.movie.rating && (
@@ -803,7 +820,7 @@ function MovieDetail({ tmdbId, userData, record, saveRating }: { tmdbId: number 
         <MovieEditModal
           tmdbId={tmdbId}
           moviePk={moviePk}
-          currentTitle={data.movie.title}
+          currentTitle={data.movie.stored_title ?? data.movie.title}
           currentPosterPath={data.movie.poster_path || null}
           contentType={data.movie.content_type || "movie"}
           onClose={() => setShowEditModal(false)}

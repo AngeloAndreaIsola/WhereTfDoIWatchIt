@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
+import TitlePreferences, { DEFAULT_TITLE_CHOICE, type TitleChoice } from "@/components/TitlePreferences";
 import {
   enqueuePreferenceRowSave,
   hasPendingPreferenceSave,
@@ -47,6 +48,7 @@ export default function PreferencesPage() {
   usePreferenceDraftOwner("ranking");
   const [countries, setCountries] = useState("");
   const [rankingPrefs, setRankingPrefs] = useState<RankingPreferences>(DEFAULT_RANKING_PREFS);
+  const [savedTitles, setSavedTitles] = useState<TitleChoice | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [savedMessage, setSavedMessage] = useState("");
@@ -59,19 +61,27 @@ export default function PreferencesPage() {
 
   useEffect(() => {
     const load = async () => {
-      // After a remount, read only once an earlier ranking save has settled.
-      if (hasPendingPreferenceSave("ranking")) await settledPreferenceSaves();
+      // After a remount, read only once an earlier save from this page has settled.
+      if (hasPendingPreferenceSave("ranking") || hasPendingPreferenceSave("titles")) {
+        await settledPreferenceSaves();
+      }
       const response = await fetch("/api/preferences/");
       if (!response.ok) throw new Error(`Failed to load preferences (${response.status})`);
       return response.json() as Promise<{
         candidate_countries?: string[];
         ranking_preferences?: Partial<RankingPreferences>;
+        title_mode?: string;
+        title_locale?: string;
       }>;
     };
 
     load()
       .then((data) => {
         setCountries((data.candidate_countries || []).join(", "));
+        setSavedTitles({
+          title_mode: data.title_mode ?? DEFAULT_TITLE_CHOICE.title_mode,
+          title_locale: data.title_locale ?? DEFAULT_TITLE_CHOICE.title_locale,
+        });
         if (data.ranking_preferences) {
           setRankingPrefs({
             ...DEFAULT_RANKING_PREFS,
@@ -294,6 +304,8 @@ export default function PreferencesPage() {
           </button>
         </div>
       </section>
+
+      <TitlePreferences saved={savedTitles} />
 
       {/* Candidate Countries Section */}
       <div className="mt-8 rounded-xl border border-gray-200 bg-white p-6 dark:border-gray-700 dark:bg-gray-800/60 shadow-xs">
