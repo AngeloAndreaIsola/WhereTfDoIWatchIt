@@ -59,14 +59,11 @@ class BulkRefreshScalingTests(TestCase):
         ):
             result = bulk.process_watchlist_refresh(budget=size, refresh_service=service, limiter=limiter)
             counts = Counter(normalized(q["sql"]) for q in queries)
-        print(f"gate={gate} size={size} statements={sum(counts.values())}")
-        for sql, count in counts.most_common():
-            print(count, sql)
         self.assertEqual(result["skipped_policy_gated"], size if gate else 0)
         self.assertEqual(result["refreshed"], 0 if gate else size)
         self.assertEqual(service.refresh_content.call_count, 0 if gate else size)
         other_fetch.assert_not_called()
-        return sum(counts.values())
+        return counts
 
     def test_sweep_query_growth(self):
         profiles = {}
@@ -77,10 +74,12 @@ class BulkRefreshScalingTests(TestCase):
                     totals.append(self.measure(size, gate))
                     transaction.set_rollback(True)
             profiles[gate] = totals
-        print(SIZES, profiles)
         for gate, (small, large) in profiles.items():
             with self.subTest(gate=gate):
-                self.assertLessEqual(large - small, (SIZES[1] - SIZES[0]) * (38 if gate else 39))
+                self.assertLessEqual(
+                    large.total() - small.total(), (SIZES[1] - SIZES[0]) * (38 if gate else 39),
+                    "\n".join(f"{count} {sql}" for sql, count in (large - small).most_common()),
+                )
 
     def test_mixed_sweep_decisions(self):
         fresh, stale, unseen, negative, unowned = movies = [
