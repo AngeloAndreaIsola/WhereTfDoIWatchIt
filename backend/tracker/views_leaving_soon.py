@@ -26,6 +26,7 @@ from tracker.services.access import (
     classify_offer,
 )
 from tracker.services.availability_reads import _tracker_offer
+from tracker.services.display_titles import display_title
 from tracker.services.preferences import build_preference
 
 
@@ -150,7 +151,7 @@ def build_leaving_soon(*, user_id: int, country: str, days: int = 30, now=None) 
                 "movie": {
                     "tmdb_id": movie.tmdb_id,
                     "content_type": movie.content_type,
-                    "title": movie.title,
+                    "title": display_title(movie, preference),
                     "year": movie.year,
                     "poster_path": movie.poster_path,
                 },

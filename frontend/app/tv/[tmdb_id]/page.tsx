@@ -621,6 +621,11 @@ function SeriesDetail({ tmdbId, userData, record, saveRating }: { tmdbId: number
                     </span>
                   )}
                 </h1>
+                {data.series.original_title && data.series.original_title !== data.series.title && (
+                  <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                    Original title: {data.series.original_title}
+                  </p>
+                )}
 
                 {/* TMDb rating */}
                 {data.series.tmdb_rating != null && (

@@ -14,6 +14,7 @@ from tracker.services.availability_reads import (
 from tracker.services.access import (
     SUBSCRIPTION_ACCESS_TYPES, build_reach, build_user_access, classify_offer,
 )
+from tracker.services.display_titles import display_title, title_matches, title_search
 from tracker.languages import normalize_language_code
 from tracker.models import Provider
 from tracker.services.watchability import (
@@ -99,12 +100,12 @@ def apply_composable_filters(
     q = (params.get("q") or params.get("query") or "").strip()
     if q:
         if isinstance(queryset, QuerySet):
-            queryset = queryset.filter(Q(title__icontains=q) | Q(overview__icontains=q))
+            queryset = queryset.filter(title_search(q) | Q(overview__icontains=q))
         else:
             q_lower = q.lower()
             queryset = [
                 m for m in queryset
-                if q_lower in (m.title or "").lower() or q_lower in (m.overview or "").lower()
+                if title_matches(m, q) or q_lower in (m.overview or "").lower()
             ]
 
     # 2. Content Type (movie vs series)
@@ -435,8 +436,8 @@ def apply_composable_filters(
         elif sort_by in ("year_asc", "year_oldest"):
             evaluated_items.sort(key=lambda x: (getattr(x["movie"], "year", None) if getattr(x["movie"], "year", None) is not None else 9999, getattr(x["movie"], "id", 0) or 0))
         elif sort_by in ("title_asc", "title"):
-            evaluated_items.sort(key=lambda x: (getattr(x["movie"], "title", "") or "").lower())
+            evaluated_items.sort(key=lambda x: display_title(x["movie"], preference).lower())
         elif sort_by in ("title_desc", "-title"):
-            evaluated_items.sort(key=lambda x: (getattr(x["movie"], "title", "") or "").lower(), reverse=True)
+            evaluated_items.sort(key=lambda x: display_title(x["movie"], preference).lower(), reverse=True)
 
     return evaluated_items, len(evaluated_items)

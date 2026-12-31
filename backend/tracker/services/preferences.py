@@ -46,7 +46,7 @@ def resolve_preferences(user_id: int = 1) -> dict[str, Any]:
     """Return preference dict for a user.
 
     Keys: audio_languages, subtitle_languages, candidate_countries, current_country,
-    language_rule, vpn_enabled, ranking_preferences.
+    language_rule, vpn_enabled, ranking_preferences, title_mode, title_locale.
     Resolves each preference domain independently so that saving ranking preferences
     never wipes out server-side defaults for language configuration on a migration-seeded row.
     """
@@ -88,6 +88,8 @@ def resolve_preferences(user_id: int = 1) -> dict[str, Any]:
         "language_rule": language_rule,
         "vpn_enabled": vpn_enabled,
         "ranking_preferences": ranking_preferences,
+        "title_mode": row.title_mode if row is not None else "english",
+        "title_locale": row.title_locale if row is not None else "en-US",
     }
 
 
@@ -108,6 +110,8 @@ def build_preference(user_id: int = 1) -> Preference:
         language_rule=data.get("language_rule"),
         vpn_enabled=bool(data.get("vpn_enabled")),
         ranking_preferences=data.get("ranking_preferences") or get_default_ranking_preferences(),
+        title_mode=data["title_mode"],
+        title_locale=data["title_locale"],
     )
 
 

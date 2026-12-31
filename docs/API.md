@@ -183,6 +183,12 @@ creates no `AvailabilityRefresh`: there is no watchlist batch or title scope to 
     "candidate_countries": ["us", "gb"]
   }
   ```
+  - `title_mode`: `english` (default), `original` or `local`.
+  - `title_locale`: the locale used by `local`, such as `it-IT` (default `en-US`). Any other format is a `400` on `PUT`.
+- **Shown titles**: `title` in search, home, catalogue, watchlist, watched, report, leaving-soon and detail responses follows this choice. See [Shown title](IDENTITY_SEMANTICS.md#shown-title). Import, export, scraped-match and mapping-review responses keep the stored or source title.
+  - Detail responses also carry `original_title` (empty when not fetched) and `stored_title`, the title that `PATCH /api/movie/<tmdb_id>/` edits.
+  - Text search in the catalogue and watched lists also matches the stored original, English and translated titles. Unofficial catalogue entries match only on their own source title.
+  - Catalogue lists sort by the shown title. The watched list and watched report sort by the stored title.
 
 #### `PUT /api/preferences/`
 - **Purpose**: Update language and candidate country preferences for `user_id=1` (supports partial updates).

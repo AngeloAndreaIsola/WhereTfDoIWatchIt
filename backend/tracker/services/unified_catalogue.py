@@ -28,8 +28,10 @@ from availability.domain.enums import ContentType
 from availability.services.catalogue_query import ProviderCatalogueQueryService
 from availability.services.normalize import normalize_content_type as _normalize_source_content_type
 
-from ..models import Movie, Provider, UserMovieData
+from ..models import Movie, Preference, Provider, UserMovieData
+from .display_titles import display_title
 from .filtering import cast_matches_actors, parse_actor_filters
+from .identity_revisions import DISPLAY_TITLE_FIELDS
 
 
 @dataclass(frozen=True)
@@ -121,6 +123,7 @@ def unofficial_catalogue_items(
     *,
     allowed_provider_slugs: Optional[set[str]],
     exclude_identities: Optional[set[tuple[int, str]]] = None,
+    preference: Optional[Preference] = None,
 ) -> list[dict]:
     """The unofficial half of the unified catalogue, canonically sourced.
 
@@ -169,7 +172,7 @@ def unofficial_catalogue_items(
             and cast_matches_actors(movie.cast, actor_ids, actor_names)
         ]
     return [
-        _as_api_item(entry, resolved_movie(entry))
+        _as_api_item(entry, resolved_movie(entry), preference)
         for entry in entries
     ]
 
@@ -248,7 +251,8 @@ def _movies_by_identity(entries) -> dict[tuple[int, str], Movie]:
         return {}
     movies = Movie.objects.filter(
         tmdb_id__in={key[0] for key in keys}
-    ).only("tmdb_id", "title", "year", "poster_path", "content_type", "cast", "is_quarantined")
+    ).only("tmdb_id", "title", "year", "poster_path", "content_type", "cast", "is_quarantined",
+           "title_is_override", *DISPLAY_TITLE_FIELDS)
     resolved: dict[tuple[int, str], Movie] = {}
     for movie in movies:
         media_type = identity_media_type(movie.content_type)
@@ -257,7 +261,7 @@ def _movies_by_identity(entries) -> dict[tuple[int, str], Movie]:
     return resolved
 
 
-def _as_api_item(entry, movie: Optional[Movie] = None) -> dict:
+def _as_api_item(entry, movie: Optional[Movie] = None, preference: Optional[Preference] = None) -> dict:
     """Shape one canonical entry to the unified catalogue response contract.
 
     ``movie`` is the resolved ``Movie`` (if any); when present it supplies
@@ -266,7 +270,7 @@ def _as_api_item(entry, movie: Optional[Movie] = None) -> dict:
     string.
     """
     if movie is not None:
-        title = movie.title
+        title = display_title(movie, preference)
         year = movie.year
         poster_path = movie.poster_path
         content_type = movie.content_type

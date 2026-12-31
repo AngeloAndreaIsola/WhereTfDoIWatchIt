@@ -101,6 +101,7 @@ from .services.bulk_refresh import (
     title_level_source_slugs,
 )
 from .services.entitlement_selections import viewer_id
+from .services.display_titles import display_title, title_search, tracked_display_titles
 from .services.preferences import build_preference
 from .services.availability_reads import (
     get_episode_offer_evidence,
@@ -157,7 +158,7 @@ from .services.letterboxd import (
 )
 from .services.ranking import rank_offers
 from .services.preferences import resolve_preferences
-from .services.identity_revisions import current_evidence
+from .services.identity_revisions import DISPLAY_TITLE_FIELDS, current_evidence
 from .services.enrichment import (
     ProviderIdentityMismatch, StaleTitleIdentity, UnverifiedTitleIdentity,
     apply_publication_metadata, capture_publication_snapshot, lock_publication_row,
@@ -270,7 +271,7 @@ def homepage_feed(request):
 
     results = []
     for item in watchable_items:
-        m_data = MovieSerializer(item["movie"]).data
+        m_data = MovieSerializer(item["movie"], context={"preference": pref}).data
         m_data["watchability"] = item["watchability"].to_dict()
         results.append(m_data)
 
@@ -365,7 +366,7 @@ def unified_catalog(request):
                 "tmdb_id": m.tmdb_id,
                 "source": "official",
                 "source_indicator": source_ind,
-                "title": m.title,
+                "title": display_title(m, pref),
                 "year": m.year,
                 "poster_path": m.poster_path,
                 "content_type": m.content_type or "movie",
@@ -390,6 +391,7 @@ def unified_catalog(request):
             request.GET,
             allowed_provider_slugs=allowed_provider_slugs,
             exclude_identities=seen_identities,
+            preference=pref,
         )
         raw_content_type = (
             request.GET.get("content_type") or request.GET.get("type") or ""
@@ -554,12 +556,15 @@ def search(request):
 
     results = results[:10]
     remember_search_titles(results)
+    shown = tracked_display_titles(
+        [m.tmdb_id for m in results], build_preference(viewer_id(request)),
+    )
     return Response(
         {
             "results": [
                 {
                     "tmdb_id": m.tmdb_id,
-                    "title": m.title,
+                    "title": shown.get((m.tmdb_id, m.content_type or "movie"), m.title),
                     "year": m.year,
                     "content_type": m.content_type or "movie",
                 }
@@ -606,7 +611,7 @@ def movie_availability(request, tmdb_id: int):
 
     return Response(
         {
-            "movie": {"tmdb_id": movie.tmdb_id, "title": movie.title, "year": movie.year, "poster_path": movie.poster_path},
+            "movie": {"tmdb_id": movie.tmdb_id, "title": display_title(movie, preference), "year": movie.year, "poster_path": movie.poster_path},
             "user_data": UserMovieDataSerializer(user_data).data if user_data else None,
             "watch_events": MovieWatchEventSerializer(watch_events, many=True).data,
             "cache": {
@@ -1283,7 +1288,7 @@ def catalog_list(request):
 
     results = []
     for item in evaluated:
-        m_data = MovieSerializer(item["movie"]).data
+        m_data = MovieSerializer(item["movie"], context={"preference": pref}).data
         m_data["watchability"] = item["watchability"].to_dict()
         results.append(m_data)
 
@@ -1429,7 +1434,9 @@ def watchlist(request):
                 .filter(user_id=user, movie__is_quarantined=False)
                 .order_by("-added_at")
             )
-            return Response(WatchlistItemSerializer(items, many=True).data)
+            return Response(WatchlistItemSerializer(
+                items, many=True, context={"preference": build_preference(user)},
+            ).data)
         except Exception as exc:
             logger.exception("Failed to fetch watchlist")
             return Response([], status=status.HTTP_200_OK)
@@ -1639,7 +1646,7 @@ def watchlist_report(request):
 
         report.append(
             {
-                "movie": MovieSerializer(movie).data,
+                "movie": MovieSerializer(movie, context={"preference": preference}).data,
                 "available_countries": countries,
                 "best_country": best_country,
                 "best_service": best_service,
@@ -1731,7 +1738,7 @@ def watched_report(request):
     # hydrates and evaluates the requested page for ordinary browsing.
     search = (request.GET.get("q") or request.GET.get("query") or "").strip()
     if search:
-        watched_qs = watched_qs.filter(Q(movie__title__icontains=search) | Q(movie__overview__icontains=search))
+        watched_qs = watched_qs.filter(title_search(search, "movie__") | Q(movie__overview__icontains=search))
     content_type = (request.GET.get("content_type") or request.GET.get("type") or "").lower()
     if content_type in ("movie", "series", "tv"):
         watched_qs = watched_qs.filter(movie__content_type="series" if content_type == "tv" else content_type)
@@ -1897,7 +1904,7 @@ def watched_report(request):
 
         report.append(
             {
-                "movie": MovieSerializer(movie).data,
+                "movie": MovieSerializer(movie, context={"preference": preference}).data,
                 "available_countries": countries,
                 "best_country": best_country,
                 "best_service": best_service,
@@ -2570,7 +2577,7 @@ def availability_title_report(request, tmdb_id: int):
     return Response(
         {
             "tmdb_id": movie.tmdb_id,
-            "title": movie.title,
+            "title": display_title(movie, build_preference(viewer_id(request))),
             **report,
             "collectors": catalogue_progress(),
         },
@@ -2743,7 +2750,7 @@ def prime_popular(request):
 
     # Return a shallow copy so callers can't mutate the cache.
     return Response({
-        "results": data["results"],
+        "results": _with_display_titles(request, data["results"], "movie"),
         "count": data["count"],
         "cached": cached is not None,
         "source": data["source"],
@@ -2813,11 +2820,22 @@ def prime_popular_series(request):
         _POPULAR_SERIES_CACHE[f"ts_{limit_int}"] = now
 
     return Response({
-        "results": data["results"],
+        "results": _with_display_titles(request, data["results"], "series"),
         "count": data["count"],
         "cached": cached is not None,
         "source": data["source"],
     })
+
+
+def _with_display_titles(request, results: list[dict], content_type: str) -> list[dict]:
+    """Copies with this viewer's titles; the popular caches are shared by all viewers."""
+    shown = tracked_display_titles(
+        [row["tmdb_id"] for row in results], build_preference(viewer_id(request)),
+    )
+    return [
+        {**row, "title": shown.get((row["tmdb_id"], content_type), row["title"])}
+        for row in results
+    ]
 
 
 def _popular_movie_dict(movie: TMDbMovie) -> dict:
@@ -3261,7 +3279,7 @@ def watch_redirect(request, tmdb_id: int):
 
     movie_payload = {
         "tmdb_id": movie.tmdb_id,
-        "title": movie.title,
+        "title": display_title(movie, preference),
         "year": movie.year,
         "poster_path": movie.poster_path,
         "content_type": movie.content_type,
@@ -3425,7 +3443,8 @@ def link_tmdb(request, pk: int):
         if title_edited and explicit_title:
             return Response({"error": "Title changed during the link; review the current title and retry",
                              "code": "TITLE_EDIT_CONFLICT", "retryable": True}, status=409)
-        fields = [field.attname for field in Movie._meta.concrete_fields]
+        fields = [field.attname for field in Movie._meta.concrete_fields
+                  if field.attname not in DISPLAY_TITLE_FIELDS]
         before = {field: getattr(movie, field) for field in fields}
         update_fields = apply_publication_metadata(movie, details, snapshot)
         # An omitted title resets to the TMDb one, but yields to a newer edit.
@@ -3677,12 +3696,16 @@ def add_to_watchlist(request):
         if not created:
             return Response({
                 "message": "Movie already in watchlist",
-                "watchlist_item": WatchlistItemSerializer(watchlist_item).data,
+                "watchlist_item": WatchlistItemSerializer(
+                    watchlist_item, context={"preference": build_preference(user)},
+                ).data,
             })
 
         return Response({
             "message": "Movie added to watchlist",
-            "watchlist_item": WatchlistItemSerializer(watchlist_item).data,
+            "watchlist_item": WatchlistItemSerializer(
+                watchlist_item, context={"preference": build_preference(user)},
+            ).data,
             "user_data": UserMovieDataSerializer(user_data).data,
         }, status=status.HTTP_201_CREATED)
     except Exception as exc:
@@ -3722,7 +3745,7 @@ def watched_list(request):
 
     search = (request.GET.get("search") or "").strip()
     if search:
-        qs = qs.filter(movie__title__icontains=search)
+        qs = qs.filter(title_search(search, "movie__"))
 
     total_count = qs.count()
     total_pages = max(1, (total_count + page_size - 1) // page_size)
@@ -3777,7 +3800,7 @@ def watched_list(request):
         results.append({
             "movie": {
                 "tmdb_id": m.tmdb_id,
-                "title": m.title,
+                "title": display_title(m, preference),
                 "year": m.year,
                 "content_type": m.content_type,
                 "poster_path": getattr(m, "poster_path", None),

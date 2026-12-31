@@ -35,6 +35,9 @@ class TMDbItem:
     seasons_data: list[dict] | None = None # [{'season_number': 1, 'episode_count': 10, 'name': 'Season 1'}]
     rating: float | None = None  # TMDb vote_average
     original_title: str = ""
+    original_language: str = ""
+    english_title: str = ""
+    translated_titles: dict[str, str] | None = None  # {'it-IT': '...'}; None when not provided
 
     def __post_init__(self):
         if self.genre_ids is None:
@@ -49,6 +52,31 @@ class TMDbItem:
             self.seasons_data = []
 
 TMDbMovie = TMDbItem
+
+
+def _text(value, max_length: int = 255) -> str:
+    """Stripped provider text, or "" when it is absent, malformed or too long."""
+    value = value.strip() if isinstance(value, str) else ""
+    return value if len(value) <= max_length else ""
+
+
+def _translated_titles(block) -> dict[str, str] | None:
+    """Non-empty titles by locale, or None when TMDb sent no usable list.
+
+    TMDb sends an empty title for "not given", so those are dropped.
+    """
+    entries = block.get("translations") if isinstance(block, dict) else None
+    if not isinstance(entries, list):
+        return None
+    titles = {}
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get("data"), dict):
+            continue
+        language, region = _text(entry.get("iso_639_1")), _text(entry.get("iso_3166_1"))
+        title = _text(entry["data"].get("title")) or _text(entry["data"].get("name"))
+        if language and region and title:
+            titles[f"{language}-{region}"] = title
+    return titles
 
 
 class TMDbClient:
@@ -132,9 +160,9 @@ class TMDbClient:
             return []
 
     def details(self, tmdb_id: int, content_type: str = "movie") -> TMDbItem:
-        """Fetch full movie or TV series details by TMDb id including credits."""
+        """Fetch full movie or TV series details by TMDb id with credits and translations."""
         params, headers = self._auth()
-        params["append_to_response"] = "credits"
+        params["append_to_response"] = "credits,translations"
         endpoint = "tv" if content_type in ("series", "tv") else "movie"
         url = f"{TMDB_BASE}/{endpoint}/{tmdb_id}"
         resp = requests.get(url, params=params, headers=headers, timeout=self.timeout)
@@ -192,6 +220,11 @@ class TMDbClient:
             director=director,
             seasons_data=seasons_data,
             rating=data.get("vote_average"),
+            original_title=_text(data.get("original_title")) or _text(data.get("original_name")),
+            original_language=_text(data.get("original_language"), 16),
+            # Without a language parameter TMDb answers in en-US.
+            english_title=_text(data.get("title")) or _text(data.get("name")),
+            translated_titles=_translated_titles(data.get("translations")),
         )
 
     def watch_providers(self, tmdb_id: int, content_type: str = "movie") -> dict:

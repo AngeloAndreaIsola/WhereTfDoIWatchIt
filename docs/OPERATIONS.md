@@ -26,6 +26,34 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml logs -f backend
 
 ---
 
+## Filling display titles
+
+`backfill_display_titles` fetches the original, English and translated titles
+of visible titles that have none. It needs migration `0073` and, to write,
+`TMDB_API_KEY`. Until a title is fetched it shows its stored title.
+
+```bash
+# Preview: counts only, no requests, no writes
+docker compose exec backend python manage.py backfill_display_titles
+
+# Try a few, then the rest
+docker compose exec backend python manage.py backfill_display_titles --apply --limit 20
+docker compose exec backend python manage.py backfill_display_titles --apply
+```
+
+- One request per title, at most four per second.
+- Fetched titles are skipped, so an interrupted run continues when started again.
+- On a 429 it waits as `Retry-After` says (60 seconds without one). It stops
+  after three attempts for one title, or when told to wait over five minutes.
+- A failed title is reported and stays pending. Five failures in a row stop the
+  run; a 404 does not count towards those five.
+- Only the display title fields are written, after rechecking the title's
+  identity under a row lock, so it can run while the app is in use.
+- A run that stops early exits with an error after printing its counts:
+  `processed = updated + unchanged + skipped + failed`.
+
+---
+
 ## Container logs: RaiPlay catalogue checkpoint events
 
 RaiPlay walks a large catalogue in bounded batches, so a refresh may stop after

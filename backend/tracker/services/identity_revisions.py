@@ -9,6 +9,10 @@ from django.utils import timezone
 from tracker.models import (BlockedReason, Movie, MovieIdentityRevision, RefreshRequest,
                             RefreshRequestStatus, TitleAvailabilityCheck, TitleRefreshAttempt)
 
+# Display titles describe one TMDb identity, so they are cleared when it changes.
+DISPLAY_TITLE_FIELDS = (
+    "original_title", "original_language", "english_title", "translated_titles", "titles_fetched_at",
+)
 
 # The only Django release whose stock table_names() the query below mirrors.
 _AUDITED_DJANGO_VERSION = (5, 2, 20, "final", 0)
@@ -137,6 +141,11 @@ def retire_current_revision(movie) -> MovieIdentityRevision:
     revision = current_revision(movie, lock=True)
     revision.retired_at = max(timezone.now(), revision.recorded_at)
     revision.save(update_fields=["retired_at"])
+    # Also on the caller's instance, so a later full save cannot restore them.
+    for field in DISPLAY_TITLE_FIELDS:
+        setattr(movie, field, Movie._meta.get_field(field).get_default())
+    Movie.objects.filter(pk=movie.pk).update(
+        **{field: getattr(movie, field) for field in DISPLAY_TITLE_FIELDS})
 
     now = timezone.now()
     from .title_availability_cache import TITLE_ATTEMPT_EXPIRED_ERROR, record_historical_title_completion

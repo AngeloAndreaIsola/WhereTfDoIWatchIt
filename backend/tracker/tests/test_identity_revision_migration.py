@@ -15,6 +15,7 @@ from availability.sources import DEFAULT_SOURCE_SLUG
 from tracker.models import Movie, MovieIdentityRevision, RefreshRequest, TitleAvailabilityCheck
 from tracker.services.availability_report import _latest_request_evidence, _permanent_miss_sources
 from tracker.services.bulk_refresh import is_stale
+from tracker.services.identity_revisions import DISPLAY_TITLE_FIELDS
 from tracker.services.refresh_requests import (
     _candidate_batch,
     legacy_scheduling_hold,
@@ -33,6 +34,12 @@ def migrate(target):
     executor = MigrationExecutor(connection)
     executor.migrate([target])
     return executor.loader.project_state([target]).apps
+
+
+def drop_display_title_columns():
+    with connection.cursor() as cursor:
+        for name in DISPLAY_TITLE_FIELDS:
+            cursor.execute(f'ALTER TABLE tracker_movie DROP COLUMN IF EXISTS "{name}"')
 
 
 def snapshot(model, fields):
@@ -132,6 +139,11 @@ class RevisionMigrationTests(TransactionTestCase):
         before_coverage = coverage_record(legacy)
 
         migrate(SCHEMA)
+        # Current readers select the display title columns (0073), absent from this schema.
+        self.addCleanup(drop_display_title_columns)
+        with connection.schema_editor() as editor:
+            for name in DISPLAY_TITLE_FIELDS:
+                editor.add_field(Movie, Movie._meta.get_field(name))
         movie = Movie.objects.get(pk=movie.pk)
         self.assertEqual(RefreshRequest.objects.filter(identity_revision__isnull=True).count(), 5)
         after_schema_counts = counts(RefreshRequest, TitleAvailabilityCheck)
@@ -238,6 +250,7 @@ class RevisionMigrationTests(TransactionTestCase):
         self.assertEqual(RefreshRequest.objects.filter(batch=batch).count(), 4)
         self.assertEqual(RefreshRequest.objects.filter(batch=batch, completed_at__isnull=False).count(), 3)
 
+        drop_display_title_columns()
         migrate(SCHEMA)
         self.assertFalse(MovieIdentityRevision.objects.exists())
         self.assertFalse(RefreshRequest.objects.filter(identity_revision__isnull=False).exists())

@@ -15,6 +15,8 @@ const ROW = {
   language_rule: {},
   vpn_enabled: false,
   ranking_preferences: DEFAULT_RANKING,
+  title_mode: "english",
+  title_locale: "en-US",
 };
 
 /**

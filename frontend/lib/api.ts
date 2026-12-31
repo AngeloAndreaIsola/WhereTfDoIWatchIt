@@ -239,7 +239,11 @@ export interface PrimeMovieResponse {
   movie: {
     id: number | null;
     tmdb_id: number;
+    /** The title in the viewer's chosen language. */
     title: string;
+    original_title?: string;
+    /** The title the edit dialog changes; `title` may be a translation. */
+    stored_title?: string;
     year: number | null;
     poster_path?: string | null;
     rating?: number | null;
@@ -292,7 +296,9 @@ export interface PrimeMovieResponse {
 export interface SeriesDetail {
   id: number | null;
   tmdb_id: number;
+  /** The title in the viewer's chosen language. */
   title: string;
+  original_title?: string;
   year: number | null;
   poster_path?: string | null;
   tmdb_rating?: number | null;
@@ -1860,6 +1866,8 @@ export interface LinkTmdbResponse {
     id: number;
     tmdb_id: number;
     title: string;
+    original_title?: string;
+    stored_title?: string;
     year: number | null;
     content_type: string;
     poster_path: string;
