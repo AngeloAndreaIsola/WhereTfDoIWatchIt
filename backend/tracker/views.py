@@ -64,6 +64,7 @@ from tracker.services.catalogue_coverage import catalogue_coverage
 from tracker.services.filtering import apply_composable_filters, parse_actor_filters, requested_languages
 from tracker.services.unified_catalogue import (
     identity_key,
+    matched_catalogue_items,
     resolve_catalogue_scope,
     unofficial_catalogue_items,
     watched_identity_keys,
@@ -426,6 +427,17 @@ def unified_catalog(request):
                 keep.append(item)
             scraped_items = keep
         unified_items.extend(scraped_items)
+
+    # 3. Matched official-service titles that have no Movie record
+    if include_official:
+        unified_items.extend(matched_catalogue_items(
+            request.GET,
+            allowed_provider_slugs=allowed_provider_slugs,
+            exclude_identities={
+                identity_key(item.get("tmdb_id"), item.get("content_type"))
+                for item in unified_items
+            },
+        ))
 
     # Sort combined results if sort_by parameter is provided
     sort_by = (request.GET.get("sort_by") or request.GET.get("sort") or "").lower().strip()

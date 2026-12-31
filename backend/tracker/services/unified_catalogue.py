@@ -1,6 +1,6 @@
 """Read-side assembly for ``GET /api/catalog/unified/``.
 
-Two responsibilities, both deliberately outside the view:
+Three responsibilities, all deliberately outside the view:
 
 - ``resolve_catalogue_scope`` — which halves a request asks for (official
   vs unofficial), derived from the ``providers=`` / ``provider_categories=``
@@ -10,7 +10,9 @@ Two responsibilities, both deliberately outside the view:
   served through the availability catalogue read boundary
   (``ProviderCatalogueQueryService.list_unofficial``) over the canonical
   ``ProviderContent`` / ``ContentMapping`` tables and shaped to the API
-  contract.
+  contract;
+- ``matched_catalogue_items`` — official-service entries with a trusted
+  mapping but no ``Movie`` record, shown with their last-seen date.
 
 This module never reads ``tracker.ScrapedContentMapping``. Legacy scraper
 rows reach this response only through the availability ingestion bridge
@@ -24,14 +26,33 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional
 
-from availability.domain.enums import ContentType
+from django.db.models import Exists, OuterRef, Q, Subquery
+from django.db.models.fields.json import KeyTextTransform
+from django.utils import timezone
+
+from availability.domain.enums import ContentType, OfferType
+from availability.models import LEGACY_SCRAPER_SOURCE_SLUG, Offer, ProviderContent
 from availability.services.catalogue_query import ProviderCatalogueQueryService
+from availability.services.coverage import trusted_entry_mappings
 from availability.services.normalize import normalize_content_type as _normalize_source_content_type
 
-from ..models import Movie, Preference, Provider, UserMovieData
+from ..models import Movie, Preference, Provider, ProviderCategory, UserMovieData
 from .display_titles import display_title
 from .filtering import cast_matches_actors, parse_actor_filters
 from .identity_revisions import DISPLAY_TITLE_FIELDS
+
+# Season and episode mappings carry their series' TMDb id.
+MAPPING_TYPES_BY_MEDIA_TYPE = {
+    ContentType.MOVIE: (ContentType.MOVIE,),
+    ContentType.SERIES: (ContentType.SERIES, ContentType.SEASON, ContentType.EPISODE),
+}
+
+# Filters on facts that a stored catalogue entry does not carry.
+UNANSWERABLE_FILTERS = (
+    "genre", "genre_id", "score_min", "min_score", "rating_min",
+    "duration_min", "duration_max", "audio_languages", "subtitle_languages", "quality",
+)
+ACCESS_FLAGS = ("watchable", "watchable_only", "included", "included_in_my_plan")
 
 
 @dataclass(frozen=True)
@@ -175,6 +196,138 @@ def unofficial_catalogue_items(
         _as_api_item(entry, resolved_movie(entry), preference)
         for entry in entries
     ]
+
+
+def listable_matched_entries(entries, media_type):
+    """The entries of one media type that the catalogue lists without a ``Movie``.
+
+    The catalogue list and the ``entries_not_listed`` counter share this rule.
+    Any ``Movie`` blocks the entry: a visible one is already listed, and a
+    quarantined one must stay hidden.
+    """
+    mapping = trusted_entry_mappings().filter(
+        content_type__in=MAPPING_TYPES_BY_MEDIA_TYPE[media_type],
+    )
+    movie = Movie.objects.filter(tmdb_id=OuterRef("mapped_tmdb_id"), content_type=media_type)
+    return (
+        entries.filter(
+            content_type=media_type, currently_available=True, provider__is_enabled=True,
+        )
+        .exclude(provider__category=ProviderCategory.SCRAPER)
+        .exclude(source__slug=LEGACY_SCRAPER_SOURCE_SLUG)
+        .exclude(title="")
+        .annotate(mapped_tmdb_id=Subquery(mapping.values("tmdb_id")[:1]))
+        .filter(~Exists(movie), mapped_tmdb_id__gt=0)
+    )
+
+
+def matched_catalogue_items(params, *, allowed_provider_slugs, exclude_identities) -> list[dict]:
+    """Matched titles without a ``Movie``: one item each, from the service that saw it last."""
+    watched = _text(params, "watched", "watched_status")
+    if watched == "watched" or _has_unanswerable_filter(params):
+        return []
+    slugs = allowed_provider_slugs
+    if slugs is None and (service := _text(params, "service")):
+        slugs = {slug.strip() for slug in service.split(",") if slug.strip()}
+    providers = {
+        provider.pk: provider for provider in Provider.objects.filter(is_enabled=True)
+        if slugs is None or provider.slug.lower() in slugs
+    }
+    items: dict[tuple[int, str], dict] = {}
+    for media_type in _media_types(params):
+        for row in _matched_rows(params, media_type, providers):
+            key = (row["mapped_tmdb_id"], str(media_type))
+            year = row["release_date"].year if row["release_date"] else None
+            if key in exclude_identities or not _year_matches(params, year):
+                continue
+            if key not in items:
+                items[key] = _as_matched_item(
+                    row, key, providers[row["provider_id"]],
+                    is_watched=False if watched in ("unwatched", "all") else None,
+                )
+            item = items[key]
+            item["year"] = item["year"] or year
+            item["poster_path"] = item["poster_path"] or row["poster"] or ""
+    return list(items.values())
+
+
+def _matched_rows(params, media_type, providers):
+    rows = listable_matched_entries(
+        ProviderContent.objects.filter(provider__in=list(providers)), media_type,
+    )
+    if search := (params.get("q") or params.get("query") or "").strip():
+        rows = rows.filter(title__icontains=search)
+    if country := _text(params, "country").upper():
+        now = timezone.now()
+        rows = rows.filter(Exists(
+            Offer.objects.filter(
+                Q(available_from__isnull=True) | Q(available_from__lte=now),
+                Q(available_until__isnull=True) | Q(available_until__gt=now),
+                provider_id=OuterRef("provider_id"), tmdb_id=OuterRef("mapped_tmdb_id"),
+                content_type__in=MAPPING_TYPES_BY_MEDIA_TYPE[media_type],
+                country__code=country, currently_available=True,
+            ).exclude(offer_type__in=(OfferType.RENT, OfferType.BUY))
+        ))
+    return rows.order_by("-last_seen", "identity").values(
+        "provider_id", "mapped_tmdb_id", "title", "release_date", "last_seen",
+        poster=KeyTextTransform("poster", "metadata"),
+    )
+
+
+def _as_matched_item(row, key, provider, *, is_watched) -> dict:
+    tmdb_id, media_type = key
+    return {
+        "id": f"matched_{media_type}_{tmdb_id}",
+        "tmdb_id": tmdb_id,
+        "source": "matched",
+        "source_indicator": provider.source_indicator,
+        "title": row["title"],
+        "year": None,
+        "poster_path": "",
+        "content_type": media_type,
+        "provider": {
+            "slug": provider.slug, "name": provider.name, "category": provider.category,
+        },
+        "watchability": None,
+        "unofficial_details": None,
+        "watch_url": None,
+        "is_watched": is_watched,
+        "last_seen": row["last_seen"],
+    }
+
+
+def _text(params, *names) -> str:
+    return next((value for name in names if (value := params.get(name))), "").strip().lower()
+
+
+def _media_types(params):
+    requested = _text(params, "content_type", "type")
+    requested = "series" if requested == "tv" else requested
+    if requested in MAPPING_TYPES_BY_MEDIA_TYPE:
+        return (ContentType(requested),)
+    return tuple(MAPPING_TYPES_BY_MEDIA_TYPE)
+
+
+def _year_matches(params, year) -> bool:
+    exact = _digit(params.get("year"))
+    if exact is not None:
+        return year == exact
+    low = _digit(params.get("year_min") or params.get("year_start"))
+    high = _digit(params.get("year_max") or params.get("year_end"))
+    if year is None:
+        return low is None and high is None
+    return (low is None or year >= low) and (high is None or year <= high)
+
+
+def _has_unanswerable_filter(params) -> bool:
+    access = {part.strip() for part in _text(params, "access", "access_type").split(",")} - {""}
+    return (
+        any((params.get(name) or "").strip() for name in UNANSWERABLE_FILTERS)
+        or any(parse_actor_filters(params))
+        or any(params.get(name) in ("true", "1") for name in ACCESS_FLAGS)
+        or _text(params, "availability_status", "status") not in ("", "all")
+        or bool(access and "all" not in access)
+    )
 
 
 def _digit(value) -> Optional[int]:

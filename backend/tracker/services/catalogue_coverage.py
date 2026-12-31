@@ -4,7 +4,6 @@ from __future__ import annotations
 from django.db.models import Exists, OuterRef
 from django.utils import timezone
 
-from availability.domain.enums import ContentType
 from availability.models import LEGACY_SCRAPER_SOURCE_SLUG
 from availability.services.coverage import (
     catalogue_entries,
@@ -15,16 +14,11 @@ from availability.services.coverage import (
 )
 
 from ..models import Movie, ProviderCategory
-
-# Season and episode mappings carry their series' TMDb id.
-MAPPING_TYPES_BY_MEDIA_TYPE = {
-    ContentType.MOVIE: (ContentType.MOVIE,),
-    ContentType.SERIES: (ContentType.SERIES, ContentType.SEASON, ContentType.EPISODE),
-}
+from .unified_catalogue import MAPPING_TYPES_BY_MEDIA_TYPE, listable_matched_entries
 
 
 def entries_not_listed_count(provider) -> int:
-    """Stored entries that neither half of the unified catalogue can show."""
+    """Stored entries that no part of the unified catalogue can show."""
     if provider.category == ProviderCategory.SCRAPER:
         return 0
     entries = catalogue_entries(provider).exclude(source__slug=LEGACY_SCRAPER_SOURCE_SLUG)
@@ -36,7 +30,11 @@ def entries_not_listed_count(provider) -> int:
         listed = trusted_entry_mappings().filter(
             Exists(visible_movie), content_type__in=mapping_types,
         )
-        total += entries.filter(~Exists(listed), content_type=media_type).count()
+        total += (
+            entries.filter(~Exists(listed), content_type=media_type)
+            .exclude(pk__in=listable_matched_entries(entries, media_type).values("pk"))
+            .count()
+        )
     return total
 
 
