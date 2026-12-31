@@ -62,3 +62,56 @@ class AdmissionTests(TransactionTestCase):
             with self.assertRaises(IntegrityError):
                 self.enqueue('ab', AvailabilityRefresh.objects.create())
         self.assertFalse(self.work.exists())
+
+
+def success(source):
+    return {'results': [{'source': source, 'status': 'succeeded'}]}
+
+
+class WorkerTests(TransactionTestCase):
+    def setUp(self):
+        from tracker.services import catalogue_work as queue
+        self.q = queue
+        self.tick = queue.tick
+        self.work = queue.CatalogueSourceWork.objects
+        queue.enqueue(['pbs'])
+
+    def test_peer_and_late_join(self):
+        def run(source, guard, requesters):
+            self.assertEqual(_Task(self.tick, run).start().finish(), [])
+            self.assertEqual(_Task(self.q.enqueue, [source]).start().finish()[0].status, 'running')
+            return success(source)
+
+        self.assertEqual(self.tick(run), [('pbs', 'done')])
+        self.assertEqual(self.work.get().attempts, 1)
+
+    def test_malformed_and_refund(self):
+        for result in ([], [{}], [None], [{'source': 'other', 'status': 'succeeded'}],
+                       [{'source': 'pbs', 'status': 'disabled'}], success('pbs')['results'] * 2):
+            self.q.enqueue(['pbs'])
+            self.assertEqual(self.tick(lambda *_: {'results': result}), [('pbs', 'failed')])
+        self.q.enqueue(['pbs'])
+        self.tick(lambda *_: {'results': [{'source': 'pbs', 'status': 'locked', 'no_fetch': True}]})
+        self.assertEqual(self.work.get(status='pending').attempts, 0)
+
+    def test_interrupt_and_exhaustion(self):
+        for attempt in range(3):
+            with self.assertRaises(KeyboardInterrupt):
+                self.tick(lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
+            self.assertEqual(self.work.get().attempts, attempt + 1)
+            self.work.update(lease_expires_at=timezone.now())
+        self.assertEqual(self.tick(None), [('pbs', 'exhausted')])
+        self.assertEqual(self.work.get().attempts, 3)
+
+    def test_atomic_and_session_loss(self):
+        with transaction.atomic(), self.assertRaises(RuntimeError):
+            self.tick(None)
+
+        def replace(source, *_):
+            connection.close()
+            connection.ensure_connection()
+            return success(source)
+
+        with self.assertRaises(RuntimeError):
+            self.tick(replace)
+        self.assertEqual(self.work.get().status, 'running')

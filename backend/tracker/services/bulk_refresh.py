@@ -878,11 +878,12 @@ def try_source_lock(slug: str) -> bool:
     return bool(row and row[0])
 
 
-def release_source_lock(slug: str) -> None:
+def release_source_lock(slug: str) -> bool:
     if connection.vendor != "postgresql":
-        return
+        return True
     with connection.cursor() as cursor:
         cursor.execute("SELECT pg_advisory_unlock(%s)", [_catalogue_lock_key(slug)])
+        return cursor.fetchone()[0]
 
 
 #: Backwards-compatible private aliases. The public names are canonical; these
