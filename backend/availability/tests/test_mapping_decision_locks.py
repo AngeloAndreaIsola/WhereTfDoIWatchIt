@@ -3,11 +3,14 @@ from time import monotonic
 
 from django.db import connection, transaction
 
-from tracker.models import Provider
+from tracker.models import Movie, Provider, ScrapedContentMapping
+from tracker.services.legacy_manual_review import confirm_mapping
 
-from ..domain.enums import ContentType, MatchMethod
+from ..domain.enums import CandidateResolutionCategory, ContentType, MatchMethod
 from ..domain.models import DiscoveredContent
-from ..models import ContentMapping
+from ..models import ContentMapping, ProviderContent, ProviderContentCandidate, TmdbDetailsCache
+from ..services.candidate_scoring import persist_candidates
+from ..services.legacy_ingest import ingest_scraped_mapping
 from ..services.refresh import AvailabilityRefreshService, _content_row_key
 from .source_stubs import StubSource, fetch_result, normalized_offer
 from .test_mapping_insert_race import MappingRaceTestCase
@@ -144,3 +147,37 @@ class MappingDecisionLockTests(MappingRaceTestCase):
         with transaction.atomic():
             attached = AvailabilityRefreshService(StubSource())._attach_tmdb_ids(result, self.source, {})
         self.assertEqual(attached.offers[0].tmdb_id, 100)
+
+    def test_candidate_discovery_and_legacy_confirmation_both_finish(self):
+        provider, _ = Provider.objects.get_or_create(slug="nhk_world", defaults={"name": "NHK"})
+        legacy = ScrapedContentMapping.objects.create(
+            provider=provider, scraped_title="Synthetic", scraped_year=2020,
+            scraped_content_type="movie", raw_payload={"content_type": "movie"},
+        )
+        ingest_scraped_mapping(legacy)
+        content = ProviderContent.objects.get(provider=provider)
+        Movie.objects.create(tmdb_id=200, content_type="movie", title="Synthetic", year=2020)
+        TmdbDetailsCache.objects.create(tmdb_id=200, content_type="movie", details={
+            "tmdb_id": 200, "title": "Synthetic", "year": 2020, "content_type": "movie",
+        })
+
+        def discover():
+            persisted = persist_candidates(content, [{
+                "tmdb_id": 200, "confidence_score": 0.9, "scoring_evidence": {},
+            }], CandidateResolutionCategory.UNIQUE_CANDIDATE)
+            self.assertEqual(persisted, [])
+
+        self._race_after_read(ProviderContent._meta.db_table, lambda: confirm_mapping(legacy.pk, 200), discover)
+        legacy.refresh_from_db()
+        self.assertTrue(legacy.is_confirmed)
+        self.assertEqual(ProviderContentCandidate.objects.get().review_state, "accepted")
+        self.assertEqual(ContentMapping.objects.get().match_method, MatchMethod.MANUAL)
+
+    def test_candidate_discovery_saves_nothing_for_a_removed_content(self):
+        content = ProviderContent.objects.get(pk=self.content.pk)
+        self.content.delete()
+        persisted = persist_candidates(content, [{
+            "tmdb_id": 200, "confidence_score": 0.9, "scoring_evidence": {},
+        }], CandidateResolutionCategory.UNIQUE_CANDIDATE)
+        self.assertEqual(persisted, [])
+        self.assertFalse(ProviderContentCandidate.objects.exists())
