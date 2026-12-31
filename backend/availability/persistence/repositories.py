@@ -973,6 +973,7 @@ class ProviderContentRepository:
 class MappingRepository:
     """Confidence-aware persistence for provider content -> tmdb mappings."""
 
+    @transaction.atomic
     def record(self, *, provider, source, provider_content_id, content_type, tmdb_id,
                confidence, match_method, content=None, now=None):
         """Record a mapping, respecting the stored-mapping precedence rules.
@@ -989,7 +990,8 @@ class MappingRepository:
         provider_content_id = truncate_field(
             provider_content_id, PROVIDER_CONTENT_ID_MAX_LENGTH
         )
-        mappings = ContentMapping.objects.filter(
+        # Lock before deciding, so a concurrent manual choice is never overwritten.
+        mappings = ContentMapping.objects.select_for_update().filter(
             provider=provider, provider_content_id=provider_content_id
         )
         existing = mappings.first()

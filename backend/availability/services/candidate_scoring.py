@@ -5,8 +5,10 @@ import logging
 import re
 from typing import Any, Optional
 
+from django.db import transaction
+
 from ..domain.enums import CandidateResolutionCategory, CandidateReviewState, ContentType
-from ..models import ProviderContent, ProviderContentCandidate
+from ..models import ContentMapping, ProviderContent, ProviderContentCandidate
 
 logger = logging.getLogger(__name__)
 
@@ -192,6 +194,7 @@ def categorize_candidates(
     return CandidateResolutionCategory.AMBIGUOUS
 
 
+@transaction.atomic
 def persist_candidates(
     content: ProviderContent,
     scored_candidates: list[dict[str, Any]],
@@ -201,8 +204,16 @@ def persist_candidates(
 
     - Updates existing records without overwriting REJECTED review_state and rejection_reason.
     - Creates new records for previously unseen candidates.
+    - Saves nothing if the content was removed or mapped since it was selected.
     """
     persisted: list[ProviderContentCandidate] = []
+
+    # Lock the content before its candidates, as every review path does.
+    locked = ProviderContent.objects.select_for_update().filter(pk=content.pk).first()
+    if locked is None or ContentMapping.objects.filter(
+        provider_id=locked.provider_id, provider_content_id=locked.provider_content_id
+    ).exists():
+        return persisted
 
     for cand_dict in scored_candidates:
         tmdb_id = cand_dict["tmdb_id"]

@@ -627,6 +627,30 @@ class AvailabilityRefreshService:
             return None
         return value or None
 
+    def _lock_mappings(self, contents):
+        """Lock the batch's existing mappings in one common order.
+
+        One query per provider: splitting it would break the order that keeps
+        two refreshes from waiting on each other.
+        """
+        providers = {}
+        native_ids = defaultdict(set)
+        for content in contents:
+            scope = (content.provider_id, content.country)
+            if scope not in providers:
+                providers[scope] = self._provider(content.provider_id, country=content.country)
+            if providers[scope] is not None:
+                native_ids[providers[scope].pk].add(
+                    truncate_field(content.provider_content_id, PROVIDER_CONTENT_ID_MAX_LENGTH)
+                )
+        for provider_pk in sorted(native_ids):
+            list(
+                ContentMapping.objects.select_for_update()
+                .filter(provider_id=provider_pk, provider_content_id__in=native_ids[provider_pk])
+                .order_by("provider_content_id")
+                .values_list("pk", flat=True)
+            )
+
     def _attach_tmdb_ids(self, result, source, contents):
         """Resolve provider content -> tmdb id and persist what we learn.
 
@@ -661,6 +685,7 @@ class AvailabilityRefreshService:
         without a second lookup; an entry discovery skipped simply links
         nothing.
         """
+        self._lock_mappings(result.contents)
         exact: dict[tuple, int] = {}
         for content in result.contents:
             tmdb_id = self._exact_tmdb_id(content)
@@ -723,9 +748,11 @@ class AvailabilityRefreshService:
                     continue
                 content_type = normalize_content_type(content.content_type)
                 row = contents.get(_content_row_key(provider, content, content_type))
-                existing = ContentMapping.objects.filter(
+                existing = ContentMapping.objects.select_for_update().filter(
                     provider=provider,
-                    provider_content_id=content.provider_content_id,
+                    provider_content_id=truncate_field(
+                        content.provider_content_id, PROVIDER_CONTENT_ID_MAX_LENGTH
+                    ),
                 ).first()
                 allow_title_mapping = self.source.capabilities.supports_automatic_title_mapping
                 trusted_existing = bool(

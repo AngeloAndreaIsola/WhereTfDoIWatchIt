@@ -401,10 +401,11 @@ class AcceptanceInsertRaceTests(MappingRaceTestCase):
         with self._competitor(self._winner(200, 0.8, MatchMethod.EXTERNAL_ID)):
             steps = self._steps_to_first_movie_write()
         self.assertEqual(steps, ["SELECT movie", "SELECT mapping", "INSERT mapping",
-                                 "SELECT mapping", "UPDATE mapping", "UPDATE movie"])
+                                 "SELECT mapping", "SELECT mapping", "UPDATE mapping", "UPDATE movie"])
 
     def test_existing_mapping_is_updated_before_the_movie_write(self):
         self._movie_needing_enrichment()
         self._winner(200, 0.8, MatchMethod.EXTERNAL_ID)()
         self.assertEqual(self._steps_to_first_movie_write(expected_revision=1),
-                         ["SELECT movie", "SELECT mapping", "UPDATE mapping", "UPDATE movie"])
+                         ["SELECT movie", "SELECT mapping", "SELECT mapping",
+                          "UPDATE mapping", "UPDATE movie"])
