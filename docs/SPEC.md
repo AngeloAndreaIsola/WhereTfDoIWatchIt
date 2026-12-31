@@ -43,7 +43,7 @@ Just you (and optionally a couple of friends later, sharing the same instance wi
 
 - `Movie` — tmdb_id, title, year
 - `Region` — a provider+country pair (e.g. "Netflix Japan", "Prime Video Italy"). Streaming catalogs are per-region, not per-country, so this is the actual unit availability attaches to.
-- `Availability` — movie, region, last_checked_at, is_available, offer_type (subscription/free/rent/buy — only subscription/free are surfaced), quality (4K/HDR)
+- `Availability` — movie, region, last_checked_at, is_available, offer_type (subscription/free/rent/buy — rent/buy are shown separately and never count as included), quality (4K/HDR)
 - `LanguageInfo` — movie, region, audio_languages[], subtitle_languages[] (manually entered, sparse — only populated for titles you've searched)
 - `Subscription` — service (your subscribed services)
 - `Preference` — audio_languages[] (priority order), subtitle_languages[] (priority order), candidate countries[]
@@ -54,7 +54,7 @@ Just you (and optionally a couple of friends later, sharing the same instance wi
 - **Streaming Availability API** (movieofthenight / RapidAPI) — country/service availability. Free tier: 100 requests/day. One request per movie returns availability across all countries (no per-country request needed).
 - **TMDb API** — movie metadata + title/year search for ID matching. Free.
 - **Letterboxd CSV export** — manual upload, no live sync in v1.
-- **Provider catalogues + scraper sources (added after v1)** — regional catalogues and scraper sites are read as public catalogue pages, persisted as canonical `ProviderContent`/`ContentMapping`/`Offer` rows, and surfaced through the unified catalogue alongside official results. This is a read of public catalogue data only; the streaming search/ranking flow itself still runs exclusively on the licensed API data above. The same boundary covers the credential-free official sources (YouTube free program listings, Pluto TV, Mediaset Infinity, PBS, ABC iview): no API key in the repo, fixture-only tests, and rent/buy offers observed from any source are logged but never persisted.
+- **Provider catalogues + scraper sources (added after v1)** — regional catalogues and scraper sites are read as public catalogue pages, persisted as canonical `ProviderContent`/`ContentMapping`/`Offer` rows, and surfaced through the unified catalogue alongside official results. This is a read of public catalogue data only; the streaming search/ranking flow itself still runs exclusively on the licensed API data above. The same boundary covers the credential-free official sources (YouTube free program listings, Pluto TV, Mediaset Infinity, PBS, ABC iview): no API key in the repo, fixture-only tests, and paid offers (rent, buy, add-on) are stored when the source supports them. They are always shown apart from subscription and free offers and never count as included. Some collectors, such as Mediaset Infinity, still only log them.
 
 ## Ranking Logic
 
