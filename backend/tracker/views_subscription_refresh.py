@@ -42,5 +42,5 @@ def subscription_refresh(request):
                     row.update(result='already_running' if work.status == 'running' else 'queued',
                                work_id=work.id)
     except DatabaseError:
-        return Response({'error': 'catalogue admission unconfirmed'}, status=503)
+        return Response({'error': 'Could not confirm that the refresh was queued. Try again.'}, status=503)
     return Response({'results': results}, status=202)

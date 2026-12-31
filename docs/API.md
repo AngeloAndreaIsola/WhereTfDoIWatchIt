@@ -26,7 +26,7 @@ with no linked providers the response is **202** `{"results":[]}`.
   metered sources and synchronous scrapers (refresh those from their own cards).
 
 Admission is atomic across sources. Database errors return **503**
-`{"error":"catalogue admission unconfirmed"}`. Like single-card refresh, this
+`{"error":"Could not confirm that the refresh was queued. Try again."}`. Like single-card refresh, this
 creates no `AvailabilityRefresh`: there is no watchlist batch or title scope to attribute.
 
 ## Rate Limiting and Caching Rules
