@@ -1397,7 +1397,8 @@ export interface ProviderRefreshResponse {
   refreshing?: boolean;
   count?: number;
   last_run?: string | null;
-  marker_id?: number;
+  work_id?: number;
+  status?: "pending" | "running";
   error?: string;
 }
 

@@ -36,11 +36,20 @@ from tracker.models import (
 from tracker.services.refresh_attribution import (
     attribute_refresh_run,
     attribute_sync_runs,
-    refreshes_for_marker,
     refreshes_for_refresh_run,
     refreshes_for_sync_run,
 )
 from tracker.services.refresh_requests import request_catalogue_refresh
+
+
+from django.test import TransactionTestCase
+from tracker.models import CatalogueSourceWork
+from tracker.services.catalogue_work import requesters
+
+
+def refreshes_for_marker(admissions):
+    work, = admissions
+    return requesters(CatalogueSourceWork.objects.get(pk=work.id))
 
 
 class PathTestCase(TestCase):
@@ -140,10 +149,8 @@ class CoalescedMarkerTests(PathTestCase):
         marker = request_catalogue_refresh(["pbs"], availability_refresh=a)
         marker = request_catalogue_refresh(["justwatch", "pbs"],
                                            availability_refresh=b)
-        marker.refresh_from_db()
-
-        self.assertEqual(marker.sources, ["justwatch", "pbs"])
-        self.assertEqual(marker.refresh_links.count(), 2)
+        self.assertEqual([row.source for row in marker], ["justwatch", "pbs"])
+        self.assertEqual(len(refreshes_for_marker(marker[1:])), 2)
 
 
 class GenericCatalogueTests(PathTestCase):
@@ -218,14 +225,13 @@ class JustWatchPartitionTests(PathTestCase):
         self.assertNotIn(c.pk, [r.pk for r in refreshes_for_sync_run(partitions[0])])
 
 
-class StandaloneExecutionTests(PathTestCase):
+class StandaloneExecutionTests(TransactionTestCase):
     """E. Work nobody requested stays unattributed, call shape unchanged."""
 
     def test_standalone_marker_keeps_the_original_call_signature(self):
-        from tracker.models import CatalogueRefreshRequest
         from tracker.services.bulk_refresh import process_pending_catalogue_refresh
 
-        request_catalogue_refresh(["pbs"])
+        marker = request_catalogue_refresh(["pbs"])
 
         with patch(
             "tracker.services.bulk_refresh.process_catalogue_refresh"
@@ -233,9 +239,7 @@ class StandaloneExecutionTests(PathTestCase):
             run_catalogue.return_value = {"errors": [], "sources": ["pbs"]}
             process_pending_catalogue_refresh()
 
-        run_catalogue.assert_called_once_with(source_slug="pbs")
-
-        marker = CatalogueRefreshRequest.objects.get()
+        self.assertEqual(run_catalogue.call_args.kwargs['availability_refreshes'], [])
         self.assertEqual(refreshes_for_marker(marker), [])
 
     def test_standalone_execution_rows_have_no_links(self):

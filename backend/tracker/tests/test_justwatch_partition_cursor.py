@@ -24,6 +24,7 @@ so a failure localises.
 from unittest import mock
 
 from django.test import TestCase
+from tracker.services.bulk_refresh import release_source_lock, try_source_lock
 
 from availability.domain.enums import ContentType, SourceType
 from availability.models import Country, Source, SyncCursor
@@ -809,7 +810,7 @@ class CoordinatorLockTests(TestCase):
                 return RefreshResult(discovered=1, processed=1, created=1)
 
         with mock.patch(
-            "tracker.services.justwatch_sync.try_source_lock", return_value=False
+            "tracker.services.bulk_refresh._try_source_lock", return_value=False
         ):
             summary = refresh_justwatch_partitions(
                 partitions=[("NL", "netflix")],
@@ -822,9 +823,9 @@ class CoordinatorLockTests(TestCase):
 
     def test_the_lock_is_released_even_when_the_walk_raises(self):
         with mock.patch(
-            "tracker.services.justwatch_sync.try_source_lock", return_value=True
+            "tracker.services.bulk_refresh._try_source_lock", wraps=try_source_lock
         ), mock.patch(
-            "tracker.services.justwatch_sync.release_source_lock"
+            "tracker.services.bulk_refresh._release_source_lock", wraps=release_source_lock
         ) as release:
             class _Service:
                 def refresh_catalogue(self, **kwargs):
@@ -846,9 +847,9 @@ class CoordinatorLockTests(TestCase):
         from availability.services.refresh import RefreshResult
 
         with mock.patch(
-            "tracker.services.justwatch_sync.try_source_lock", return_value=True
+            "tracker.services.bulk_refresh._try_source_lock", wraps=try_source_lock
         ), mock.patch(
-            "tracker.services.justwatch_sync.release_source_lock"
+            "tracker.services.bulk_refresh._release_source_lock", wraps=release_source_lock
         ) as release:
             class _Service:
                 def refresh_catalogue(self, **kwargs):

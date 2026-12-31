@@ -13,7 +13,7 @@ run), so looping cannot burn the daily API budget on maintenance. Quota is
 resolved **per source** inside the drain (each request carries its own source
 slug), not from one limiter held here — a source that has spent its budget
 defers only its own requests. After the title queue drains, the tick also runs
-a pending ``CatalogueRefreshRequest`` marker, if any: whole-catalogue syncs
+any queued ``CatalogueSourceWork``: whole-catalogue syncs
 pressed by the watchlist's "Refresh all" (no API budget of their own).
 
 Typical deployment: the ``worker`` service in docker-compose.
@@ -108,7 +108,7 @@ class Command(BaseCommand):
             help=(
                 "Which work this worker performs. 'both' (default) preserves the "
                 "original single-process behaviour. 'title' drains RefreshRequest "
-                "rows only; 'catalogue' processes CatalogueRefreshRequest markers "
+                "rows only; 'catalogue' processes CatalogueSourceWork rows "
                 "only. Run them as separate processes so a slow catalogue "
                 "source cannot block title-level refreshes."
             ),
@@ -195,7 +195,7 @@ class Command(BaseCommand):
                         and not summary.get("skipped_cached", 0)
                     ):
                         sleep_for = RATE_LIMITED_SLEEP
-                # Catalogue marker after the title queue: whole-catalogue
+                # Catalogue work after the title queue: whole-catalogue
                 # syncs spend no API budget, but the title queue always
                 # gets its budgeted drain first.
                 #

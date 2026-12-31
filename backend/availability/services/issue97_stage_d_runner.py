@@ -36,7 +36,7 @@ from availability.sources.justwatch_transport import (
     DirectHTTPTransport, charge_request_budget, check_request_budget, record_request_budget_response,
 )
 from availability.sources.base import SourceFetchStopped, SourceQuotaExceeded
-from tracker.models import CatalogueRefreshRequest, Movie, RefreshRequest, RefreshRun
+from tracker.models import CatalogueSourceWork, Movie, RefreshRequest, RefreshRun
 from tracker.services.bulk_refresh import _catalogue_lock_key, release_source_lock, try_source_lock
 from tracker.services.refresh_requests import _TITLE_DRAIN_LOCK_KEY, title_drain_lock
 
@@ -94,7 +94,7 @@ def _lock_states():
 def _queue_blockers():
     blockers = []
     if (RefreshRequest.objects.filter(status="pending").exists()
-            or CatalogueRefreshRequest.objects.filter(status="pending").exists()):
+            or CatalogueSourceWork.objects.filter(status__in=['pending', 'running']).exists()):
         blockers.append("refresh queue is pending")
     if (RefreshRun.objects.filter(finished_at__isnull=True).exists()
             or SyncRun.objects.filter(completed_at__isnull=True, source__slug=SOURCE).exists()):

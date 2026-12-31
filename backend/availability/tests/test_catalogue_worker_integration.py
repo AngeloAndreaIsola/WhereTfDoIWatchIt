@@ -46,8 +46,8 @@ class CatalogueRunnerDispatchTests(TestCase):
             ],
         }
         coordinator = mock.Mock(return_value=coordinator_result)
-        with mock.patch.object(br, "_try_source_lock", return_value=True), \
-             mock.patch.object(br, "_release_source_lock"), \
+        with mock.patch.object(br, "_try_source_lock", wraps=br._try_source_lock), \
+             mock.patch.object(br, "_release_source_lock", wraps=br._release_source_lock), \
              mock.patch(
                  "tracker.services.bulk_refresh.resolve_source_country",
                  return_value="NL",
@@ -75,8 +75,8 @@ class CatalogueRunnerDispatchTests(TestCase):
         a live catalogue walk."""
         source = source_registry.get("abc_iview")
         stub = mock.Mock(return_value=RefreshResult(discovered=3, processed=3))
-        with mock.patch.object(br, "_try_source_lock", return_value=True), \
-             mock.patch.object(br, "_release_source_lock"), \
+        with mock.patch.object(br, "_try_source_lock", wraps=br._try_source_lock), \
+             mock.patch.object(br, "_release_source_lock", wraps=br._release_source_lock), \
              mock.patch.dict(br.CATALOGUE_RUNNERS, {}, clear=True):
             self.assertNotIn("abc_iview", br.CATALOGUE_RUNNERS)
             # Record which runner the map hands back.
@@ -115,8 +115,8 @@ class JustWatchCountryPropagationTests(TestCase):
             captured.update(kwargs)
             return {"status": "succeeded", "results": []}
 
-        with mock.patch.object(br, "_try_source_lock", return_value=True), \
-             mock.patch.object(br, "_release_source_lock"), \
+        with mock.patch.object(br, "_try_source_lock", wraps=br._try_source_lock), \
+             mock.patch.object(br, "_release_source_lock", wraps=br._release_source_lock), \
              mock.patch(
                  "tracker.services.bulk_refresh.resolve_source_country",
                  return_value=country,
@@ -158,8 +158,8 @@ class JustWatchCountryPropagationTests(TestCase):
     def test_a_market_with_no_mapped_provider_fails_loudly(self):
         """An empty plan is not the same claim as 'JustWatch offers nothing'."""
         source = source_registry.get("justwatch")
-        with mock.patch.object(br, "_try_source_lock", return_value=True), \
-             mock.patch.object(br, "_release_source_lock"), \
+        with mock.patch.object(br, "_try_source_lock", wraps=br._try_source_lock), \
+             mock.patch.object(br, "_release_source_lock", wraps=br._release_source_lock), \
              mock.patch(
                  "tracker.services.bulk_refresh.resolve_source_country",
                  return_value="ZZ",
@@ -182,8 +182,8 @@ class JustWatchCountryPropagationTests(TestCase):
             captured.update(kwargs)
             return {"status": "succeeded", "results": []}
 
-        with mock.patch.object(br, "_try_source_lock", return_value=True), \
-             mock.patch.object(br, "_release_source_lock"), \
+        with mock.patch.object(br, "_try_source_lock", wraps=br._try_source_lock), \
+             mock.patch.object(br, "_release_source_lock", wraps=br._release_source_lock), \
              mock.patch(
                  "tracker.services.bulk_refresh.resolve_source_country",
                  return_value="NL",
@@ -203,8 +203,8 @@ class JustWatchCountryPropagationTests(TestCase):
     def test_no_selected_country_fails_loudly_rather_than_guessing(self):
         """An aggregator asked about the wrong market answers confidently wrong."""
         source = source_registry.get("justwatch")
-        with mock.patch.object(br, "_try_source_lock", return_value=True), \
-             mock.patch.object(br, "_release_source_lock"), \
+        with mock.patch.object(br, "_try_source_lock", wraps=br._try_source_lock), \
+             mock.patch.object(br, "_release_source_lock", wraps=br._release_source_lock), \
              mock.patch(
                  "tracker.services.bulk_refresh.resolve_source_country",
                  return_value=None,
@@ -222,8 +222,8 @@ class JustWatchCountryPropagationTests(TestCase):
     def test_a_failed_partition_surfaces_as_a_failed_run(self):
         """PARTIAL must not be recorded as a complete observation."""
         source = source_registry.get("justwatch")
-        with mock.patch.object(br, "_try_source_lock", return_value=True), \
-             mock.patch.object(br, "_release_source_lock"), \
+        with mock.patch.object(br, "_try_source_lock", wraps=br._try_source_lock), \
+             mock.patch.object(br, "_release_source_lock", wraps=br._release_source_lock), \
              mock.patch(
                  "tracker.services.bulk_refresh.resolve_source_country",
                  return_value="NL",
@@ -367,8 +367,8 @@ class WorkerToGraphQLCountryTests(TestCase):
 
             with mock.patch.object(worker, "CATALOGUE_RUNNERS",
                                    {"justwatch": worker._justwatch_catalogue_runner}), \
-                 mock.patch.object(worker, "_try_source_lock", return_value=True), \
-                 mock.patch.object(worker, "_release_source_lock"), \
+                 mock.patch.object(worker, "_try_source_lock", wraps=worker._try_source_lock), \
+                 mock.patch.object(worker, "_release_source_lock", wraps=worker._release_source_lock), \
                  mock.patch(
                      "tracker.services.bulk_refresh.resolve_source_country",
                      return_value=country,
@@ -421,8 +421,8 @@ class WorkerToGraphQLCountryTests(TestCase):
 
             with mock.patch.object(worker, "CATALOGUE_RUNNERS",
                                    {"justwatch": worker._justwatch_catalogue_runner}), \
-                 mock.patch.object(worker, "_try_source_lock", return_value=True), \
-                 mock.patch.object(worker, "_release_source_lock"), \
+                 mock.patch.object(worker, "_try_source_lock", wraps=worker._try_source_lock), \
+                 mock.patch.object(worker, "_release_source_lock", wraps=worker._release_source_lock), \
                  mock.patch(
                      "tracker.services.bulk_refresh.resolve_source_country",
                      return_value=None,
@@ -449,8 +449,8 @@ class LockReleaseTests(TestCase):
 
     def test_the_lock_is_released_when_the_runner_raises(self):
         source = source_registry.get("cbc_gem")
-        with mock.patch.object(br, "_try_source_lock", return_value=True), \
-             mock.patch.object(br, "_release_source_lock") as release:
+        with mock.patch.object(br, "_try_source_lock", wraps=br._try_source_lock), \
+             mock.patch.object(br, "_release_source_lock", wraps=br._release_source_lock) as release:
             with mock.patch.object(
                 br, "_default_catalogue_runner",
                 side_effect=RuntimeError("upstream exploded"),
@@ -463,8 +463,8 @@ class LockReleaseTests(TestCase):
 
     def test_the_lock_is_released_after_a_successful_run(self):
         source = source_registry.get("abc_iview")
-        with mock.patch.object(br, "_try_source_lock", return_value=True), \
-             mock.patch.object(br, "_release_source_lock") as release, \
+        with mock.patch.object(br, "_try_source_lock", wraps=br._try_source_lock), \
+             mock.patch.object(br, "_release_source_lock", wraps=br._release_source_lock) as release, \
              mock.patch.object(
                  br, "_default_catalogue_runner",
                  return_value=RefreshResult(discovered=1, processed=1),

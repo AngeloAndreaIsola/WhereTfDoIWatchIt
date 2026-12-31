@@ -7,8 +7,9 @@ instead of from worker logs.
 
 The association is deliberately many-to-many because the queues coalesce:
 
-  * ``request_catalogue_refresh`` merges repeat requests into one pending
-    marker, so two refreshes can share a marker and therefore a ``RefreshRun``;
+  * ``request_catalogue_refresh`` joins repeat requests to one active
+    ``CatalogueSourceWork`` row per source, so two refreshes can share it and
+    therefore a ``RefreshRun``;
   * a title-drain tick writes one ``RefreshRun`` while processing
     ``RefreshRequest`` rows from any number of batches.
 

@@ -14,7 +14,7 @@ Running a scraper here is *synchronous by design* — it is the established
 behaviour of ``/api/scrapers/run/`` and there is no scraper queue in the
 system. Callers track their own pending state while the request is in
 flight; availability sources (catalogue collectors) go through the queued
-``CatalogueRefreshRequest`` path instead.
+``CatalogueSourceWork`` path instead.
 """
 from __future__ import annotations
 

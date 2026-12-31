@@ -1173,13 +1173,66 @@ class TitleRefreshAttempt(models.Model):
 
 
 class CatalogueRefreshStatus(models.TextChoices):
+    MOVED = "moved", "Moved"
     PENDING = "pending", "Pending"
     DONE = "done", "Done"
     FAILED = "failed", "Failed"
 
 
+class CatalogueSourceWork(models.Model):
+    """One catalogue source to refresh: its state, claim and lease.
+
+    At most one row per source is pending or running. See
+    ``docs/CATALOGUE_QUEUE_CLAIM_DESIGN.md``.
+    """
+
+    source = models.CharField(max_length=50)
+    status = models.CharField(max_length=12, default="pending")
+    requested_at = models.DateTimeField(default=timezone.now)
+    started_at = models.DateTimeField(null=True)
+    completed_at = models.DateTimeField(null=True)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    claim_token = models.UUIDField(null=True)
+    lease_expires_at = models.DateTimeField(null=True)
+    last_error = models.TextField(blank=True, default="")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["source"], condition=models.Q(status__in=["pending", "running"]),
+                name="uniq_catalogue_work_active_source",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(status="running", claim_token__isnull=False, lease_expires_at__isnull=False)
+                    | models.Q(status__in=["pending", "done", "failed"], claim_token__isnull=True,
+                               lease_expires_at__isnull=True)
+                ), name="catalogue_work_claim_matches_status",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(status__in=["pending", "running"], completed_at__isnull=True)
+                    | models.Q(status__in=["done", "failed"], completed_at__isnull=False)
+                ), name="catalogue_work_completion_matches_status",
+            ),
+        ]
+
+
+class CatalogueWorkRequester(models.Model):
+    work = models.ForeignKey(CatalogueSourceWork, on_delete=models.CASCADE)
+    availability_refresh = models.ForeignKey("AvailabilityRefresh", on_delete=models.CASCADE)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["work", "availability_refresh"],
+                                    name="uniq_catalogue_work_requester"),
+        ]
+
+
 class CatalogueRefreshRequest(models.Model):
-    """One queued "sync the catalogue-capable sources" job for the worker.
+    """Legacy queue marker, replaced by ``CatalogueSourceWork``; kept as history.
+
+    One queued "sync the catalogue-capable sources" job for the worker.
 
     The per-title ``RefreshRequest`` queue only covers title-targeted
     sources; sources that sync their *whole* catalogue (CBC Gem, Prime,
@@ -1289,7 +1342,7 @@ class AvailabilityRefresh(models.Model):
     redraws the same progress it showed before.
 
     Deliberately *not* an owner of work. ``RefreshRequest`` and
-    ``CatalogueRefreshRequest`` remain the units of work — this row is the
+    ``CatalogueSourceWork`` remain the units of work — this row is the
     run's identity, its summary counters, and its per-source progress
     (:class:`AvailabilityRefreshSource`), so there is no second scheduling
     system to keep consistent. ``batch`` is the join key back to the
@@ -1524,8 +1577,8 @@ class ExtensionPlaybackRecord(models.Model):
 # refresh". It deliberately does NOT mean "this refresh owns this execution",
 # because the queues coalesce:
 #
-#   * one CatalogueRefreshRequest merges repeat requests, so two refreshes
-#     routinely share a single marker (and therefore a single RefreshRun);
+#   * one CatalogueSourceWork joins repeat requests, so two refreshes
+#     routinely share a single row (and therefore a single RefreshRun);
 #   * one title-drain tick may process RefreshRequests from several batches and
 #     still write exactly one RefreshRun.
 #

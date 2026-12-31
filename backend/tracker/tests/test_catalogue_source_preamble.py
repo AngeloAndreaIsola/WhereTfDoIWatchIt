@@ -42,7 +42,7 @@ from tracker.models import (
     AvailabilityRefresh,
     AvailabilityRefreshStatus,
     AvailabilityRefreshType,
-    CatalogueRefreshRequest,
+    CatalogueSourceWork,
     CatalogueRefreshStatus,
     Movie,
     Provider,
@@ -317,13 +317,13 @@ class CatalogueSourcePreambleTests(TransactionTestCase):
             [SOURCE_A, SOURCE_B], availability_refresh=refresh
         )
 
-        with self._fail_after_link_written(_Injected("attribution failed"), service=SOURCE_A):
+        with self._fail_run_creation(_Injected("insert failed"), service=SOURCE_A):
             self._worker_tick()
 
-        marker.refresh_from_db()
+        marker = CatalogueSourceWork.objects.get(source=SOURCE_A)
         self.assertEqual(
             (marker.status, marker.last_error),
-            (CatalogueRefreshStatus.FAILED, SOURCE_A),
+            (CatalogueRefreshStatus.FAILED, 'insert failed'),
         )
         self.assertEqual((len(first.fetches), len(second.fetches)), (0, 1))
         self.assertEqual(
@@ -377,14 +377,14 @@ class CatalogueSourcePreambleTests(TransactionTestCase):
 
         source.error = None
         marker = request_catalogue_refresh(["pbs"], availability_refresh=self._refresh())
-        with self._fail_after_link_written(_Injected("attribution failed"), service="pbs"):
+        with self._fail_run_creation(_Injected("insert failed"), service="pbs"):
             self._worker_tick()
 
         self.assertEqual(
-            CatalogueRefreshRequest.objects.get(pk=marker.pk).status,
+            CatalogueSourceWork.objects.get(pk=marker[0].id).status,
             CatalogueRefreshStatus.FAILED,
         )
-        self.assertEqual(reports(), before)
+        self.assertEqual(reports(), {**before, 'last_run_error': 'insert failed'})
 
     def test_standalone_first_source_failure_stops_command_with_same_error(self):
         first, second = _Source(SOURCE_A), _Source(SOURCE_B)
@@ -415,8 +415,7 @@ class CatalogueSourcePreambleTests(TransactionTestCase):
                 with self.assertRaises(BaseException) as caught:
                     self._command("--source", SOURCE_A)
 
-        # The unlock never reached PostgreSQL, so nothing is claimed about the
-        # lock having been released.
+        self.assertTrue(self._lock_free(SOURCE_A))
         self.assertIs(caught.exception, primary)
         self.assertEqual(attempts, [SOURCE_A])
         self.assertEqual(
@@ -486,7 +485,7 @@ class CatalogueSourcePreambleTests(TransactionTestCase):
         self.assertEqual(self._committed_runs(), [(SOURCE_A, True, "")])
         self.assertTrue(self._lock_free(SOURCE_A))
 
-    def test_marker_fetch_sees_committed_run_and_requester_link(self):
+    def test_worker_fetch_sees_committed_run_linked_only_at_settlement(self):
         seen = []
 
         def observe():
@@ -502,8 +501,9 @@ class CatalogueSourcePreambleTests(TransactionTestCase):
 
         self.assertEqual(
             seen,
-            [([(SOURCE_A, False, "")], [(SOURCE_A, refresh.pk)], False)],
+            [([(SOURCE_A, False, "")], [], False)],
         )
+        self.assertEqual(self._committed_links(), [(SOURCE_A, refresh.pk)])
         self.assertEqual(self._committed_runs(), [(SOURCE_A, True, "")])
         self.assertTrue(self._lock_free(SOURCE_A))
 

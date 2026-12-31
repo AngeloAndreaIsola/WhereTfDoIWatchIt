@@ -28,7 +28,7 @@ from tracker.models import (
     AvailabilityRefresh,
     AvailabilityRefreshStatus,
     AvailabilityRefreshType,
-    CatalogueRefreshAvailabilityRefresh,
+    CatalogueSourceWork, CatalogueWorkRequester,
     CatalogueRefreshRequest,
     Movie,
     Provider,
@@ -41,7 +41,6 @@ from tracker.services.refresh_attribution import (
     attribute_catalogue_marker,
     attribute_refresh_run,
     attribute_sync_runs,
-    refreshes_for_marker,
     refreshes_for_refresh_run,
     refreshes_for_sync_run,
 )
@@ -122,9 +121,9 @@ class ManyToManyCardinalityTests(AttributionTestCase):
             ["justwatch"], availability_refresh=b
         )
 
-        self.assertEqual(marker.pk, marker_again.pk)
+        self.assertEqual(marker, marker_again)
         self.assertEqual(
-            sorted(r.pk for r in refreshes_for_marker(marker)),
+            sorted(CatalogueWorkRequester.objects.filter(work_id=marker[0].id).values_list('availability_refresh_id', flat=True)),
             sorted([a.pk, b.pk]),
         )
 
@@ -135,7 +134,7 @@ class ManyToManyCardinalityTests(AttributionTestCase):
         request_catalogue_refresh(["pbs"], availability_refresh=c)
 
         self.assertEqual(
-            sorted(r.pk for r in refreshes_for_marker(marker)),
+            sorted(CatalogueWorkRequester.objects.filter(work_id=marker[0].id).values_list('availability_refresh_id', flat=True)),
             sorted([a.pk, b.pk, c.pk]),
         )
 
@@ -146,8 +145,8 @@ class ManyToManyCardinalityTests(AttributionTestCase):
         marker = request_catalogue_refresh(["tubi", "justwatch"],
                                            availability_refresh=b)
 
-        self.assertEqual(marker.sources, ["justwatch", "pbs", "tubi"])
-        self.assertEqual(marker.refresh_links.count(), 2)
+        self.assertCountEqual(CatalogueSourceWork.objects.values_list('source', flat=True), ['pbs', 'tubi', 'justwatch'])
+        self.assertEqual(CatalogueWorkRequester.objects.filter(work__source='tubi').count(), 2)
 
     def test_unrelated_refresh_does_not_receive_the_execution(self):
         """G. Cross-attribution must be impossible for a non-participant."""
@@ -186,7 +185,7 @@ class StandaloneTests(AttributionTestCase):
 
     def test_marker_without_a_requester_stays_unattributed(self):
         marker = request_catalogue_refresh(["rai_play"])
-        self.assertEqual(refreshes_for_marker(marker), [])
+        self.assertFalse(CatalogueWorkRequester.objects.filter(work_id=marker[0].id).exists())
 
     def test_passing_none_is_ignored_rather_than_stored(self):
         refresh = self.make_refresh()
@@ -230,8 +229,8 @@ class IdempotencyTests(AttributionTestCase):
 
     def test_marker_association_is_idempotent(self):
         refresh = self.make_refresh()
-        marker = request_catalogue_refresh(["pbs"], availability_refresh=refresh)
-
+        marker = CatalogueRefreshRequest.objects.create(sources=['pbs'])
+        attribute_catalogue_marker(marker, [refresh])
         created = attribute_catalogue_marker(marker, [refresh])
 
         self.assertEqual(created, 0)
@@ -303,11 +302,8 @@ class NoBehaviorChangeTests(AttributionTestCase):
     def test_marker_link_does_not_change_marker_status_or_sources(self):
         refresh = self.make_refresh()
         marker = request_catalogue_refresh(["pbs"], availability_refresh=refresh)
-        marker.refresh_from_db()
-
-        self.assertEqual(marker.status, CatalogueRefreshRequest._meta.get_field(
-            "status").default)
-        self.assertEqual(marker.sources, ["pbs"])
+        row = CatalogueSourceWork.objects.get(pk=marker[0].id)
+        self.assertEqual((row.status, row.source), ('pending', 'pbs'))
 
 
 class WatchlistEndpointTests(TestCase):
@@ -343,3 +339,14 @@ class WatchlistEndpointTests(TestCase):
 
         self.assertEqual(response.status_code, 202)
         self.assertEqual(AvailabilityRefresh.objects.count(), before + 1)
+
+    def test_title_admission_survives_catalogue_error(self):
+        from unittest.mock import patch
+        from django.db import DatabaseError
+        for path in ('/api/availability/refresh/', '/api/watchlist/refresh-explicit/'):
+            with patch('tracker.views.request_catalogue_refresh', side_effect=DatabaseError):
+                response = self.client.post(path, {}, content_type='application/json')
+            self.assertEqual(response.status_code, 202)
+            self.assertTrue(response.data['refresh_id'])
+            self.assertTrue(response.data['catalogue_error'])
+            self.assertEqual(response.data['catalogue_queued'], [])

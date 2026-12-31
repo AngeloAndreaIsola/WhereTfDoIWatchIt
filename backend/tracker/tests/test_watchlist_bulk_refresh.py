@@ -32,7 +32,7 @@ import datetime as dt
 import uuid
 from unittest.mock import MagicMock, patch
 
-from django.test import TestCase
+from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
 
 from availability.freshness import freshness_for
@@ -41,7 +41,7 @@ from availability.sources import DEFAULT_SOURCE_SLUG, source_registry
 from availability.tests.source_stubs import StubSource
 from tracker.models import (
     ApiCallCounter,
-    CatalogueRefreshRequest,
+    CatalogueSourceWork,
     CatalogueRefreshStatus,
     Movie,
     RefreshPriority,
@@ -806,10 +806,7 @@ class CatalogueMarkerEnqueueTests(TestCase):
 
         self.assertEqual(resp.status_code, 202, resp.content)
         self.assertEqual(resp.data["catalogue_queued"], expected)
-        marker = CatalogueRefreshRequest.objects.get(
-            status=CatalogueRefreshStatus.PENDING
-        )
-        self.assertEqual(marker.sources, expected)
+        self.assertCountEqual(CatalogueSourceWork.objects.values_list('source', flat=True), expected)
 
     def test_fresh_catalogue_sources_are_not_queued(self):
         now = timezone.now()
@@ -822,33 +819,27 @@ class CatalogueMarkerEnqueueTests(TestCase):
 
         self.assertEqual(resp.status_code, 202, resp.content)
         self.assertEqual(resp.data["catalogue_queued"], [])
-        self.assertEqual(CatalogueRefreshRequest.objects.count(), 0)
+        self.assertEqual(CatalogueSourceWork.objects.count(), 0)
 
     def test_repeated_clicks_collapse_into_one_pending_marker(self):
         first = request_catalogue_refresh(["src_b"])
         second = request_catalogue_refresh(["src_a", "src_b"])
 
-        self.assertEqual(first.pk, second.pk)
-        self.assertEqual(
-            CatalogueRefreshRequest.objects.filter(
-                status=CatalogueRefreshStatus.PENDING
-            ).count(),
-            1,
-        )
-        self.assertEqual(second.sources, ["src_a", "src_b"])
+        self.assertEqual(first[0], second[1])
+        self.assertEqual(CatalogueSourceWork.objects.count(), 2)
 
 
-class CatalogueMarkerWorkerTests(TestCase):
-    """process_pending_catalogue_refresh: one marker, one pass over its slugs."""
+class CatalogueMarkerWorkerTests(TransactionTestCase):
+    """One scan, independent per-source outcomes."""
 
-    def test_no_pending_marker_returns_none(self):
-        self.assertIsNone(process_pending_catalogue_refresh())
+    def test_no_pending_work(self):
+        self.assertEqual(process_pending_catalogue_refresh(), [])
 
     def test_marker_runs_every_source_then_completes(self):
         marker = request_catalogue_refresh(["src_b", "src_a"])
 
         with patch(CATALOGUE_RUN) as run:
-            run.return_value = {"errors": 0}
+            run.side_effect = lambda **kw: {'results': [{'source': kw['source_slug'], 'status': 'succeeded'}]}
             result = process_pending_catalogue_refresh()
 
         self.assertEqual(run.call_count, 2)
@@ -856,39 +847,30 @@ class CatalogueMarkerWorkerTests(TestCase):
             {call.kwargs["source_slug"] for call in run.call_args_list},
             {"src_a", "src_b"},
         )
-        marker.refresh_from_db()
-        self.assertEqual(marker.status, CatalogueRefreshStatus.DONE)
-        self.assertIsNotNone(marker.completed_at)
-        self.assertEqual(result["status"], CatalogueRefreshStatus.DONE)
-        self.assertEqual(result["failed_sources"], [])
+        self.assertEqual(result, [('src_a', 'done'), ('src_b', 'done')])
 
         # Consumed: the next tick sees nothing to do.
-        self.assertIsNone(process_pending_catalogue_refresh())
+        self.assertEqual(process_pending_catalogue_refresh(), [])
 
     def test_a_failing_source_marks_the_marker_failed_and_continues(self):
         marker = request_catalogue_refresh(["src_a", "src_b"])
 
         with patch(CATALOGUE_RUN) as run:
-            run.side_effect = [{"errors": 1}, {"errors": 0}]
+            run.side_effect = [{"errors": 1}, {'results': [{'source': 'src_b', 'status': 'succeeded'}]}]
             result = process_pending_catalogue_refresh()
 
         self.assertEqual(run.call_count, 2)
-        marker.refresh_from_db()
-        self.assertEqual(marker.status, CatalogueRefreshStatus.FAILED)
-        self.assertEqual(marker.last_error, "src_a")
-        self.assertEqual(result["failed_sources"], ["src_a"])
+        self.assertEqual(result, [('src_a', 'failed'), ('src_b', 'done')])
 
     def test_an_exception_is_isolated_to_its_source(self):
         marker = request_catalogue_refresh(["src_a", "src_b"])
 
         with patch(CATALOGUE_RUN) as run:
-            run.side_effect = [RuntimeError("source exploded"), {"errors": 0}]
+            run.side_effect = [RuntimeError("source exploded"), {'results': [{'source': 'src_b', 'status': 'succeeded'}]}]
             result = process_pending_catalogue_refresh()
 
         self.assertEqual(run.call_count, 2)
-        marker.refresh_from_db()
-        self.assertEqual(marker.status, CatalogueRefreshStatus.FAILED)
-        self.assertEqual(result["failed_sources"], ["src_a"])
+        self.assertEqual(result, [('src_a', 'failed'), ('src_b', 'done')])
 
 
 class RefreshStateEvidenceTests(TestCase):

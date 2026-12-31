@@ -36,7 +36,7 @@ from availability.domain.enums import SyncStatus
 from availability.models import ProviderContent, Source, SyncRun
 from availability.sources import DEFAULT_SOURCE_SLUG
 from tracker.models import (
-    CatalogueRefreshRequest,
+    CatalogueSourceWork,
     CatalogueRefreshStatus,
     CatalogueDiscoveryState,
     DiscoveredCatalogueRecord,
@@ -149,12 +149,26 @@ class ProviderListCardFieldTests(TestCase):
         self.assertTrue(self._card(data, "cbc_gem")["refreshing"])
 
     def test_pending_marker_marks_the_source_refreshing(self):
-        CatalogueRefreshRequest.objects.create(sources=["tubi", "pbs"])
+        for source in ('tubi', 'pbs'):
+            CatalogueSourceWork.objects.create(source=source)
 
         data = self.client.get("/api/providers/").json()
         self.assertTrue(self._card(data, "tubi")["refreshing"])
         self.assertTrue(self._card(data, "pbs")["refreshing"])
         self.assertFalse(self._card(data, "cbc_gem")["refreshing"])
+
+    def test_queue_failure_and_later_cron(self):
+        now = timezone.now()
+        CatalogueSourceWork.objects.create(source='pbs', status='done', completed_at=now - timedelta(hours=1))
+        CatalogueSourceWork.objects.create(source='pbs', status='failed', completed_at=now, last_error='preamble')
+        cron = RefreshRun.objects.create(service='pbs')
+        card = self._card(self.client.get('/api/providers/').json(), 'pbs')
+        self.assertTrue(card['refreshing'])
+        self.assertTrue(card['last_run'])
+        self.assertEqual(card['last_run_error'], 'preamble')
+        cron.finished_at = timezone.now()
+        cron.save()
+        self.assertFalse(self._card(self.client.get('/api/providers/').json(), 'pbs')['last_run_error'])
 
     def test_blocked_scraper_card_retains_its_saved_items(self):
         provider = Provider.objects.get(slug="kisskh")
@@ -293,19 +307,16 @@ class ProviderRefreshEndpointTests(TestCase):
         self.assertEqual(body["kind"], "catalogue")
         self.assertEqual(body["source"], "bbc_iplayer")
 
-        marker = CatalogueRefreshRequest.objects.get()
+        marker = CatalogueSourceWork.objects.get()
         self.assertEqual(marker.status, CatalogueRefreshStatus.PENDING)
-        self.assertEqual(marker.sources, ["bbc_iplayer"])
+        self.assertEqual(marker.source, 'bbc_iplayer')
+        self.assertEqual((body['work_id'], body['status']), (marker.pk, 'pending'))
 
     def test_catalogue_refresh_is_idempotent(self):
         self.client.post("/api/providers/bbc_iplayer/refresh/")
         self.client.post("/api/providers/bbc_iplayer/refresh/")
 
-        self.assertEqual(CatalogueRefreshRequest.objects.filter(status=CatalogueRefreshStatus.PENDING).count(), 1)
-        self.assertEqual(
-            CatalogueRefreshRequest.objects.get().sources,
-            ["bbc_iplayer"],
-        )
+        self.assertEqual(CatalogueSourceWork.objects.get().source, 'bbc_iplayer')
 
     def test_catalogue_refresh_never_touches_the_subscription(self):
         provider = Provider.objects.get(slug="cbc_gem")
@@ -320,7 +331,7 @@ class ProviderRefreshEndpointTests(TestCase):
 
     def test_scraper_refresh_runs_that_scraper_only(self):
         provider = Provider.objects.get(slug="nhk_world")
-        marker = CatalogueRefreshRequest.objects.filter(status=CatalogueRefreshStatus.PENDING)
+        marker = CatalogueSourceWork.objects.filter(status=CatalogueRefreshStatus.PENDING)
 
         with patch(
             "tracker.services.scraper_selection.resolve_scraper_class",
@@ -380,7 +391,7 @@ class ProviderRefreshEndpointTests(TestCase):
 
         self.assertEqual(resp.status_code, status.HTTP_409_CONFLICT)
         self.assertIn("No collector", resp.json()["error"])
-        self.assertEqual(CatalogueRefreshRequest.objects.count(), 0)
+        self.assertEqual(CatalogueSourceWork.objects.count(), 0)
 
     def test_unknown_provider_is_404(self):
         resp = self.client.post("/api/providers/does-not-exist/refresh/")
@@ -399,4 +410,4 @@ class ProviderRefreshEndpointTests(TestCase):
         resp = self.client.post("/api/providers/prime/refresh/")
         self.assertEqual(resp.status_code, status.HTTP_202_ACCEPTED)
         self.assertEqual(resp.json()["source"], "prime_video")
-        self.assertEqual(CatalogueRefreshRequest.objects.get().sources, ["prime_video"])
+        self.assertEqual(CatalogueSourceWork.objects.get().source, 'prime_video')
