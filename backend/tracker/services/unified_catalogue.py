@@ -271,19 +271,23 @@ def _matched_rows(params, media_type, providers):
         rows = rows.filter(title__icontains=search)
     if country := _text(params, "country").upper():
         now = timezone.now()
-        rows = rows.filter(Exists(
+        # Read separately: joining offers on the computed number is very slow.
+        offered = set(
             Offer.objects.filter(
                 Q(available_from__isnull=True) | Q(available_from__lte=now),
                 Q(available_until__isnull=True) | Q(available_until__gt=now),
-                provider_id=OuterRef("provider_id"), tmdb_id=OuterRef("mapped_tmdb_id"),
+                provider__in=list(providers), country__code=country, currently_available=True,
                 content_type__in=MAPPING_TYPES_BY_MEDIA_TYPE[media_type],
-                country__code=country, currently_available=True,
             ).exclude(offer_type__in=(OfferType.RENT, OfferType.BUY))
-        ))
-    return rows.order_by("-last_seen", "identity").values(
+            .values_list("provider_id", "tmdb_id")
+        )
+    rows = rows.order_by("-last_seen", "identity").values(
         "provider_id", "mapped_tmdb_id", "title", "release_date", "last_seen",
         poster=KeyTextTransform("poster", "metadata"),
     )
+    if country:
+        return [row for row in rows if (row["provider_id"], row["mapped_tmdb_id"]) in offered]
+    return rows
 
 
 def _as_matched_item(row, key, provider, *, is_watched) -> dict:

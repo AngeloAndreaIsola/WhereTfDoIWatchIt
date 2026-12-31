@@ -1142,15 +1142,6 @@ class MappingRepository:
             provider_id__in=provider_ids,
             provider_content_id__in=pcids,
         )
-        # Only season observations can require linked JustWatch discovery evidence.
-        if any(row.content_type == ContentType.SEASON for row in observations):
-            for mapping in rows.select_related('provider', 'source', 'content__source'):
-                key = (mapping.provider_id, mapping.provider_content_id)
-                if key in keys:
-                    resolved[key] = mapping if mapping_is_trusted(
-                        mapping.provider.slug, mapping.match_method, mapping.source.slug,
-                    ) else None
-            return resolved
         for provider, pcid, slug, method, source, tmdb in rows.values_list(
             'provider_id', 'provider_content_id', 'provider__slug', 'match_method',
             'source__slug', 'tmdb_id',
@@ -1159,6 +1150,20 @@ class MappingRepository:
                 resolved[provider, pcid] = (
                     SimpleNamespace(tmdb_id=tmdb) if mapping_is_trusted(slug, method, source) else None
                 )
+        # A season whose trusted mapping names another title may still belong to
+        # its series; only that check reads the linked JustWatch discovery entry.
+        children = {
+            key for row in observations if row.content_type == ContentType.SEASON
+            and (mapping := resolved.get(key := (row.provider_id, row.provider_content_id)))
+            and mapping.tmdb_id != row.tmdb_id
+        }
+        if children:
+            for mapping in rows.filter(
+                provider_content_id__in={pcid for _, pcid in children},
+            ).select_related('source', 'content__source'):
+                key = (mapping.provider_id, mapping.provider_content_id)
+                if key in children:
+                    resolved[key] = mapping
         return resolved
 
     def summaries_for_provider_content(self, observations) -> dict:
