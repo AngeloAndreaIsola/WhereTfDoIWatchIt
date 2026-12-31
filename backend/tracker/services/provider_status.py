@@ -53,15 +53,14 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from django.db.models import Count, Max
+from django.db.models import Count, Max, Value
 
 from availability.domain.enums import SyncStatus
 from availability.models import Offer, ProviderContent, SyncRun
 from availability.sources import DEFAULT_SOURCE_SLUG, source_registry
 
 from ..models import (
-    CatalogueRefreshRequest,
-    CatalogueRefreshStatus,
+    CatalogueSourceWork,
     CatalogueDiscoveryState,
     DiscoveredCatalogueRecord,
     Provider,
@@ -138,17 +137,6 @@ def minimal_card_status(provider: Provider) -> dict:
     }
 
 
-def _pending_catalogue_sources() -> set[str]:
-    """Sources queued on the worker's single pending catalogue marker."""
-    pending: set[str] = set()
-    markers = CatalogueRefreshRequest.objects.filter(
-        status=CatalogueRefreshStatus.PENDING
-    ).values_list("sources", flat=True)
-    for sources in markers:
-        pending.update(sources or [])
-    return pending
-
-
 def _catalogue_run_status(source_slugs: set[str]) -> dict[str, dict]:
     """Per-source execution state from the ``RefreshRun`` audit rows.
 
@@ -172,23 +160,29 @@ def _catalogue_run_status(source_slugs: set[str]) -> dict[str, dict]:
         RefreshRun.objects.filter(
             service__in=source_slugs, abandoned_at__isnull=True
         )
-        .order_by("-started_at")
-        .values_list("service", "finished_at", "error")
+        .order_by()
+        .values_list("service", "finished_at", "error", "started_at", Value('audit'))
     )
+    work = (CatalogueSourceWork.objects.filter(source__in=source_slugs)
+            .exclude(last_error='handed back to legacy')
+            .values_list('source', 'completed_at', 'last_error', 'requested_at', 'status'))
+    # A single SQL statement gives both streams the same MVCC snapshot.
+    # Unfinished independent audits remain visible (P7).
     seen_newest: set[str] = set()
-    seen_finished: set[str] = set()
-    for service, finished_at, error in rows:
+    latest = {}
+    for service, finished_at, error, _, kind in rows.union(work, all=True).order_by('-started_at'):
         entry = status[service]
-        if service not in seen_newest:
+        if kind in ('pending', 'running'):
+            entry['running'] = True
+        if kind == 'audit' and service not in seen_newest:
             seen_newest.add(service)
-            entry["running"] = finished_at is None
+            entry['running'] |= finished_at is None
         if finished_at is None:
             continue
-        if service not in seen_finished:
-            # First (i.e. newest) finished row: its error is the current one.
-            seen_finished.add(service)
+        if service not in latest or finished_at > latest[service]:
+            latest[service] = finished_at
             entry["error"] = error
-        if entry["last_run"] is None and not error:
+        if not error and (entry['last_run'] is None or finished_at > entry['last_run']):
             entry["last_run"] = finished_at
     return status
 
@@ -238,7 +232,6 @@ def provider_card_status(providers) -> dict[int, dict]:
     provider_ids = [p.id for p in providers]
 
     run_status = _catalogue_run_status(catalogue_sources)
-    pending_sources = _pending_catalogue_sources()
 
     plain_ids = [pid for pid, (kind, _src) in targets.items() if kind is None]
     default_last_runs = (
@@ -306,8 +299,7 @@ def provider_card_status(providers) -> dict[int, dict]:
                 "last_run_error": run.get("error", ""),
                 "available_items": content_counts.get(provider.id, 0)
                 or offer_counts.get(provider.id, 0),
-                "refreshing": bool(run.get("running"))
-                or source_slug in pending_sources,
+                "refreshing": bool(run.get("running")),
                 "catalogue_sync_status": discovery.status if discovery else "IDLE",
                 "catalogue_sync_report": discovery.report if discovery else {},
                 "catalogue_discovery": discovery_summary(provider.id),

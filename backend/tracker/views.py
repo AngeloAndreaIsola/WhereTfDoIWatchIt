@@ -7,7 +7,7 @@ from datetime import datetime, time, timedelta, timezone as dt_timezone
 from typing import Any
 
 from django.conf import settings
-from django.db import connection, transaction
+from django.db import DatabaseError, connection, transaction
 from django.db.models import Count, Exists, F, Max, OuterRef, Q, Subquery
 from django.db.models.functions import Coalesce, Lower
 from django.shortcuts import get_object_or_404
@@ -945,7 +945,10 @@ def provider_refresh(request, slug: str):
     refresh_kind, source_slug = refresh_target(provider)
 
     if refresh_kind == CATALOGUE:
-        marker = request_catalogue_refresh([source_slug])
+        try:
+            work, = request_catalogue_refresh([source_slug])
+        except DatabaseError:
+            return Response({'error': 'catalogue admission unconfirmed'}, status=503)
         return Response(
             {
                 "provider": provider.slug,
@@ -953,7 +956,8 @@ def provider_refresh(request, slug: str):
                 "source": source_slug,
                 "queued": True,
                 "refreshing": True,
-                "marker_id": marker.pk,
+                "work_id": work.id,
+                "status": work.status,
             },
             status=status.HTTP_202_ACCEPTED,
         )
@@ -2157,9 +2161,14 @@ def watchlist_refresh_explicit(request):
         country=_active_country(request),
     )
 
-    stale_catalogue = stale_catalogue_sources()
-    if stale_catalogue:
-        request_catalogue_refresh(stale_catalogue, availability_refresh=refresh)
+    catalogue = {}
+    try:
+        stale_catalogue = stale_catalogue_sources()
+        if stale_catalogue:
+            request_catalogue_refresh(stale_catalogue, availability_refresh=refresh)
+    except DatabaseError:
+        stale_catalogue = []
+        catalogue['catalogue_error'] = 'catalogue admission unconfirmed'
 
     return Response(
         {
@@ -2167,6 +2176,7 @@ def watchlist_refresh_explicit(request):
             "refresh_id": refresh.pk,
             "now": started_at.timestamp(),
             "catalogue_queued": stale_catalogue,
+            **catalogue,
         },
         status=status.HTTP_202_ACCEPTED,
     )
@@ -2632,8 +2642,6 @@ def availability_refresh_start(request):
             status=status.HTTP_500_INTERNAL_SERVER_ERROR,
         )
 
-    stale_catalogue = stale_catalogue_sources()
-
     movie_ids = _watchlist_movie_ids(user)
     # The run's frozen policy is the union of sources it may consult across
     # its titles — the same set the enqueue just decided from. Note this is
@@ -2646,14 +2654,14 @@ def availability_refresh_start(request):
         movie_ids=movie_ids,
         source_policy=title_level_source_slugs(),
     )
-    # The marker is queued first here (the run is recorded just above), so it is
-    # associated afterwards. A marker already pending from an earlier refresh
-    # keeps its existing links and simply gains this one: coalescing means one
-    # marker can legitimately represent several refreshes.
-    if stale_catalogue:
-        request_catalogue_refresh(
-            stale_catalogue, availability_refresh=refresh
-        )
+    catalogue = {}
+    try:
+        stale_catalogue = stale_catalogue_sources()
+        if stale_catalogue:
+            request_catalogue_refresh(stale_catalogue, availability_refresh=refresh)
+    except DatabaseError:
+        stale_catalogue = []
+        catalogue['catalogue_error'] = 'catalogue admission unconfirmed'
 
     sync_run_progress(refresh, movie_ids, batch=refresh.batch)
     return Response(
@@ -2662,6 +2670,7 @@ def availability_refresh_start(request):
             **result,
             "now": started_at.timestamp(),
             "catalogue_queued": stale_catalogue,
+            **catalogue,
             "refresh": _serialize_refresh(refresh),
         },
         status=status.HTTP_202_ACCEPTED,

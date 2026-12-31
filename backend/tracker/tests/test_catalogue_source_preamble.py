@@ -384,7 +384,7 @@ class CatalogueSourcePreambleTests(TransactionTestCase):
             CatalogueSourceWork.objects.get(pk=marker[0].id).status,
             CatalogueRefreshStatus.FAILED,
         )
-        self.assertEqual(reports(), before)
+        self.assertEqual(reports(), {**before, 'last_run_error': 'insert failed'})
 
     def test_standalone_first_source_failure_stops_command_with_same_error(self):
         first, second = _Source(SOURCE_A), _Source(SOURCE_B)

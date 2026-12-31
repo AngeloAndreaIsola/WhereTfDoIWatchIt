@@ -339,3 +339,14 @@ class WatchlistEndpointTests(TestCase):
 
         self.assertEqual(response.status_code, 202)
         self.assertEqual(AvailabilityRefresh.objects.count(), before + 1)
+
+    def test_title_admission_survives_catalogue_error(self):
+        from unittest.mock import patch
+        from django.db import DatabaseError
+        for path in ('/api/availability/refresh/', '/api/watchlist/refresh-explicit/'):
+            with patch('tracker.views.request_catalogue_refresh', side_effect=DatabaseError):
+                response = self.client.post(path, {}, content_type='application/json')
+            self.assertEqual(response.status_code, 202)
+            self.assertTrue(response.data['refresh_id'])
+            self.assertTrue(response.data['catalogue_error'])
+            self.assertEqual(response.data['catalogue_queued'], [])

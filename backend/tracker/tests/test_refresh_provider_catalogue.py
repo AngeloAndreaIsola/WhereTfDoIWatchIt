@@ -27,7 +27,7 @@ from unittest.mock import MagicMock, patch
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import connection, connections
-from django.test import TestCase
+from django.test import TestCase, TransactionTestCase
 
 from availability.domain.enums import ContentType, SyncStatus
 from availability.domain.models import DiscoveredContent
@@ -778,12 +778,13 @@ class CatalogueIdempotencyTests(TestCase):
         )
 
 
-class RaiPlayOperationalBudgetTests(TestCase):
+class RaiPlayOperationalBudgetTests(TransactionTestCase):
     """Phase 3.3M: Audit every operational entry point invoking RaiPlay refreshes."""
 
     def setUp(self):
         from availability.tests.rai_play_fixtures import FakeRaiPlayApi
-        self.provider = Provider.objects.get(slug="raiplay")
+        self.provider, _ = Provider.objects.get_or_create(
+            slug='raiplay', defaults={'name': 'RaiPlay', 'category': 'bvod'})
         self.api = FakeRaiPlayApi()
 
     def test_command_rejects_budget_flags_for_non_raiplay_source(self):
@@ -857,56 +858,56 @@ class RaiPlayOperationalBudgetTests(TestCase):
 
     def test_operational_entrypoint_3_worker_marker_without_budget_fails(self):
         from django.test import override_settings
-        from tracker.models import CatalogueRefreshRequest, CatalogueRefreshStatus
+        from tracker.models import CatalogueSourceWork, CatalogueRefreshStatus
         from tracker.services.bulk_refresh import process_pending_catalogue_refresh
         from tracker.services.refresh_requests import request_catalogue_refresh
 
-        marker = request_catalogue_refresh(["rai_play"])
+        marker, = request_catalogue_refresh(["rai_play"])
         self.assertEqual(marker.status, CatalogueRefreshStatus.PENDING)
 
         with override_settings(RAIPLAY_MAX_HTTP_REQUESTS=None, RAIPLAY_MAX_CONTENTS=None):
             process_pending_catalogue_refresh()
 
-        marker.refresh_from_db()
+        marker = CatalogueSourceWork.objects.get(pk=marker.id)
         self.assertEqual(marker.status, CatalogueRefreshStatus.FAILED)
-        self.assertIn("rai_play", marker.last_error)
+        self.assertIn('finite configuration', marker.last_error)
 
     def test_operational_entrypoint_3_worker_marker_with_budget_succeeds(self):
         from django.test import override_settings
-        from tracker.models import CatalogueRefreshRequest, CatalogueRefreshStatus
+        from tracker.models import CatalogueSourceWork, CatalogueRefreshStatus
         from tracker.services.bulk_refresh import process_pending_catalogue_refresh
         from tracker.services.refresh_requests import request_catalogue_refresh
         from availability.sources.rai_play import RaiPlayClient, RaiPlaySource
 
         fake_source = RaiPlaySource(client=RaiPlayClient(requester=self.api))
         registry = registry_of(fake_source)
-        marker = request_catalogue_refresh(["rai_play"])
+        marker, = request_catalogue_refresh(["rai_play"])
 
         with override_settings(RAIPLAY_MAX_HTTP_REQUESTS=120, RAIPLAY_MAX_CONTENTS=25):
             with patch("tracker.services.bulk_refresh.source_registry", registry):
                 process_pending_catalogue_refresh()
 
-        marker.refresh_from_db()
+        marker = CatalogueSourceWork.objects.get(pk=marker.id)
         self.assertEqual(marker.status, CatalogueRefreshStatus.DONE)
 
     def test_operational_entrypoint_4_provider_refresh_endpoint_without_budget_fails_at_worker(self):
         from django.test import override_settings
         from rest_framework.test import APIClient
-        from tracker.models import CatalogueRefreshRequest, CatalogueRefreshStatus
+        from tracker.models import CatalogueSourceWork, CatalogueRefreshStatus
         from tracker.services.bulk_refresh import process_pending_catalogue_refresh
 
         client = APIClient()
         response = client.post("/api/providers/raiplay/refresh/")
         self.assertEqual(response.status_code, 202)
         self.assertTrue(response.data.get("queued"))
-        marker_id = response.data["marker_id"]
+        marker_id = response.data["work_id"]
 
         with override_settings(RAIPLAY_MAX_HTTP_REQUESTS=None, RAIPLAY_MAX_CONTENTS=None):
             process_pending_catalogue_refresh()
 
-        marker = CatalogueRefreshRequest.objects.get(pk=marker_id)
+        marker = CatalogueSourceWork.objects.get(pk=marker_id)
         self.assertEqual(marker.status, CatalogueRefreshStatus.FAILED)
-        self.assertIn("rai_play", marker.last_error)
+        self.assertIn('finite configuration', marker.last_error)
 
     def test_operational_entrypoint_5_direct_process_catalogue_refresh_without_budget_fails(self):
         from django.test import override_settings
