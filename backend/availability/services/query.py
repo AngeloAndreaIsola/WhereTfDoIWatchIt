@@ -219,3 +219,27 @@ class AvailabilityQueryService:
             if key in result and offer.currently_available:
                 result[key].append(offer)
         return result
+
+    def get_reconciled_titles_for_provider_country(self, provider, country, *, now=None):
+        """Return every effective offer of one provider and country, by title.
+
+        Keys are ``(tmdb_id, "movie" | "series")``; season and episode offers
+        belong to their series. Unlike :meth:`get_reconciled_for_contents`,
+        offers that are not available now are kept, and a title whose rows all
+        fail reconciliation stays in the result with an empty list.
+        """
+        rows = list(self.repo.observations_for_provider_country(provider, country))
+        result = {_title_key(row): [] for row in rows}
+        if not rows:
+            return result
+        offers, _conflicts, _statuses = self.reconciliation._reconcile_rows(
+            rows, now=self.reconciliation._now(now)
+        )
+        for offer in offers:
+            result[_title_key(offer)].append(offer)
+        return result
+
+
+def _title_key(offer) -> tuple[int, str]:
+    kind = ContentType(offer.content_type)
+    return offer.tmdb_id, str(ContentType.SERIES if kind.uses_series_tmdb_id else kind)
