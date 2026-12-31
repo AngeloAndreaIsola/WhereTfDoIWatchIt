@@ -1,6 +1,7 @@
 from django.urls import path, re_path
 from . import views, api_v2, views_leaving_soon, views_rating
 from . import extension_views
+from .views_subscription_refresh import subscription_refresh
 
 urlpatterns = [
     path("extension/handshake/init", extension_views.extension_handshake_init, name="extension-handshake-init"),
@@ -29,6 +30,7 @@ urlpatterns = [
     path("providers/<str:slug>/", views.provider_delete, name="provider-delete"),
     path("subscriptions/", views.subscriptions_list_create, name="subscriptions-list-create"),
     path("subscriptions", views.subscriptions_list_create),
+    path("subscriptions/refresh/", subscription_refresh, name="subscription-refresh"),
     path("subscriptions/<str:provider_slug>/markets/<str:billing_country>/",
          views.subscription_market_selection, name="subscription-market-selection"),
     path("subscriptions/<int:pk>/", views.subscription_detail, name="subscription-detail"),
