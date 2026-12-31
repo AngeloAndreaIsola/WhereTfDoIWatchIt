@@ -31,6 +31,7 @@ from tracker.models import (
     Subscription,
 )
 from tracker.scrapers.base import ScrapedItem, ContentMatcher
+from tracker.services.entitlement_selections import viewer_id
 from tracker.services.preferences import resolve_preferences
 from tracker.services.ranking import rank_offers
 from tracker.services.scraped_offers import BVOD_CATEGORIES, get_scraped_offers
@@ -117,7 +118,7 @@ def unofficial_catalog(request):
         currently_available=True if available_only else None,
     )
 
-    results = _serialize_unofficial_entries(entries)
+    results = _serialize_unofficial_entries(entries, viewer_id(request))
 
     # Apply language filtering after serialization (languages are in raw_payload)
     if audio_lang:
@@ -145,7 +146,7 @@ def unofficial_catalog(request):
     })
 
 
-def _serialize_unofficial_entries(entries) -> list[dict]:
+def _serialize_unofficial_entries(entries, user: int) -> list[dict]:
     """Shape canonical catalogue entries into the legacy v2 catalog contract.
 
     Field-for-field identical to ``ScrapedContentMappingSerializer`` plus the
@@ -170,7 +171,7 @@ def _serialize_unofficial_entries(entries) -> list[dict]:
         )
     }
     provider_data = {
-        slug: ProviderSerializer(provider).data
+        slug: ProviderSerializer(provider, context={"viewer_id": user}).data
         for slug, provider in providers.items()
     }
 
@@ -443,10 +444,11 @@ def unofficial_movie_offers(request, tmdb_id: int):
             "availability": unchecked_availability(),
         })
 
+    user = viewer_id(request)
     country = (
         request.GET.get("current_country")
         or request.GET.get("country")
-        or resolve_preferences(user_id=1).get("current_country")
+        or resolve_preferences(user_id=user).get("current_country")
         or ""
     )
 
@@ -468,9 +470,6 @@ def unofficial_movie_offers(request, tmdb_id: int):
     from tracker.services.access import build_reach, build_user_access, classify_offer
     from tracker.services.preferences import build_preference
 
-    from tracker.services.entitlement_selections import viewer_id
-
-    user = viewer_id(request)
     preference = build_preference(user)
     preference.current_country = (country or preference.current_country).upper().strip()
 

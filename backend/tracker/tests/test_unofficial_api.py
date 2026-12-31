@@ -110,7 +110,9 @@ class UnofficialCatalogContractTests(TestCase):
             },
         )
         self.assertIsInstance(item["id"], int)
-        self.assertEqual(item["provider"], ProviderSerializer(self.provider).data)
+        self.assertEqual(
+            item["provider"], ProviderSerializer(self.provider, context={"viewer_id": 1}).data
+        )
         self.assertEqual(item["movie"], MovieSerializer(self.movie).data)
         self.assertEqual(item["scraped_title"], "The Matrix")
         self.assertEqual(item["scraped_year"], 1999)

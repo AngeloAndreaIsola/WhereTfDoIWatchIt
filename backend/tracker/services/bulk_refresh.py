@@ -537,7 +537,7 @@ def _process_watchlist_refresh_locked(
         legacy_scheduling_hold,
     )
 
-    current_country = resolve_source_country()
+    current_country = resolve_source_country(user_id)
     queue_owned = _drain_refresh_requests_locked(
         summary=summary,
         service=service,

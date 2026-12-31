@@ -65,11 +65,18 @@ class MovieDetailSerializer(serializers.ModelSerializer):
         ]
 
     def get_user_data(self, obj: Movie):
-        user_data = UserMovieData.objects.filter(user_id=1, movie=obj).first()
+        # Without ``viewer_id`` in context the owner is unknown: nothing personal.
+        user = self.context.get("viewer_id")
+        if user is None:
+            return None
+        user_data = UserMovieData.objects.filter(user_id=user, movie=obj).first()
         return UserMovieDataSerializer(user_data).data if user_data else None
 
     def get_watch_events(self, obj: Movie):
-        events = MovieWatchEvent.objects.filter(user_id=1, movie=obj).order_by("-watched_date", "-created_at")
+        user = self.context.get("viewer_id")
+        if user is None:
+            return []
+        events = MovieWatchEvent.objects.filter(user_id=user, movie=obj).order_by("-watched_date", "-created_at")
         return MovieWatchEventSerializer(events, many=True).data
 
 
@@ -190,14 +197,20 @@ class ProviderSerializer(serializers.ModelSerializer):
         user_subscribed_ids = self.context.get("user_subscribed_ids")
         if user_subscribed_ids is not None:
             return obj.id in user_subscribed_ids
-        return Subscription.objects.filter(user_id=1, provider__id=obj.id).exists()
+        user = self.context.get("viewer_id")
+        if user is None:
+            return False
+        return Subscription.objects.filter(user_id=user, provider__id=obj.id).exists()
 
     def get_access_mode(self, obj: Provider):
         """The user's declared access mode for this provider (or ``None``)."""
         modes = self.context.get("user_access_modes")
         if modes is not None:
             return modes.get(obj.id)
-        sub = Subscription.objects.filter(user_id=1, provider=obj).only("access_mode").first()
+        user = self.context.get("viewer_id")
+        if user is None:
+            return None
+        sub = Subscription.objects.filter(user_id=user, provider=obj).only("access_mode").first()
         return sub.access_mode if sub else None
 
     def get_scraped_content_count(self, obj: Provider) -> int:
