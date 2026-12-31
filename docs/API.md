@@ -635,7 +635,7 @@ Offer windows use optional, nullable `available_from` and `available_until` fiel
   - Search text (title only), type, year, service, service category and country apply. Country matches only a stored, current, non-rent/buy offer for the same title and service.
   - They are left out when a genre, score, duration, actor, language, quality, access/status/watchable or `watched=watched` filter is active.
   - Without a year or rating they sort last.
-  - The movie and series detail endpoints answer such a title with its stored name, year, poster and description, and unchecked availability.
+  - The movie and series detail endpoints answer such a title with its stored name, year, poster, description and offers. They create nothing and queue no refresh.
 - **Deduplication**: a scraper row whose `tmdb_id` already appears in the official half is suppressed (one title, one row). A matched title appears once, from the service that saw it last, and never when any `Movie` row exists for it (a quarantined one keeps it hidden) or a scraper item in the same response shows it.
 - **Response**: `200 OK` — pagination envelope (`count`, `page`, `page_size`, `total_pages`, `has_next`, `has_previous`) plus `results[]`:
   ```json

@@ -13,6 +13,7 @@ import LastKnownOffers from "@/components/LastKnownOffers";
 import CastList from "@/components/CastList";
 import RatingEditor, { useMountedRef, useRatedUserData } from "@/components/RatingEditor";
 import type { PrimeOffer, PrimeSeriesResponse, UnofficialMovieOffer } from "@/lib/api";
+import { posterImageUrl } from "@/lib/posterHydration";
 import { invalidateCatalogCache, invalidateWatchlistCache } from "@/lib/navigationCache";
 import { isAccessibleEntitlementOffer } from "@/lib/entitlement";
 import {
@@ -363,9 +364,7 @@ function SeriesDetail({ tmdbId, userData, record, saveRating }: { tmdbId: number
     };
   }, [tmdbId]);
 
-  const posterUrl = data?.series?.poster_path
-    ? `https://image.tmdb.org/t/p/w500${data.series.poster_path}`
-    : null;
+  const posterUrl = posterImageUrl(data?.series?.poster_path ?? "");
 
   const reloadSeries: () => void = useCallback(() => {
     if (!mounted.current) return;

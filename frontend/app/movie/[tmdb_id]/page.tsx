@@ -14,6 +14,7 @@ import LastKnownOffers from "@/components/LastKnownOffers";
 import CastList from "@/components/CastList";
 import RatingEditor, { useMountedRef, useRatedUserData } from "@/components/RatingEditor";
 import type { LinkTmdbResponse, PrimeOffer, PrimeMovieResponse, UnofficialMovieOffer } from "@/lib/api";
+import { posterImageUrl } from "@/lib/posterHydration";
 import {
   addToWatchlist,
   fetchPrimeMovieOffers,
@@ -214,9 +215,7 @@ function MovieDetail({ tmdbId, userData, record, saveRating }: { tmdbId: number 
     };
   }, [shouldPoll, refreshing, pollTimedOut, tmdbId, currentCountry, acceptDetail]);
 
-  const posterUrl = data?.movie?.poster_path
-    ? `https://image.tmdb.org/t/p/w500${data.movie.poster_path}`
-    : null;
+  const posterUrl = posterImageUrl(data?.movie?.poster_path ?? "");
 
   const handleUpdate = (title: string, posterPath: string | null) => {
     setData((prev) => {

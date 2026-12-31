@@ -3025,6 +3025,79 @@ def _prime_title_metadata(item: Movie, user: int) -> dict:
     return payload
 
 
+def _prime_offer_sections(request, item: Movie, *, season, selected_country: str, country: str):
+    """The stored offers of one title as the detail page shows them.
+
+    ``item`` may be an unsaved ``Movie`` that only names a title. Reads the
+    database only. Returns the sections, and the preference and reach used.
+    """
+    user = viewer_id(request)
+    from tracker.services.access import (
+        build_reach, build_user_access, classify_offer, resolve_title as access_resolve_title,
+    )
+    from tracker.services.preferences import build_preference
+
+    from tracker.services.watchability import describe_last_known, qualify_watchability_dict
+
+    access_pref = build_preference(user)
+    evidence = get_title_offer_evidence(item, season=season)
+    current_offers, last_known_offers = evidence.current, evidence.last_known
+    providers = {provider.slug: provider for provider in Provider.objects.all()}
+    reports = [offer for offer in evidence.source_reported if offer.country == country]
+    access = build_user_access(user, offers=current_offers + last_known_offers + reports)
+    reach = build_reach(access_pref, country)
+    access_verdict = access_resolve_title(
+        item,
+        current_offers or reports,
+        access_pref,
+        current_country=country, access=access, provider_map=providers,
+        refresh_state=(
+            None if last_known_offers or item.pk is None
+            else refresh_states_for({item.pk}, country=country).get(item.pk)
+        ),
+    )
+    last_known = describe_last_known(
+        item, last_known_offers, access_pref, current_country=country,
+        access=access, provider_map=providers,
+    )
+
+    from tracker.services.presentation import present_offer
+
+    source_reported = []
+    for offer in reports:
+        presented = present_offer(offer, providers)
+        classified = classify_offer(
+            offer, access=access, preference=access_pref, reach=reach, provider_map=providers,
+        )
+        source_reported.append({**classified.entitlement_fields(), **offer.to_dict(), "service": presented.service_display})
+
+    offers = {
+        "offers": _build_prime_offers(
+            request, item, season=season, current_country=selected_country,
+            offers=[offer for offer in current_offers if offer.offer_type not in {"rent", "buy"}],
+            access=access, classify_pref=access_pref, reach=reach,
+        ),
+        "source_reported_offers": source_reported,
+        # The single access verdict for this title, computed by the same
+        # resolver the watchlist badge uses (tracker.services.access). The
+        # detail page and the watchlist can therefore never disagree about
+        # whether a title is watchable, reachable via VPN, purchase-only or
+        # genuinely unavailable.
+        "watchability": qualify_watchability_dict(
+            access_verdict.to_watchability_dict(), last_known, current=bool(current_offers or reports)
+        ),
+        # Stale ("last seen") or uncorroborated positive offers, classified by
+        # the same resolver. History only: never part of ``offers``/counts.
+        "last_known_offers": last_known.offers if last_known else [],
+        # Keep the discovered transactional alternatives in their existing section.
+        "purchase_offers": [
+            row.to_dict() for row in access_verdict.offers
+            if current_offers and row.requires_payment
+        ],
+    }
+    return offers, access_pref, reach
+
+
 def _prime_detail_response(request, item: Movie) -> Response:
     """Build the detail payload for a tracked movie or series."""
     # Refresh-on-view (Phase B): this is the title detail page the frontend
@@ -3055,69 +3128,14 @@ def _prime_detail_response(request, item: Movie) -> Response:
         .order_by("-requested_at", "-pk")
         .first()
     )
-    from tracker.services.access import (
-        build_reach, build_user_access, classify_offer, resolve_title as access_resolve_title,
+    from tracker.services.access import build_user_access
+
+    offer_sections, access_pref, reach = _prime_offer_sections(
+        request, item, season=season, selected_country=selected_country, country=country,
     )
-    from tracker.services.preferences import build_preference
-
-    from tracker.services.watchability import describe_last_known, qualify_watchability_dict
-
-    access_pref = build_preference(user)
-    evidence = get_title_offer_evidence(item, season=season)
-    current_offers, last_known_offers = evidence.current, evidence.last_known
-    providers = {provider.slug: provider for provider in Provider.objects.all()}
-    reports = [offer for offer in evidence.source_reported if offer.country == country]
-    access = build_user_access(user, offers=current_offers + last_known_offers + reports)
-    reach = build_reach(access_pref, country)
-    access_verdict = access_resolve_title(
-        item,
-        current_offers or reports,
-        access_pref,
-        current_country=country, access=access, provider_map=providers,
-        refresh_state=(
-            None if last_known_offers
-            else refresh_states_for({item.pk}, country=country).get(item.pk)
-        ),
-    )
-    last_known = describe_last_known(
-        item, last_known_offers, access_pref, current_country=country,
-        access=access, provider_map=providers,
-    )
-
-    from tracker.services.presentation import present_offer
-
-    source_reported = []
-    for offer in reports:
-        presented = present_offer(offer, providers)
-        classified = classify_offer(
-            offer, access=access, preference=access_pref, reach=reach, provider_map=providers,
-        )
-        source_reported.append({**classified.entitlement_fields(), **offer.to_dict(), "service": presented.service_display})
-
     payload = {
         **_prime_title_metadata(item, user),
-        "offers": _build_prime_offers(
-            request, item, season=season, current_country=selected_country,
-            offers=[offer for offer in current_offers if offer.offer_type not in {"rent", "buy"}],
-            access=access, classify_pref=access_pref, reach=reach,
-        ),
-        "source_reported_offers": source_reported,
-        # The single access verdict for this title, computed by the same
-        # resolver the watchlist badge uses (tracker.services.access). The
-        # detail page and the watchlist can therefore never disagree about
-        # whether a title is watchable, reachable via VPN, purchase-only or
-        # genuinely unavailable.
-        "watchability": qualify_watchability_dict(
-            access_verdict.to_watchability_dict(), last_known, current=bool(current_offers or reports)
-        ),
-        # Stale ("last seen") or uncorroborated positive offers, classified by
-        # the same resolver. History only: never part of ``offers``/counts.
-        "last_known_offers": last_known.offers if last_known else [],
-        # Keep the discovered transactional alternatives in their existing section.
-        "purchase_offers": [
-            row.to_dict() for row in access_verdict.offers
-            if current_offers and row.requires_payment
-        ],
+        **offer_sections,
         # The canonical availability verdict for this title, exactly as the
         # availability report computes it. Present so an empty ``offers`` list
         # is never ambiguous: the detail page can tell "checked and genuinely
@@ -3176,9 +3194,19 @@ def _prime_detail(request, tmdb_id: int, content_type: str) -> Response:
     if metadata is None:
         return _unknown_prime_title(tmdb_id, content_type)
 
+    # Known to a search or a service, but without a record: show what is stored.
+    # Nothing is created and no refresh is queued.
+    season = _requested_season(request, content_type)
+    selected_country = _active_country(request, default="").strip().upper()
+    sections, _preference, _reach = _prime_offer_sections(
+        request, Movie(tmdb_id=tmdb_id, content_type=content_type, title=metadata["title"]),
+        season=season, selected_country=selected_country, country=selected_country or "US",
+    )
     payload = {content_type: metadata, "offers": [], "availability": unchecked_availability()}
+    if any(sections[name] for name in ("offers", "source_reported_offers", "last_known_offers", "purchase_offers")):
+        payload.update(sections)
     if content_type == "series":
-        payload.update(seasons=[], selected_season=_requested_season(request, content_type))
+        payload.update(seasons=[], selected_season=season)
     return Response(payload)
 
 

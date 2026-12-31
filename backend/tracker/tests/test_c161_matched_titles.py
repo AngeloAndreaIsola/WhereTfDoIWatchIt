@@ -10,8 +10,8 @@ from django.test.utils import CaptureQueriesContext
 from django.utils.dateparse import parse_datetime
 
 from availability.domain.enums import ContentType, MatchMethod, OfferType
-from availability.models import ContentMapping, ProviderContent, Source
-from tracker.models import Movie, Provider
+from availability.models import ContentMapping, Offer, ProviderContent, Source
+from tracker.models import Movie, Provider, RefreshRequest
 
 from .test_c161_catalogue_coverage import CatalogueCoverageTestCase
 
@@ -77,6 +77,19 @@ class MatchedTitleListingTests(MatchedTitleTestCase):
 
         Movie.objects.create(tmdb_id=10, title="Hidden", content_type="movie", is_quarantined=True)
         self.assertEqual(self.client.get("/api/prime/movie/10/").status_code, 404)
+
+    def test_opening_a_matched_title_shows_its_stored_offers(self):
+        self.title("Stored", 10)
+        self.offer(tmdb_id=10)
+        with patch("tracker.views.request_title_refresh") as refresh:
+            fresh = self.client.get("/api/prime/movie/10/", {"current_country": "US"}).json()
+            Offer.objects.update(last_seen=self.now - timedelta(days=40))
+            old = self.client.get("/api/prime/movie/10/", {"current_country": "US"}).json()
+        refresh.assert_not_called()
+        self.assertFalse(RefreshRequest.objects.exists())
+        self.assertFalse(Movie.objects.exists())
+        self.assertEqual((len(fresh["offers"]), fresh["last_known_offers"]), (1, []))
+        self.assertEqual((old["offers"], len(old["last_known_offers"])), ([], 1))
 
     def test_one_result_per_title_uses_the_latest_service(self):
         self.title("Older", 10, last_seen=self.now - timedelta(days=2), poster="/old.jpg")
