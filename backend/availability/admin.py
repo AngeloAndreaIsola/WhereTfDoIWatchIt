@@ -44,6 +44,9 @@ class SyncRunAdmin(admin.ModelAdmin):
 
 @admin.register(ProviderContent)
 class ProviderContentAdmin(admin.ModelAdmin):
+    def has_delete_permission(self, request, obj=None):
+        return False
+
     list_display = (
         "provider_content_id",
         "provider",

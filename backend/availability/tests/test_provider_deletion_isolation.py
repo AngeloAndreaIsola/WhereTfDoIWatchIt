@@ -2,6 +2,7 @@ from contextlib import contextmanager
 from threading import Event, Thread
 from unittest.mock import MagicMock
 
+from django.contrib import admin
 from django.db import connection, transaction
 from django.test import Client, TransactionTestCase
 
@@ -120,3 +121,16 @@ class ProviderDeletionTests(TransactionTestCase):
 
         with self._during_write(unrelated_work, Movie):
             self.assertEqual(self.client.delete(self.url).status_code, 204)
+
+    def test_scraped_row_deletion_and_acceptance_both_finish(self):
+        with self._during_write(self._accept):
+            self.row.delete()
+        self.assertFalse(ContentMapping.objects.filter(pk=self.mapping.pk).exists())
+        self.assertFalse(ProviderContent.objects.filter(pk=self.content.pk).exists())
+
+    def test_provider_content_cannot_be_deleted_in_admin(self):
+        model_admin = admin.site.get_model_admin(ProviderContent)
+        request = MagicMock()
+        request.user.has_perm.return_value = True
+        self.assertFalse(model_admin.has_delete_permission(request, self.content))
+        self.assertNotIn("delete_selected", model_admin.get_actions(request))
