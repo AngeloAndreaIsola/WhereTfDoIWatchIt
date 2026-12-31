@@ -38,7 +38,7 @@ TITLE_GROUPS = (
 def title_counts(provider, country, *, now=None) -> dict[str, int]:
     """Known titles for one provider and country, each in exactly one group."""
     titles = AvailabilityQueryService().get_reconciled_titles_for_provider_country(
-        provider, country, now=now,
+        provider, country, now=now, evidence_only=True,
     )
     counts = dict.fromkeys(TITLE_GROUPS, 0)
     for offers in titles.values():

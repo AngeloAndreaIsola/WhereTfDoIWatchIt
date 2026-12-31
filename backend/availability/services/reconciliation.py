@@ -36,6 +36,7 @@ from __future__ import annotations
 from collections import Counter
 from datetime import datetime
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Iterable, Optional
 
 from django.db.models import F, Exists, OuterRef, Q
@@ -201,7 +202,7 @@ class AvailabilityReconciliationService:
     def _now(now: Optional[datetime]) -> datetime:
         return _aware(now if now is not None else timezone.now())
 
-    def _reconcile_rows(self, rows, *, now):
+    def _reconcile_rows(self, rows, *, now, evidence_scope=None):
         """Group raw rows, then reconcile each group. Returns offers,
         deduped conflicts, and the latest sync status per observed scope."""
         mappings = self.mappings.trusted_for_provider_content(rows)
@@ -213,7 +214,9 @@ class AvailabilityReconciliationService:
         # observation of that identity. A price row can therefore never be
         # attached to an offer it does not belong to.
         prices_by_identity: dict[str, list] = {}
-        for price in self.prices.for_identities({row.identity for row in rows}):
+        prices = (self.prices.variant_prices(*evidence_scope) if evidence_scope else
+                  self.prices.for_identities({row.identity for row in rows}))
+        for price in prices:
             prices_by_identity.setdefault(price.offer_identity, []).append(price)
 
         title_checks = self._title_checks(rows)
@@ -256,6 +259,19 @@ class AvailabilityReconciliationService:
 
         offers: list[ReconciledOffer] = []
         for group, subgroups in grouped.items():
+            if evidence_scope and len(subgroups) == 1:
+                kind, observations = next(iter(subgroups.items()))
+                # With one observation the strongest evidence is its own.
+                # Source-reported evidence still needs the conflict checks below.
+                if len(observations) == 1:
+                    obs = observations[0]
+                    evidence = obs.evidence
+                    if evidence != AvailabilityEvidence.SOURCE_REPORTED:
+                        offers.append(SimpleNamespace(
+                            tmdb_id=group.tmdb_id, content_type=group.content_type,
+                            offer_type=kind, evidence=evidence, offer_ids=(obs.offer_id,),
+                        ))
+                        continue
             group_offers, group_conflicts = self._reconcile_group(group, subgroups)
             offers.extend(group_offers)
             conflicts.extend(group_conflicts)
