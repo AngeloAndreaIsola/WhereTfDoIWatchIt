@@ -47,7 +47,9 @@ class MappingOwnershipTests(TransactionTestCase):
             return error
 
     def _concurrent(self, first, second):
-        # Hold the first mapping lock until the other connection reaches its locked read.
+        # Hold the first mapping lock until the other connection asks for a lock that
+        # the first one has: the movie if both accept the same one, else the mapping.
+        same_movie = (first.tmdb_id, first.content_type) == (second.tmdb_id, second.content_type)
         locked, reading = Event(), Event()
         result = Future()
 
@@ -62,7 +64,7 @@ class MappingOwnershipTests(TransactionTestCase):
             return value
 
         def signal(execute, sql, params, many, context):
-            if mapping_lock(sql):
+            if mapping_lock(sql) or (same_movie and '"tracker_movie"' in sql and 'FOR UPDATE' in sql):
                 reading.set()
             return execute(sql, params, many, context)
 
