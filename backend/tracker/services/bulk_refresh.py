@@ -75,8 +75,6 @@ from availability.sources.base import (
 )
 
 from ..models import (
-    CatalogueRefreshRequest,
-    CatalogueRefreshStatus,
     Movie,
     RefreshRequest,
     RefreshRequestStatus,
@@ -93,9 +91,8 @@ from .rate_limit import (
     SourceQuotaCircuit,
     rate_limiter_for,
 )
-from .refresh_attribution import (attribute_catalogue_marker,
-                                  attribute_refresh_run, attribute_sync_runs,
-                                  refreshes_for_marker)
+from .refresh_attribution import attribute_refresh_run, attribute_sync_runs
+from .catalogue_work import SourceGuard, tick
 from .streaming_api import UpstreamTitleNotFound
 from .title_availability_cache import (
     departures_for_titles,
@@ -819,6 +816,7 @@ class CatalogueSourceSummary:
     skipped: int = 0
     unresolved: int = 0
     error: str = ""
+    no_fetch: bool = False
     started_at: str = ""
     duration_seconds: float = 0.0
     reason: str = ""
@@ -1073,8 +1071,12 @@ def _default_catalogue_runner(
     return service.refresh_catalogue()
 
 
+class CatalogueBusy(Exception):
+    """The coordinator explicitly declined before attempting any partition."""
+
+
 def _justwatch_catalogue_runner(
-    slug, source, refresh_service, availability_refreshes=()
+    slug, source, refresh_service, availability_refreshes=(), guard=None
 ):
     """JustWatch's catalogue work goes through its P8 partition coordinator.
 
@@ -1152,12 +1154,12 @@ def _justwatch_catalogue_runner(
         max_partitions=None,
         content_type=ContentType.MOVIE,
         availability_refreshes=availability_refreshes,
+        guard=guard,
     )
     if summary.get("locked"):
-        return RefreshResult(
-            discovered=0, processed=0, created=0, updated=0, skipped=0,
-            unresolved=0,
-        )
+        if summary.get('attempted') == 0 and not summary.get('results'):
+            raise CatalogueBusy('JustWatch coordinator locked')
+        raise SourceFetchError('uncertain JustWatch contention')
     results = summary.get("results") or []
     failed = [r for r in results if r.get("status") == STATUS_FAILED]
     if failed:
@@ -1193,13 +1195,6 @@ CATALOGUE_RUNNERS = {
 }
 
 
-def _release_source_lock_safely(slug: str) -> None:
-    try:
-        _release_source_lock(slug)
-    except Exception:
-        logger.exception("catalogue_refresh_unlock_failed source=%s", slug)
-
-
 def _refresh_one_source(
     slug: str,
     source,
@@ -1207,6 +1202,7 @@ def _refresh_one_source(
     availability_refreshes=(),
     max_contents: Optional[int] = None,
     max_http_requests: Optional[int] = None,
+    guard=None,
 ) -> CatalogueSourceSummary:
     """Refresh one source's catalogue, isolated from every other source.
 
@@ -1223,7 +1219,11 @@ def _refresh_one_source(
     result = CatalogueSourceSummary(source=slug, started_at=started_at.isoformat())
     t0 = time.monotonic()
 
-    if not _try_source_lock(slug):
+    if guard is None:
+        with SourceGuard(slug) as standalone:
+            return _refresh_one_source(slug, source, refresh_service, availability_refreshes,
+                                       max_contents, max_http_requests, standalone)
+    if not guard.acquired:
         result.status = "locked"
         logger.warning(
             "catalogue_refresh_skipped source=%s reason=already_running "
@@ -1232,17 +1232,11 @@ def _refresh_one_source(
         )
         return result
 
-    try:
-        with transaction.atomic():
-            run = RefreshRun.objects.create(service=slug, started_at=started_at)
-            # Diagnostic only. ``availability_refreshes`` is the set the claimed marker
-            # represents (it coalesces, so there is no single parent), and is empty for
-            # standalone work - an operator command or a scheduled sync.
-            if availability_refreshes:
-                attribute_refresh_run(run, availability_refreshes)
-    except BaseException:
-        _release_source_lock_safely(slug)
-        raise
+    with transaction.atomic():
+        run = RefreshRun.objects.create(service=slug, started_at=started_at)
+        if availability_refreshes and guard.heartbeat is None:
+            attribute_refresh_run(run, availability_refreshes)
+    guard.audit_id = run.pk
     try:
         if slug == "rai_play":
             # A fixture-only run injects a fake transport (a ``requester``) and
@@ -1298,8 +1292,10 @@ def _refresh_one_source(
             result.started_at,
         )
         runner = CATALOGUE_RUNNERS.get(slug, _default_catalogue_runner)
+        guard.before_fetch()
         refresh_result = runner(
-            slug, source, refresh_service, availability_refreshes
+            slug, source, refresh_service, availability_refreshes,
+            **({'guard': guard} if slug == 'justwatch' else {}),
         )
         if availability_refreshes:
             # The first-party collectors' SyncRuns are produced inside the
@@ -1311,6 +1307,13 @@ def _refresh_one_source(
                 getattr(refresh_result, "sync_runs", ()) or (),
                 availability_refreshes,
             )
+    except CatalogueBusy as exc:
+        run.error = str(exc)
+        run.finished_at = timezone.now()
+        run.save()
+        result.status = 'locked'
+        result.no_fetch = True
+        return result
     except RaiPlayConfigurationError as exc:
         # No finite budget configured. This is an operator setup error, not a
         # source fault and not a budget that ran out mid-walk, so it gets its
@@ -1415,10 +1418,6 @@ def _refresh_one_source(
             result.requests_attempted, result.requests_limit,
         )
         return result
-    finally:
-        # Always release, on success, failure, or an unexpected record-time
-        # error, so a crashed run can never wedge the source's schedule.
-        _release_source_lock_safely(slug)
 
 
 def process_catalogue_refresh(
@@ -1427,6 +1426,7 @@ def process_catalogue_refresh(
     availability_refreshes=(),
     max_contents: Optional[int] = None,
     max_http_requests: Optional[int] = None,
+    guard=None,
 ) -> dict:
     """Refresh whole catalogues for catalogue-capable sources.
 
@@ -1479,6 +1479,7 @@ def process_catalogue_refresh(
                 availability_refreshes,
                 max_contents=max_contents,
                 max_http_requests=max_http_requests,
+                guard=guard,
             )
         )
 
@@ -1509,117 +1510,11 @@ def process_catalogue_refresh(
     return summary.to_dict()
 
 
-def _settle_catalogue_marker(marker, sources, failed, refreshes) -> Optional[str]:
-    """Settle ``marker`` for what ran; hand later sources to a new marker.
+def process_pending_catalogue_refresh():
+    """Drain one ordered scan of pending or expired source work."""
 
-    ``sources`` and ``refreshes`` are the worker's snapshot. Returns the saved
-    status, or ``None``, changing nothing, when another worker settled the
-    marker first and so handed over whatever was outside its own snapshot.
-    """
-    with transaction.atomic():
-        current = (
-            CatalogueRefreshRequest.objects.select_for_update()
-            .filter(pk=marker.pk, status=CatalogueRefreshStatus.PENDING)
-            .first()
-        )
-        if current is None:
-            return None
-        late_sources = sorted(set(current.sources) - set(sources))
-        current.sources = sources
-        current.completed_at = timezone.now()
-        current.status = (
-            CatalogueRefreshStatus.FAILED if failed else CatalogueRefreshStatus.DONE
-        )
-        current.last_error = ", ".join(failed)
-        current.save(
-            update_fields=["sources", "status", "completed_at", "last_error"]
-        )
-        if late_sources:
-            # Only after the save above: one pending marker may exist at a time.
-            successor = CatalogueRefreshRequest.objects.create(sources=late_sources)
-            # A link does not say which source was asked for, so late requesters
-            # belong to both markers: crediting one too many loses nobody.
-            attribute_catalogue_marker(
-                successor,
-                [
-                    link.availability_refresh
-                    for link in current.refresh_links.exclude(
-                        availability_refresh__in=refreshes
-                    ).select_related("availability_refresh")
-                ],
-            )
-    return current.status
+    def run(source, guard, snapshot):
+        return process_catalogue_refresh(source_slug=source, guard=guard,
+                                         availability_refreshes=snapshot)
 
-
-def process_pending_catalogue_refresh() -> Optional[dict]:
-    """Run the queued catalogue-sync marker, if any (refresh worker tick).
-
-    The counterpart of ``request_catalogue_refresh``: one pending marker =
-    one pass over exactly the sources that read stale when the watchlist's
-    "Refresh all" pressed it, each under its own advisory lock — so an
-    overlapping scheduled cron simply skips that source as ``locked``, which
-    is success by definition (someone else is syncing it right now). Only
-    genuine per-source errors (or usage errors escaping
-    ``process_catalogue_refresh``) fail the marker; it stays consumed either
-    way — a later button press opens a fresh job. Sources added while the
-    marker runs are handed to a new pending marker when it settles.
-
-    Known limits: a repeat request for a source already in the running
-    snapshot is covered by that run, even if that source has just finished.
-    Two workers can still run the same marker; only the first one settles it.
-    A requester already in the snapshot that also asks for a late source is not
-    linked to the new marker. These need a claim state on the marker or a source
-    list on the link.
-
-    Returns the marker's JSON-able summary, or ``None`` when no marker is
-    pending (the common idle tick). Catalogue syncs spend no API budget, so
-    this runs regardless of the daily rate limit.
-    """
-    # The lock makes sources and requesters one consistent snapshot; it is
-    # released before anything is fetched.
-    with transaction.atomic():
-        marker = (
-            CatalogueRefreshRequest.objects.select_for_update()
-            .filter(status=CatalogueRefreshStatus.PENDING)
-            .order_by("requested_at")
-            .first()
-        )
-        if marker is None:
-            return None
-
-        # Read the marker's requesters at claim time. They were recorded when the
-        # work was enqueued, so this is exact rather than inferred - and because the
-        # marker coalesces, the set can legitimately hold several refreshes.
-        marker_refreshes = refreshes_for_marker(marker)
-    sources = list(marker.sources)
-    failed: list[str] = []
-    for slug in sources:
-        try:
-            if marker_refreshes:
-                result = process_catalogue_refresh(
-                    source_slug=slug,
-                    availability_refreshes=marker_refreshes,
-                )
-            else:
-                # Standalone work (operator command, scheduled staleness) keeps
-                # the original call exactly: no parent, no extra keyword.
-                result = process_catalogue_refresh(source_slug=slug)
-            if result.get("errors"):
-                failed.append(slug)
-        except Exception:  # noqa: BLE001 - one broken source must not stop the rest
-            logger.exception("catalogue_marker_source_failed source=%s", slug)
-            failed.append(slug)
-
-    status = _settle_catalogue_marker(marker, sources, failed, marker_refreshes)
-    logger.info(
-        "catalogue_marker_processed sources=%s failed=%s status=%s",
-        ",".join(sources) or "none",
-        ",".join(failed) or "none",
-        status or "settled_by_another_worker",
-    )
-    return {
-        "sources": sources,
-        "failed_sources": failed,
-        "status": status,
-        "settled": status is not None,
-    }
+    return tick(run)

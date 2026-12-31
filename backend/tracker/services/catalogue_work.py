@@ -69,7 +69,8 @@ class SourceGuard:
                     raise RuntimeError('catalogue unlock failed')
                 self.acquired = False
             except BaseException:
-                logger.exception('catalogue unlock failed source=%s', self.source)
+                logging.getLogger('tracker.services.bulk_refresh').exception(
+                    'catalogue_refresh_unlock_failed source=%s', self.source)
                 self.discard()
                 if kind is None:
                     raise

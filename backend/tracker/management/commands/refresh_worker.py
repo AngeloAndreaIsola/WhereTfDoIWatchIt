@@ -195,7 +195,7 @@ class Command(BaseCommand):
                         and not summary.get("skipped_cached", 0)
                     ):
                         sleep_for = RATE_LIMITED_SLEEP
-                # Catalogue marker after the title queue: whole-catalogue
+                # Catalogue work after the title queue: whole-catalogue
                 # syncs spend no API budget, but the title queue always
                 # gets its budgeted drain first.
                 #

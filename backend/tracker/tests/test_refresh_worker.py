@@ -31,7 +31,7 @@ import os
 from unittest.mock import ANY, MagicMock, patch
 
 from django.core.management import call_command
-from django.test import TestCase
+from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
 
 from availability.sources import DEFAULT_SOURCE_SLUG
@@ -39,7 +39,7 @@ from availability.sources import DEFAULT_SOURCE_SLUG
 from tracker.models import (
     ApiCallCounter,
     BlockedReason,
-    CatalogueRefreshRequest,
+    CatalogueSourceWork,
     CatalogueRefreshStatus,
     Movie,
     RefreshPriority,
@@ -485,7 +485,7 @@ class RecentAttemptCooldownTests(TestCase):
         )
 
 
-class RefreshWorkerCommandTests(TestCase):
+class RefreshWorkerCommandTests(TransactionTestCase):
     """``manage.py refresh_worker`` — the long-running loop, tick by tick."""
 
     @patch("tracker.management.commands.refresh_worker.process_refresh_queue")
@@ -532,7 +532,7 @@ class RefreshWorkerCommandTests(TestCase):
         self.assertEqual(out.getvalue().strip(), "")
 
 
-class WorkerCatalogueMarkerTests(TestCase):
+class WorkerCatalogueMarkerTests(TransactionTestCase):
     """The worker drains titles first, then the queued catalogue marker."""
 
     @patch("tracker.management.commands.refresh_worker.process_refresh_queue")
@@ -541,18 +541,17 @@ class WorkerCatalogueMarkerTests(TestCase):
         self, run_catalogue, process_queue
     ):
         process_queue.return_value = None
-        run_catalogue.return_value = {"errors": 0}
+        run_catalogue.return_value = {"results": [{"source": "src_x", "status": "succeeded"}]}
         request_catalogue_refresh(["src_x"])
 
         out = io.StringIO()
         call_command("refresh_worker", "--once", stdout=out)
 
-        run_catalogue.assert_called_once_with(source_slug="src_x")
-        marker = CatalogueRefreshRequest.objects.get()
+        run_catalogue.assert_called_once()
+        marker = CatalogueSourceWork.objects.get()
         self.assertEqual(marker.status, CatalogueRefreshStatus.DONE)
         payload = json.loads(out.getvalue().strip())
-        self.assertEqual(payload["catalogue"]["sources"], ["src_x"])
-        self.assertEqual(payload["catalogue"]["failed_sources"], [])
+        self.assertEqual(payload["catalogue"], [["src_x", "done"]])
 
     @patch("tracker.management.commands.refresh_worker.process_refresh_queue")
     @patch("tracker.services.bulk_refresh.process_catalogue_refresh")
@@ -573,7 +572,7 @@ class WorkerCatalogueMarkerTests(TestCase):
 
         call_command("refresh_worker", "--once", stdout=io.StringIO())
 
-        run_catalogue.assert_called_once_with(source_slug="src_x")
+        run_catalogue.assert_called_once()
 
     @patch("tracker.management.commands.refresh_worker.process_refresh_queue")
     @patch("tracker.management.commands.refresh_worker.process_pending_catalogue_refresh")

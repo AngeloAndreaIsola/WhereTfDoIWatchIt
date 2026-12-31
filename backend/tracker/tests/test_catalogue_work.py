@@ -85,6 +85,19 @@ class WorkerTests(TransactionTestCase):
         self.assertEqual(self.tick(run), [('pbs', 'done')])
         self.assertEqual(self.work.get().attempts, 1)
 
+    def test_failed_collector_links_late_requester(self):
+        from tracker.services import bulk_refresh
+        from tracker.services.refresh_attribution import refreshes_for_refresh_run
+        refresh = AvailabilityRefresh.objects.create()
+
+        def fail(*args, **kwargs):
+            _Task(self.q.enqueue, ['pbs'], refresh).start().finish()
+            raise ValueError('collector failed')
+
+        with patch.object(bulk_refresh, '_default_catalogue_runner', fail):
+            self.assertEqual(bulk_refresh.process_pending_catalogue_refresh(), [('pbs', 'failed')])
+        self.assertEqual(list(refreshes_for_refresh_run(self.q.RefreshRun.objects.get())), [refresh])
+
     def test_malformed_and_refund(self):
         for result in ([], [{}], [None], [{'source': 'other', 'status': 'succeeded'}],
                        [{'source': 'pbs', 'status': 'disabled'}], success('pbs')['results'] * 2):

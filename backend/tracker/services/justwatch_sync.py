@@ -112,7 +112,7 @@ from tracker.services.refresh_attribution import attribute_sync_runs
 
 # Reused verbatim from the generic catalogue scheduler: same lock, same key, so
 # the two entry points cannot run concurrently for the same source.
-from tracker.services.bulk_refresh import release_source_lock, try_source_lock
+from tracker.services.catalogue_work import SourceGuard
 
 logger = logging.getLogger(__name__)
 
@@ -336,7 +336,7 @@ def refresh_justwatch_partitions(*, partitions=None,
                                 source=None, refresh_service=None,
                                 pages_per_partition=1,
                                 year_start=None, year_end=None,
-                                year_window=None, availability_refreshes=()):
+                                 year_window=None, availability_refreshes=(), guard=None):
     """Walk JustWatch catalogue partitions, resuming each from its cursor.
 
     ``max_partitions=None`` means "no further cap": the caller has already
@@ -371,8 +371,15 @@ def refresh_justwatch_partitions(*, partitions=None,
     # coordinators and drop one partition's progress. The lock is per source
     # slug, so different sources never block one another, and it is released in
     # a ``finally`` (and automatically if the connection dies).
-    owns_lock = try_source_lock(source.slug)
-    if not owns_lock:
+    if guard is None:
+        with SourceGuard(source.slug) as standalone:
+            return refresh_justwatch_partitions(
+                partitions=partitions, max_partitions=max_partitions, content_type=content_type,
+                source=source, refresh_service=refresh_service, pages_per_partition=pages_per_partition,
+                year_start=year_start, year_end=year_end, year_window=year_window,
+                availability_refreshes=availability_refreshes, guard=standalone,
+            )
+    if not guard.acquired:
         logger.info(
             "justwatch_partitions_locked source=%s "
             "another coordinator is already running; skipping",
@@ -385,21 +392,18 @@ def refresh_justwatch_partitions(*, partitions=None,
             "succeeded_partitions": [], "failed_partitions": [],
             "skipped_partitions": [], "locked": True,
         }
-    try:
-        return _run_partitions(
+    return _run_partitions(
             partitions=partitions, max_partitions=max_partitions,
             content_type=content_type, source=source,
             refresh_service=refresh_service, pages_per_partition=pages_per_partition,
             year_start=year_start, year_end=year_end, year_window=year_window,
-            availability_refreshes=availability_refreshes,
+            availability_refreshes=availability_refreshes, guard=guard,
         )
-    finally:
-        release_source_lock(source.slug)
 
 
 def _run_partitions(*, partitions, max_partitions, content_type, source,
                     refresh_service, pages_per_partition, year_start, year_end,
-                    year_window, availability_refreshes=()):
+                    year_window, availability_refreshes=(), guard=None):
     """The walk itself, under the caller's per-source lock."""
     service = refresh_service or AvailabilityRefreshService(source=source)
     cursors = CursorRepository()
@@ -536,6 +540,7 @@ def _run_partitions(*, partitions, max_partitions, content_type, source,
             }
             if accepts_kwarg(service.refresh_catalogue, "pages"):
                 catalogue_kwargs["pages"] = pages_per_partition
+            guard.before_fetch()
             outcome = service.refresh_catalogue(**catalogue_kwargs)
             if availability_refreshes:
                 # Every partition this walk emitted belongs to the same set of

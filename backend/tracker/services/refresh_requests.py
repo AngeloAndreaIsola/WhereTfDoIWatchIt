@@ -72,8 +72,6 @@ from availability.sources.base import (
 
 from ..models import (
     AvailabilityRefresh,
-    CatalogueRefreshRequest,
-    CatalogueRefreshStatus,
     Movie,
     BlockedReason,
     RefreshPriority,
@@ -92,8 +90,8 @@ from .bulk_refresh import (
     title_level_source_slugs,
 )
 from .preferences import resolve_source_country
-from .refresh_attribution import (attribute_catalogue_marker,
-                                  attribute_refresh_run)
+from .refresh_attribution import attribute_refresh_run
+from .catalogue_work import enqueue
 from .rate_limit import (
     RateLimitExceeded,
     RateLimiter,
@@ -123,10 +121,6 @@ logger = logging.getLogger(__name__)
 # A request is retried at most this many times before it is marked failed
 # and left alone (a later event may legitimately open a fresh request).
 MAX_ATTEMPTS = 3
-
-# How often one catalogue request looks for the pending marker again after
-# losing the insert to another request.
-CATALOGUE_ENQUEUE_ATTEMPTS = 5
 
 # How many *executable* pending requests one drain reads as candidates, in
 # priority order. Bounded on purpose: Refresh All fans out one request per
@@ -735,58 +729,9 @@ def request_import_refresh(
 
 def request_catalogue_refresh(
     sources, *, availability_refresh=None
-) -> CatalogueRefreshRequest:
-    """Queue the worker's catalogue-sync job (enqueue side, local-only).
-
-    Counterpart of the per-title queue for sources that sync their *whole*
-    catalogue: the watchlist's "Refresh all" calls this with the slugs that
-    currently read stale (``bulk_refresh.stale_catalogue_sources``), and the
-    refresh worker runs them via
-    ``bulk_refresh.process_pending_catalogue_refresh`` after draining its
-    title queue — catalogue syncs spend no API budget.
-
-    Idempotent: repeated clicks collapse into the one pending marker (partial
-    unique constraint), merging newly stale slugs into it instead of
-    stacking jobs.
-
-    ``availability_refresh`` records who asked. Because the marker coalesces,
-    that is a set rather than one owner: a second refresh requesting the same
-    source while the marker is still pending *adds* a link and the marker then
-    legitimately represents both. Omitting it (an operator command, scheduled
-    staleness) leaves the marker unattributed, which is the honest outcome.
-    """
-    wanted = sorted(set(sources))
-    for _ in range(CATALOGUE_ENQUEUE_ATTEMPTS):
-        with transaction.atomic():
-            marker = (
-                CatalogueRefreshRequest.objects.select_for_update()
-                .filter(status=CatalogueRefreshStatus.PENDING)
-                .first()
-            )
-            if marker is None:
-                try:
-                    with transaction.atomic():
-                        marker = CatalogueRefreshRequest.objects.create(sources=wanted)
-                except IntegrityError as exc:
-                    if getattr(exc.__cause__, "diag", None) is None or (
-                        exc.__cause__.diag.constraint_name != "uniq_cataloguerefreshrequest_pending"
-                    ):
-                        raise
-                    # Another request won the insert. Look again rather than
-                    # assume its marker is still pending.
-                    continue
-            else:
-                merged = sorted(set(marker.sources) | set(wanted))
-                if merged != marker.sources:
-                    marker.sources = merged
-                    marker.save(update_fields=["sources"])
-            if availability_refresh is not None:
-                attribute_catalogue_marker(marker, [availability_refresh])
-            return marker
-    raise RuntimeError(
-        "catalogue refresh request not queued: the pending marker kept changing "
-        f"during {CATALOGUE_ENQUEUE_ATTEMPTS} attempts"
-    )
+):
+    """Join or enqueue each source, retaining exact requester membership."""
+    return enqueue(sources, availability_refresh)
 
 
 def resolve_request_source(request) -> str:
