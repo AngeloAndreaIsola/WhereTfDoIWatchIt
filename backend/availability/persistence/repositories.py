@@ -433,7 +433,7 @@ class OfferRepository:
             'last_seen', 'observed_at', 'currently_available', 'provider__slug',
             'country__code', 'source__slug', 'source__configuration',
             'sync_run__mode', 'sync_run__status',
-        ).iterator():
+        ):
             yield SimpleNamespace(
                 provider=SimpleNamespace(slug=values.pop('provider__slug')),
                 country=SimpleNamespace(code=values.pop('country__code')),
