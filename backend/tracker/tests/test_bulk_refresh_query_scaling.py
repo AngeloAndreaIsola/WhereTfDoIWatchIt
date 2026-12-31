@@ -2,14 +2,20 @@
 import os
 import re
 from collections import Counter, deque
+from datetime import timedelta
 from unittest.mock import MagicMock, patch
 
 from django.db import connection, transaction
 from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
 
 from availability.models import Offer, Source
-from tracker.models import Movie, MovieIdentityRevision, WatchlistItem
+from availability.sources import DEFAULT_SOURCE_SLUG
+from tracker.models import (
+    Movie, MovieIdentityRevision, RefreshRequest, RefreshRequestOutcome,
+    RefreshRequestStatus, WatchlistItem,
+)
 from tracker.services import bulk_refresh as bulk, source_policy
 from tracker.tests.availability_factories import local_offer
 
@@ -47,6 +53,7 @@ class BulkRefreshScalingTests(TestCase):
         with (
             patch.dict(os.environ, {source_policy.LADDER_ENV_VAR: str(int(gate))}),
             patch.object(bulk, "resolve_source_country", return_value="NL"),
+            patch.object(bulk.AvailabilityRefreshService, "refresh_content") as other_fetch,
             patch.object(connection, "queries_log", deque()),
             CaptureQueriesContext(connection) as queries,
         ):
@@ -58,6 +65,7 @@ class BulkRefreshScalingTests(TestCase):
         self.assertEqual(result["skipped_policy_gated"], size if gate else 0)
         self.assertEqual(result["refreshed"], 0 if gate else size)
         self.assertEqual(service.refresh_content.call_count, 0 if gate else size)
+        other_fetch.assert_not_called()
         return sum(counts.values())
 
     def test_sweep_query_growth(self):
@@ -72,4 +80,38 @@ class BulkRefreshScalingTests(TestCase):
         print(SIZES, profiles)
         for gate, (small, large) in profiles.items():
             with self.subTest(gate=gate):
-                self.assertLessEqual(large - small, (SIZES[1] - SIZES[0]) * (41 if gate else 42))
+                self.assertLessEqual(large - small, (SIZES[1] - SIZES[0]) * (38 if gate else 39))
+
+    def test_mixed_sweep_decisions(self):
+        fresh, stale, unseen, negative, unowned = movies = [
+            Movie.objects.create(tmdb_id=i, title=str(i)) for i in range(101, 106)
+        ]
+        series = Movie.objects.create(tmdb_id=unseen.tmdb_id, title="Series", content_type="series")
+        WatchlistItem.objects.bulk_create([
+            WatchlistItem(movie=m, user_id=1) for m in [*movies[:-1], series]
+        ])
+        WatchlistItem.objects.create(movie=unowned, user_id=2)
+        local_offer(fresh, country="NL")
+        old = local_offer(stale, country="NL")
+        Offer.objects.filter(pk=old.pk).update(last_seen=timezone.now() - timedelta(days=30))
+        local_offer(unseen, country="US")
+        local_offer(series, country="NL")
+        RefreshRequest.objects.create(
+            movie=negative, country="NL", source=DEFAULT_SOURCE_SLUG,
+            status=RefreshRequestStatus.DONE, outcome=RefreshRequestOutcome.TITLE_NOT_FOUND,
+        )
+        limiter = MagicMock()
+        limiter.remaining.return_value = 10
+        with (
+            patch.dict(os.environ, {source_policy.LADDER_ENV_VAR: "0"}),
+            patch.object(bulk, "resolve_source_country", return_value="NL"),
+            patch.object(bulk.AvailabilityRefreshService, "refresh_content") as fetch,
+        ):
+            result = bulk.process_watchlist_refresh(budget=10, limiter=limiter, content_types=("movie",))
+        self.assertEqual([
+            (call.args[0].tmdb_id, call.args[0].content_type, call.kwargs["country"])
+            for call in fetch.call_args_list
+        ], [(103, "movie", "NL"), (102, "movie", "NL")])
+        self.assertEqual(result["skipped_cached"], 1)
+        self.assertEqual(result["skipped_upstream_missing"], 1)
+        self.assertEqual(result["remaining_budget"], 8)
