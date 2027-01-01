@@ -13,6 +13,7 @@ import { WhyCantIWatchModal, ExcludedOffer } from "@/components/WhyCantIWatchMod
 import { Pagination } from "@/components/Pagination";
 import { formatLastSeen } from "@/lib/time";
 import WatchlistRefreshButton from "@/components/WatchlistRefreshButton";
+import WatchlistUpdates from "@/components/watchlist/WatchlistUpdates";
 import AvailabilityStatusPanel from "@/components/AvailabilityStatusPanel";
 import LeavingSoonSection from "@/components/LeavingSoonSection";
 import {
@@ -519,9 +520,10 @@ export default function WatchlistPage() {
   return (
     <div className="max-w-4xl mx-auto px-4 py-8 space-y-6">
       <div>
-        <h1 className="text-2xl font-bold text-gray-900 dark:text-gray-100">
-          Wishlist / Watchlist
-        </h1>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-gray-900 dark:text-gray-100">
+          <h1 className="text-2xl font-bold">Wishlist / Watchlist</h1>
+          <WatchlistUpdates />
+        </div>
         <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
           All titles you want to watch. Unavailable items are greyed out with
           explanations.

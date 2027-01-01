@@ -61,6 +61,9 @@ creates no `AvailabilityRefresh`: there is no watchlist batch or title scope to 
 | `GET` | `/api/preferences/` | Read user streaming preferences. |
 | `PUT` | `/api/preferences/` | Update user streaming preferences. |
 | `GET` | `/api/watchlist/` | List user watchlist items. |
+| `GET` | `/api/watchlist/updates/` | List first-seen messages and count unread messages. |
+| `PATCH` | `/api/watchlist/updates/<id>/` | Mark one message read or unread, or dismiss it. |
+| `POST` | `/api/watchlist/updates/read-all/` | Mark all visible messages read. |
 | `POST` | `/api/watchlist/` | Upload and parse Letterboxd CSV watchlist file. |
 | `POST` | `/api/watchlist/resolve/` | Resolve selected ambiguous/confirmed movies into watchlist. |
 | `POST` | `/api/importers/personal/preview/` | Read a plain text list or dated CSV without looking up titles. |
@@ -351,6 +354,31 @@ CSV errors also include `invalid_header`, `malformed_csv`, `forbidden_char`, `fi
   Inception,2010,https://letterboxd.com/film/inception/,watched
   ```
 - **Notes**: All export endpoints return a valid header-only CSV for empty datasets and are restricted to the current user's data. See `docs/LETTERBOXD_IMPORT.md` §7 for the full backup format description.
+
+---
+
+#### Watchlist updates
+
+All three endpoints use the current viewer. Silent finds and dismissed messages are excluded.
+Removing a watchlist item leaves its message available.
+
+- **`GET /api/watchlist/updates/?page=1`** returns `unread_count` and `count` across all pages,
+  `has_next` and `results` (20 per page, newest `found_at` first, then highest `id`). Pages
+  start at 1. Invalid page numbers return 400; pages past the end have empty results.
+  Reading leaves messages unchanged and uses stored data without contacting providers or
+  scheduling refreshes.
+- **`PATCH /api/watchlist/updates/<id>/`** accepts exactly one of `{"read": true}`,
+  `{"read": false}` or `{"dismissed": true}`. Returns `entry` and the new `unread_count`.
+  Invalid changes return 400. Unknown, hidden and other viewers' message IDs return 404.
+- **`POST /api/watchlist/updates/read-all/`** takes no body and returns `{"unread_count": 0}`
+  after marking unread messages on all pages read.
+
+Each entry includes `id`, `content_type`, `tmdb_id`, `first_checked_at`, `found_at`, `notify`,
+`title`, `poster_path`, `provider_slug`, `provider_name`, `country`, `access_type`, `needs_vpn`,
+`read_at`, `dismissed_at`, `is_read` and `watchable_now`. The title, poster path and offer
+describe the first sighting. `watchable_now` checks current confirmed offers for the returned
+titles with saved viewer settings and no page filters. It can be false even when the message
+still names a service. `read_at` and `dismissed_at` are null until the respective action.
 
 ---
 
