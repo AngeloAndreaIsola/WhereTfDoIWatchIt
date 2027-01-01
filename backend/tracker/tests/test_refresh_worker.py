@@ -56,6 +56,20 @@ from tracker.services.refresh_requests import (
 )
 from tracker.tests.availability_factories import local_offer
 
+RETENTION = "tracker.management.commands.refresh_worker.delete_expired_source_data"
+
+
+class SourceRetentionTickTests(TestCase):
+    """Data kept past its source's limit goes with the title worker."""
+
+    def test_only_the_title_lane_runs_it_and_an_error_does_not_stop_the_tick(self):
+        for lane, calls in (("title", 1), ("both", 1), ("catalogue", 0)):
+            with self.subTest(lane=lane), patch(RETENTION, side_effect=RuntimeError("busy")) as retention, patch(
+                "tracker.management.commands.refresh_worker.process_refresh_queue", return_value=None,
+            ) as queue:
+                call_command("refresh_worker", "--once", "--lane", lane, stdout=io.StringIO())
+                self.assertEqual((retention.call_count, queue.call_count), (calls, calls))
+
 
 class ProcessRefreshQueueTests(TestCase):
     """One worker tick: drain pending requests, nothing else."""

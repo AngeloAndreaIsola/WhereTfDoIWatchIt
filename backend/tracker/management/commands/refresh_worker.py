@@ -60,6 +60,8 @@ import time
 from django.core.management.base import BaseCommand
 from django.db import connections
 
+from availability.services.retention import delete_expired_source_data
+
 from ...services.bulk_refresh import process_daily_watchlist_refresh, process_pending_catalogue_refresh
 from ...services.refresh_lifecycle import (
     AvailabilityRefreshLifecycle,
@@ -82,6 +84,10 @@ LANE_TITLE = "title"
 LANE_CATALOGUE = "catalogue"
 LANE_BOTH = "both"
 LANE_CHOICES = (LANE_BOTH, LANE_TITLE, LANE_CATALOGUE)
+
+
+#: How often the title worker deletes data kept past its source's limit.
+RETENTION_INTERVAL = 3600
 
 
 class Command(BaseCommand):
@@ -135,7 +141,14 @@ class Command(BaseCommand):
         # drain resolves that source's budget from the registry, so a single
         # limiter here would re-impose one shared quota on all sources.
 
+        next_retention = time.monotonic()
         while True:
+            if runs_title and time.monotonic() >= next_retention:
+                next_retention = time.monotonic() + RETENTION_INTERVAL
+                try:
+                    delete_expired_source_data()
+                except Exception:  # must not stop the refresh worker
+                    logger.exception("source_retention_failed")
             sleep_for = interval
             run = None
             try:

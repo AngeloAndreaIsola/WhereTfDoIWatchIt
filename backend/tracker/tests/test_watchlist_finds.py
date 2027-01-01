@@ -143,7 +143,8 @@ class WorkerFindTests(TestCase):
         call_command("refresh_worker", "--once", "--lane", lane, stdout=StringIO())
 
     def test_idle_round_does_not_check(self):
-        with self.assertNumQueries(0):
+        # The hourly source clean-up has its own test and its own queries.
+        with patch(WORKER + ".delete_expired_source_data"), self.assertNumQueries(0):
             self.tick()
             self.summary["rate_limited"] = True
             self.catalogue.return_value = [("source", status) for status in ("lost", "refunded", "unknown")]

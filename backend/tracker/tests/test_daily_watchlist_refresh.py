@@ -41,7 +41,7 @@ class DailyWatchlistTests(TransactionTestCase):
         self.assertEqual(settings.WATCHLIST_DAILY_REFRESH_TITLES, 0)
         with patch(WORKER + ".claim_active_run", return_value=None), patch(
             WORKER + ".process_refresh_queue", return_value=None
-        ), self.assertNumQueries(0):
+        ), patch(WORKER + ".delete_expired_source_data"), self.assertNumQueries(0):
             tick()
 
     def test_setting_bounds(self):

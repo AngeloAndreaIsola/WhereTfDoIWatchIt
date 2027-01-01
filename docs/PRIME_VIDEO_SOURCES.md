@@ -119,7 +119,8 @@ Each one is a separate change that needs approval.
    owner approved this on 1 January 2027. Paid offers are stored and shown apart, never as
    included, and only for countries somebody has selected. Existing offers fill in as the daily refresh reaches them. The exact hour of
    the end date still needs checking against a real answer.
-2. **Recognise Watchmode's providers by id**, and log unknown ones as a visible count.
+2. **Done: recognise Watchmode's providers by id**, and log unknown ones as a visible count.
+   Its data is now deleted after 28 days; see `docs/CRON.md`.
 3. **Do not show "free" for a film that is not released yet.**
 4. **Check about ten titles by hand in Prime Video** on the same day as a refresh. This is the
    only step that would measure accuracy.
