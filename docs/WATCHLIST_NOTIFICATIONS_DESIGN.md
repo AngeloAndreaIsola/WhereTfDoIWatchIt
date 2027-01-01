@@ -1,245 +1,170 @@
-# When a watchlist title becomes watchable (#147)
+# Watchlist notifications: design
 
-## 1. What deserves a notification?
+**Status:** proposal for issue #147. Nothing here is built.
+**Checked against:** the code of 1 January 2027, and the owner's own data (numbers only).
 
-Send one entry when a title the owner still wants goes from **confirmed out** to
-**verified in** across all the owner's reachable services and countries combined.
-Say “We found this included on … at …”. We know when we saw it, not its release date.
-The rules below are proposed for `5d7aaa1`. All backend paths are relative to `backend/`.
+When a title on your watchlist turns up on a service you can use, the app tells you once:
+"First seen on Netflix on 31 Dec". The message appears inside the app. There is no e-mail,
+no push message and no new outside request.
 
-Use `(user_id, content_type, tmdb_id)`. Collapse duplicate watchlist sources, exclude
-quarantined titles and check membership again when saving (`tracker/views.py:1464–1476`,
-`tracker/models.py:782–791`). A movie and series can share a number. Only consider
-whole-title observations with no season or episode. A new season alone stays silent;
-series and season offers are separate (`availability/sources/streaming_availability.py:63–78`).
+Paths are relative to `backend/tracker/` unless they say otherwise.
 
-**Verified in.** At one time `now`, use `get_title_offer_evidence`, `build_user_access`
-and `evaluate_watchability` as in `tracker/services/filtering.py:304–318,354–376`.
-Use the owner's saved settings, without page filters. Require an accessible current
-offer and the matching `watchable_here` or `watchable_vpn` verdict. Respect package,
-language and territorial rules. Included subscriptions, owned add-ons, free and ad-supported
-offers can qualify. Rent, buy and unknown access never qualify. Prefer local to VPN;
-accept VPN alone only when enabled and reachable under the candidate-country rule.
-Label it “VPN required” (`tracker/services/access.py:816–835,865–869`,
-`tracker/models.py:751–761`, `frontend/app/watchlist/page.tsx:619–631`).
+## 1. What counts as a find
 
-Match the winning offer's lineage back to a single observation from **this** clean refresh
-by identity, source, variant where present and successful run ID. Require `available_now`,
-`VERIFIED`, no mapping doubt, and a fresh `last_seen` within the source's declared window.
-Skip ambiguous matches. Never borrow another source's timestamp or infer success from
-`currently_available`. See `availability/domain/reconciliation.py:90–116,132–149`,
-`availability/freshness.py:3–15,162`, `tracker/services/availability_reads.py:131–155,218–225`.
-Even a successful targeted aggregator check can be only `SOURCE_REPORTED`
-(`availability/services/reconciliation.py:338–354`). It cannot trigger an entry.
+A find is a watchlist title whose badge says it is watchable for you, here or by VPN. The
+check uses the same function as the watchlist page, `apply_composable_filters`
+(`services/filtering.py:76`), with your saved settings and no page filters. So a message and
+the badge can never disagree, and no rule is written twice.
 
-**Confirmed out** means every previously usable route we tracked has positively ended.
-It makes no claim about services we have never observed. Remember the identities of
-all accessible offers, including alternatives. Require a nonempty set. For each, require
-either a recorded, unambiguous end time now passed on a previously verified offer
-(all renditions ended), or its stored deactivation by a fresh successful authoritative
-full run covering that source, provider and country. Check the original rows, including
-inactive ones; deactivation sets `sync_run` but preserves the old `last_seen`
-(`availability/persistence/repositories.py:484–505,532–542`). Use run completion for
-the latter's freshness. Missing rows, disputed mappings and uncertain windows cannot
-prove departure. Never infer it from a zero count, a failed request, a missing page,
-a purchase-only result or a change of subscription. An empty title response can even
-mean no match (`availability/sources/watchmode.py:283–298`).
+That answers most questions at once:
 
-Require no accessible offer and no unresolved potentially accessible positive anywhere
-in scope, including stale, reported or unknown evidence. Check raw observations too:
-the badge adapter skips inactive offers (`tracker/services/availability_reads.py:135–145`).
-When uncertain, wait. A stale offer becoming fresh again stays in the same period.
-A second service or a local option after VPN adds a route, never a second entry.
-Once out is recorded, a later clean observation can start another period, even for
-the same provider. A departure and return between checks can be missed.
+- **Subscription, free and free with ads count.** Rent, buy and services you do not have
+  do not.
+- **Only confirmed offers count.** Old offers ("needs recheck") and offers that a source only
+  reported do not make a title watchable, so they give no message.
+- **VPN counts** only if you switched it on. The message then names the country and says that
+  a VPN is needed.
+- **Films and series stay apart**, because the key is the TMDb number plus the type.
+- **A new season gives no message.** The check looks at whole titles.
 
-**First discovery.** A first subscription match would be useful after a manual add.
-But it could have been there for years, and an import could fill the inbox. Under
-#147's confirmed-change rule, record the first positive silently, even after repeated
-unknown results. The watchlist badge already shows the find. This also means a title
-with no previous positive and only empty searches may never alert. Prefer that cost
-to treating incomplete coverage as proof of absence.
+The wording says when the app saw the title. It never says that the title is new there.
 
-## 2. Remember the transition and publish it safely
+## 2. When a find gives a message
 
-Comparing before and after inside the offer transaction would roll back neatly, but
-the “before” picture may already be stale. Worse, title publication holds a Movie lock
-through the writes, while catalogue discovery, mapping and explicit withdrawals can
-commit before the offer transaction. Runs start separately; offers, prices, success
-and authoritative deactivation commit together. The catalogue checkpoint follows and
-can fail independently (`availability/services/refresh.py:462–482,841–885,897–914,977–997,1019–1049,1075–1082`).
-Taking Movie locks from a catalogue offer writer would reverse the order in
-`docs/MAPPING_LOCK_ORDER_DESIGN.md:8–16`.
+The app remembers each watchlist title in one row. At each check:
 
-A stored “last told” flag per title and country survives restarts but would make a
-second country look new. It also loses the distinction between never checked, silently
-seen and genuinely gone. A separate check after commit sees published data and avoids
-those locks, but alone cannot remember yesterday or prevent duplicate alerts.
+| Situation | What happens |
+|---|---|
+| The title has no row yet | A row is made. If the title is watchable now, that is recorded silently. |
+| It has a row without a find, and is now watchable | The find is recorded, with a message if the quiet period is over. Otherwise it stays silent for good. |
+| A find was already recorded | Nothing, ever again. |
 
-**Recommendation:** run that separate check with one small, durable record per title.
-Use one additive migration with two empty tables, no backfill or new job:
+**Quiet period.** A title you add by hand stays quiet for one day, because you are looking at
+it at that moment. A title that came from an import stays quiet for 14 days. The owner approved
+this on 1 January 2027. Without an end to that period the feature would be useless here: 190 of
+the 195 titles came from one import in October.
 
-* `WatchlistAvailabilityState` is unique on `(user_id, content_type, tmdb_id)`.
-  Store the membership ID and identity revision, a fingerprint of access settings,
-  phase (`unknown`, `in`, `out`), the route identities and verified end times in JSON,
-  `out_at` and a monotonically increasing `period` starting at zero. Keep the counter
-  across resets. Never store whole source payloads.
-* `WatchlistNotification` is unique on `(user_id, content_type, tmdb_id, period)`.
-  Give it a primary key, title and optional poster path, provider slug and name,
-  country, access type, VPN flag, offer identity, source, run ID, `observed_at`,
-  `created_at`, nullable `read_at` and `dismissed_at`. Snapshot these values so
-  removing a watchlist row or changing a mapping cannot rewrite or cascade away history.
-  Index `(user_id, dismissed_at, read_at)`. Both owner columns follow the integer
-  convention in `tracker/models.py:747–748,782–786`. Use the membership owner for
-  generation and `viewer_id(request)` for reads and actions (`tracker/views.py:1466`).
+`WatchlistItem` already holds what is needed: `added_at`, and `source` (`models.py:782`). Only
+`manual` means added by hand. Every other value is treated as an import, including
+`letterboxd_resolved` and `personal_import`, and any source added later. If one title has
+several watchlist rows, the oldest `added_at` counts, with the source of that row.
 
-**What starts a check.** Pass immutable evidence through the existing call, without
-changing snapshot semantics. A successful `SyncRun` alone cannot certify completeness
-(`availability/models.py:295–320`, `availability/sources/justwatch.py:408–420`).
-Add an in-memory `notification_read_complete` flag, false by default. For the existing
-single-response Streaming Availability lookup, set it only for a fully parsed title
-response with valid structure and no malformed or dropped data, including seasons.
-Intentional rent/buy filtering is fine. Check before the parser discards invalid entries
-(`tracker/services/streaming_api.py:288–318,321–339,374–391`). This proves the read
-finished, never that the provider lists every service. Silent upstream omissions remain
-unverified. Do not promote other targeted sources by guessing from HTTP success.
+**One message per title, ever.** The row belongs to the title, not to the watchlist entry. So
+removing a title and adding it again cannot repeat a message.
 
-For catalogues require the existing `may_deactivate` gate (authoritative, complete,
-non-incremental, capable source; `availability/services/refresh.py:921–929`). This
-deliberately excludes page-based collectors even for additions. For either path reject
-skips, unresolved rows, errors, incomplete reads and unsuccessful runs. Carry the flag,
-fetch start time and successful run IDs on `RefreshResult` (`availability/services/refresh.py:153–166,1090–1106`).
-No eligible input means no transition. A source that cannot prove completeness may
-contribute to the badge or block a departure, but cannot announce a return.
+**No flood.** The first check after the update makes all rows silently. If a later check finds
+many titles at once, each gets its own row, but the page groups the messages by day: "12
+titles first seen on 31 Dec". The badge counts the titles.
 
-* For titles, register `transaction.on_commit` after successful owned settlement in
-  `record_title_completion`, including its no-cache branch. Publication alone precedes
-  settlement (`availability/services/refresh.py:269–285`, `tracker/services/title_availability_cache.py:382–401`).
-  Pass the typed title, revision and proof. Include clean empty reads for checking
-  previously recorded expiry only. Do not hook recovery writes or failed attempts.
-* For catalogues register after `_persist_catalogue` returns, before cursor handling.
-  Intersect the owner's current watchlist in SQL with offer rows referencing the
-  successful run IDs, matching type and ID, including deactivations. Restrict to whole
-  titles, deduplicate and iterate in chunks. No per-catalogue-title callbacks, no scan
-  of inbox history. Thousands of unrelated additions produce zero candidates and writes.
+## 3. Where the check runs
 
-**One transaction per candidate.** Run outside the refresh locks. Take Movie first
-using `locked_watchlist_memberships` (`tracker/services/membership.py:19–23`), then
-lock the owner's matching membership rows in primary-key order. Reject a missing,
-quarantined, relinked or newly added title (membership or revision newer than fetch
-start). Lock or create the state under that Movie lock. Read availability without
-locking or modifying provider content, candidates, mappings or offers. No callback
-holds two Movie locks. Keep provider deletion's existing barrier policy intact
-(`docs/MAPPING_LOCK_ORDER_DESIGN.md:10–16`, `availability/services/refresh.py:841–850`).
+The background workers already run a loop (`management/commands/refresh_worker.py:138`). After
+a round that settled title requests or catalogue work, the worker runs one check for the whole
+watchlist. Nothing is added to the code that saves offers.
 
-1. Recompute from the database after locking. Use `build_preference` and fingerprint
-   the effective countries, VPN, language rules, subscription modes and package choices
-   (`tracker/services/preferences.py:96–115`, `tracker/services/access.py:298–330`).
-   Recheck those inputs and offer identities, windows and run IDs before writing.
-   Skip inconsistent reads. A later commit can still change today's verdict.
-2. Installation and first startup do nothing, even on a populated database. There is
-   no replay. On the first eligible check per title, or after membership, revision or
-   settings change, silently baseline as `in` with verified routes, `out` with proven
-   departures, otherwise `unknown`. To seed `out`, require a stored successful full
-   deactivation of a previously seen route that would qualify under today's settings.
-   Re-evaluate the historical provider, territory, access and language fields for that
-   test only. Apply all section 1 exclusions, set `out_at` to the check time and
-   retain the departure proof. If those fields cannot establish eligibility, stay
-   `unknown`. A first clean check that itself deactivates the last route can seed
-   `out` this way. An empty result with no such history cannot.
-   This first check writes only private state. Never create an inbox row from it.
-3. While `in`, merge verified routes and retain earlier ones until their ends are
-   proven. Only confirmed loss of the last route sets `out` and `out_at = now`.
-   Uncertainty leaves the phase unchanged. From `unknown`, enter `in` silently.
-4. From `out`, require a clean winner whose fetch started and observation occurred
-   after `out_at`. Require that the new offer was absent at departure or had a proven
-   end then. If the current winner comes from another run, silently baseline again.
-   Otherwise increment `period`, insert the snapshot and set `in` together. An older
-   callback cannot claim a newer run. Reading or dismissing never changes this state.
+This is possible because the check is cheap. For the owner's 195 titles it took 0.5 seconds.
+Hooks inside the refresh would save little and would have to respect the order in which rows
+are locked (`docs/MAPPING_LOCK_ORDER_DESIGN.md`).
 
-For example, the first check sees an included movie and stores its verified end time.
-A clean check after that date sees the closed window and no other route. It records
-`out`. Tomorrow's clean response includes the movie again, so the inbox gets one
-entry. If tomorrow's check is the first since expiry and overwrites that end time,
-skip the alert. Without an intervening confirmed loss we cannot rule out an extension.
+- **Lost check.** If the worker stops before the check, the next round finds the same titles.
+  Nothing is lost, because the check compares the stored state and not a change.
+- **Two workers at once.** The title worker and the catalogue worker can check at the same
+  time. Before writing, a check locks the affected rows in the order of their primary key and
+  looks again whether a find was recorded. New rows are inserted with `ignore_conflicts`. So
+  one find gives one message.
+- **Errors.** A failing check is logged and never stops the worker or changes a refresh.
+- **An offer read outside the workers**, such as the manual JustWatch command, is noticed at
+  the next worker round that did some work. That delay is acceptable.
+- **No locks on films or offers.** The check only reads those tables. A title can therefore
+  change in between; the next check uses the new state.
 
-Two checks racing for the same title serialize on Movie. The second sees `in`;
-the unique key also guards the insert. A rollback saves neither change. Log callback
-errors and continue without failing publication or cursor advancement. A crash after
-publication can lose the check. The next eligible refresh recomputes from stored facts;
-a short change may be lost. There is no durable delivery promise or new schedule.
+## 4. What is stored
 
-## 3. Inbox, delivery plan and owner decisions
+One new table, `WatchlistFind`, and one migration that creates it empty.
 
-Put an “Updates (3)” button beside the watchlist heading. Open a small list there.
-Follow the existing `/api/watchlist/` route family (`tracker/urls.py:45–48`,
-`frontend/app/watchlist/page.tsx:329`). Refresh the count on page load, opening
-the list and after actions. Opening does not mark anything read. No polling.
+| Field | Meaning |
+|---|---|
+| `user_id`, `content_type`, `tmdb_id` | The title. Together unique. |
+| `first_checked_at` | When the row was made. |
+| `found_at` | When it was first seen watchable, or empty. |
+| `notify` | Whether this find gives a message. |
+| `title`, `poster_path` | As shown at that moment, so that the message stays readable. |
+| `provider_slug`, `provider_name`, `country`, `access_type`, `needs_vpn` | Where it was found. |
+| `read_at`, `dismissed_at` | Empty until you act. |
 
-* `GET /api/watchlist/notifications/?before=<id>` returns `unread_count`, `results`
-  and `next_before`. Return 20 undismissed entries in descending ID order. Count all
-  undismissed unread entries, independent of page. Return snapshot fields, ID, read
-  status, typed link and `current_status`. Omit internal owner and evidence keys.
-* `PATCH /api/watchlist/notifications/<id>/` accepts exactly one of `{"read":true}`,
-  `{"read":false}` or `{"dismiss":true}`. Set timestamps only on change. Dismissal
-  hides the row permanently; retries succeed. Return the new count and item state.
-  Reject invalid payloads with 400 and missing or other-owner IDs with 404. Scope
-  every query by the server's viewer. Never accept an owner from the browser.
+An index on `user_id`, `notify` and `dismissed_at` serves the list. The details come from
+`best_offer` of the verdict (`services/watchability.py:221`). Nothing refers to the offer row
+itself, because offers can be removed.
 
-Show the poster if known, title, provider, country, access, VPN requirement and local
-observation time. Link to `/movie/<tmdb_id>` or `/tv/<tmdb_id>` as in
-`frontend/app/watchlist/page.tsx:644–648`. Offer “Mark read”, “Mark unread” and
-“Dismiss”. Keep the entry on action failure and offer retry. Batch current evidence
-for this page only. Show “Still available”, “Available elsewhere now”, “No longer
-available to you” for confirmed loss, or “Last seen then; needs recheck” for uncertain
-or missing evidence. Always retain the original dated wording. Reads never refresh
-providers (`tracker/services/availability_reads.py:1–12`) or change viewing history.
+## 5. What you see
 
-**Build in three pull requests.** All names below for new functions and tests are
-proposals. Use stored fixtures and fake responses only.
+A button "Updates (3)" stands next to the watchlist heading. The number counts unread messages.
+It opens a list, newest first, grouped by day. Each entry shows the poster, title, service,
+country, "VPN needed" where that applies, and how the title stands now: "Watchable now" or "Not
+confirmed now". You can mark it read, dismiss it, or open the title. Opening the list does not
+mark anything read. "Mark all read" is one button.
 
-1. **Storage and decision, disconnected.** Add both models to `tracker/models.py`
-   and `tracker/migrations/0074_watchlist_notifications.py` after
-   `tracker/migrations/0073_display_title_preference.py:4–6`. Add `classify_routes`,
-   `confirmed_out`, `current_status` and `check_title` in
-   `tracker/services/watchlist_notifications.py`. Use the existing badge services
-   and `AvailabilityReconciliationService.reconcile_content`
-   (`availability/services/reconciliation.py:142`) for provenance. In
-   `tracker/tests/test_watchlist_notifications.py` cover
-   `test_existing_database_and_first_find_are_silent`, `test_confirmed_out_then_in`,
-   `test_stale_failed_and_reported_cannot_rearm`, `test_second_route_then_last_exit_and_return`,
-   `test_rent_buy_and_unowned_addon_excluded`, `test_vpn_and_language_match_badge`,
-   `test_movie_series_collision_and_new_season`, `test_settings_relink_and_readd_reset`,
-   `test_insert_failure_rolls_back_period` and `test_two_simultaneous_checks_insert_once`.
-   Use `TransactionTestCase`, separate thread connections closed in `finally`, a
-   barrier before locking, bounded waits and joins, and propagate thread errors.
-2. **Read and manage the empty inbox.** Add `notifications` and `notification_detail`
-   to `tracker/views.py`, routes to `tracker/urls.py`, and `WatchlistUpdates` to
-   `frontend/app/watchlist/page.tsx`. In `tracker/tests/test_notification_api.py` add
-   `test_count_excludes_dismissed_across_pages`, `test_owner_isolation_and_idempotent_patch`,
-   `test_history_survives_removal_and_loss` and `test_reads_never_fetch`. In
-   `frontend/__tests__/watchlist-updates.test.tsx` add `renders typed links and VPN`,
-   `updates count after read unread and dismiss` and `keeps entry on failed action`.
-3. **Enable generation.** In `tracker/services/streaming_api.py` add the clean-read
-   flag to `StreamingResult` and validate in `StreamingAvailabilityClient.get_availability`.
-   Pass it through `StreamingAvailabilitySource.fetch` in
-   `availability/sources/streaming_availability.py` and `SourceFetchResult` in
-   `availability/sources/base.py`. In `availability/services/refresh.py` extend
-   `RefreshResult`, capture start in `_fetch_title` and `refresh_catalogue`, carry
-   proof through `_persist_locked` and register the catalogue callback as above.
-   Register the title callback in `tracker/services/title_availability_cache.py`'s
-   `record_title_completion`. Add `after_title_commit` and `after_catalogue_commit`
-   to `tracker/services/watchlist_notifications.py`. In
-   `tracker/tests/test_notification_refresh.py` add `test_partial_parse_is_silent`,
-   `test_title_waits_for_owned_completion`, `test_rollback_and_failed_runs_are_silent`,
-   `test_partial_catalogue_cannot_create_or_rearm`, `test_catalogue_replay_after_cursor_failure`,
-   `test_thousands_off_list_create_no_state_or_entries`, `test_removed_before_callback`
-   and `test_callback_error_does_not_fail_refresh`.
+| Request | Answer |
+|---|---|
+| `GET /api/watchlist/updates/?page=1` | `unread_count`, `count`, `has_next` and `results` (20 per page). Each result has the stored fields, `id`, `is_read` and `watchable_now`. |
+| `PATCH /api/watchlist/updates/<id>/` | Body `{"read": true}`, `{"read": false}` or `{"dismissed": true}`. Returns the entry and `unread_count`. An unknown id, or one of another viewer, gives 404. |
+| `POST /api/watchlist/updates/read-all/` | Returns `unread_count`, which is 0. |
 
-**Decisions for the owner.** Should a first discovery after a manual add count?
-Recommend keeping it silent until there is demand for a separate “first found” message.
-Should VPN-only finds interrupt you? Recommend yes when VPN is enabled, with the
-country visible. Should free services with ads count? Recommend matching the badge.
-Finally, is sparse coverage acceptable? Recommend starting with the strict checks
-above. Actual alert volume is unverified. If too few providers can prove a clean read,
-review their evidence individually before expanding coverage.
+Reading never contacts an outside service and never starts a refresh. `watchable_now` is
+calculated for the titles on that page only, with the function of section 1. All queries are
+limited to `viewer_id(request)`.
+
+## 6. Gone and back
+
+The owner also wants a message when a title was **confirmed gone** and then returns. That needs
+proof that it was gone, and an empty or failed answer is no proof. Few sources can give such
+proof, so these messages will be rare. It is left for later, as its own step:
+
+- A title counts as gone only if every offer that made it watchable has ended: its stored end
+  date has passed, or a complete read by a source that is allowed to do so switched it off.
+- Old, uncertain or partly read data leaves the state as it is.
+- It would add the fields `gone_at` and `returned_at` to the same table.
+
+It should be designed in detail only after the first messages have proved useful.
+
+## 7. Build plan
+
+**PR 1, storage and check.** `WatchlistFind` in `models.py` with migration
+`0074_watchlist_find.py`. A new `services/watchlist_finds.py` with
+`check_watchlist(user_id, *, now=None)`, which returns the number of new messages, and
+`check_all_watchlists()`, which runs it for each `user_id` on the watchlist. A call at the end
+of a worker round in `management/commands/refresh_worker.py`, only if that round settled
+requests or catalogue work. Tests in `tests/test_watchlist_finds.py`:
+
+- `test_first_check_is_silent`
+- `test_a_later_find_gives_one_message`
+- `test_repeated_checks_change_nothing`
+- `test_quiet_period_for_manual_and_imported_titles`
+- `test_oldest_watchlist_entry_decides`
+- `test_removed_and_added_again_gives_no_second_message`
+- `test_old_reported_rent_and_unowned_offers_give_nothing`
+- `test_vpn_find_names_the_country`
+- `test_film_and_series_with_one_number_stay_apart`
+- `test_quarantined_title_gives_nothing`
+- `test_two_checks_at_once_give_one_message` (two real connections)
+- `test_failed_check_does_not_stop_the_worker`
+- `test_idle_round_does_not_check`
+- `test_query_count_does_not_grow_with_titles`
+
+**PR 2, the list.** `views_watchlist_updates.py`, routes in `urls.py`, `docs/API.md`,
+`frontend/components/watchlist/WatchlistUpdates.tsx` and its place on
+`frontend/app/watchlist/page.tsx`. Backend tests: `test_list_shows_only_messages`,
+`test_other_viewers_are_not_found`, `test_read_dismiss_and_read_all`,
+`test_message_survives_removal_from_watchlist`, `test_reading_never_fetches_or_queues`. Page
+tests: `groups messages by day`, `updates the number after reading`,
+`says when a title is not confirmed now`, `keeps an entry when an action fails`.
+
+Each PR is safe alone. After PR 1 the app only remembers; messages recorded in the meantime
+appear when PR 2 arrives.
+
+## 8. A limit to know
+
+Messages depend on fresh data. On 1 January 2027 none of the 195 titles was confirmed as
+watchable, and 112 needed a recheck. Nothing refreshes them automatically. Until the owner
+decides on a regular refresh, messages can only follow a refresh that was started by hand. A
+regular refresh uses the daily limit of the metered source, so it is a separate decision.
