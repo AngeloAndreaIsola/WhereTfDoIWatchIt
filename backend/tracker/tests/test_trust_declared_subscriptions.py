@@ -1,5 +1,6 @@
 """Counting "I have this service" where no reviewed plan gives an answer."""
 from datetime import timedelta
+from pathlib import Path
 from unittest.mock import patch
 
 from django.test import TestCase, override_settings
@@ -146,6 +147,9 @@ class TrustDeclaredSubscriptionsTests(plans.ProductFixture, TestCase):
         self.assertNotEqual(response["watchability"]["verdict"], "available_here")
 
     def test_compose_sets_one_value_for_backend_and_workers(self):
-        from pathlib import Path
-        text = Path("/app/docker-compose.yml").read_text()
+        # At the repository root, or mounted into the test container's /app.
+        text = next(
+            path for parent in Path(__file__).resolve().parents
+            if (path := parent / "docker-compose.yml").is_file()
+        ).read_text()
         self.assertEqual(text.count("TRUST_DECLARED_SUBSCRIPTIONS: ${TRUST_DECLARED_SUBSCRIPTIONS:-1}"), 2)
