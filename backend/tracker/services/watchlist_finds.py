@@ -58,9 +58,9 @@ def check_watchlist(user_id, *, now=None):
         row.title = display_title(movie, preference)
         row.poster_path = movie.poster_path
         row.provider_slug = offer.service
-        row.provider_name = offer.service_display
-        row.country = offer.country
-        row.access_type = offer.access_type
+        row.provider_name = offer.service_display or offer.service
+        row.country = offer.country or ""
+        row.access_type = offer.access_type or ""
         row.needs_vpn = verdict.status == WatchabilityStatus.WATCHABLE_VPN
         if row.pk is not None:
             item = oldest[key]
