@@ -129,6 +129,8 @@ services:
       NOTTE_API_KEY: ${NOTTE_API_KEY:-}
       NOTTE_API_KEY_FILE: ${NOTTE_API_KEY_FILE:-}
       UNOFFICIAL_CATALOGUE_DISCOVERY_SCHEDULES: ${UNOFFICIAL_CATALOGUE_DISCOVERY_SCHEDULES:-}
+      # Optional idle title sweep (0 disables; up to 90 per day).
+      WATCHLIST_DAILY_REFRESH_TITLES: ${WATCHLIST_DAILY_REFRESH_TITLES:-0}
       DEFAULT_PREFERENCE_PROVIDER: ${DEFAULT_PREFERENCE_PROVIDER:-prime}
       # Same ladder switch as the backend. The worker enforces the gate at
       # drain time independently, so a request that became unnecessary while
