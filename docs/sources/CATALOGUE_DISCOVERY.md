@@ -170,7 +170,7 @@ also verify discovery timestamps, original URLs and metadata, checksum failure,
 and checkpoint replay.
 
 The tracked SQL backup
-[`tracker_backup_20260926_140128.sql`](../../backups/tracker_backup_20260926_140128.sql)
+`tracker_backup_20260926_140128.sql` (kept privately since January 2027)
 has SHA-256 `693f7b40976b71cf7e19a4d01d69f9e5b8209f94083db5efac2b9cfa33a6d2a0`.
 It is stale and incompatible with this branch: its tracker ledger ends at the
 different `0033_fix_preference_json_fields` lineage, and its applied

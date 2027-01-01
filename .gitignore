@@ -29,6 +29,9 @@ yarn-error.log*
 .vscode/
 .idea/
 
+# Database backups hold personal data
+/backups/
+
 # Logs
 *.log
 # Spike artifacts: the #151 offline probe log is a committed reproduction artifact.
