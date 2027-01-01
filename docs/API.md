@@ -63,6 +63,10 @@ creates no `AvailabilityRefresh`: there is no watchlist batch or title scope to 
 | `GET` | `/api/watchlist/` | List user watchlist items. |
 | `POST` | `/api/watchlist/` | Upload and parse Letterboxd CSV watchlist file. |
 | `POST` | `/api/watchlist/resolve/` | Resolve selected ambiguous/confirmed movies into watchlist. |
+| `POST` | `/api/importers/personal/preview/` | Read a plain text list without looking up titles. |
+| `POST` | `/api/importers/personal/match/` | Find TMDb candidates for up to ten rows. |
+| `POST` | `/api/importers/personal/confirm/` | Add selected titles to the watchlist. |
+| `POST` | `/api/importers/personal/undo/` | Undo one confirmed group. |
 | `GET` | `/api/watchlist/report/` | Generate aggregated availability report for watchlist items. |
 | `POST` | `/api/watchlist/refresh/` | Run a budgeted live availability refresh (returns `429` when rate-limited). |
 | `POST` | `/api/watchlist/refresh-explicit/` | Queue an explicit bulk refresh for every watchlisted title (enqueue-only, `202`). Returns a `batch` id for progress scoping and lists any stale catalogue sources queued alongside. |
@@ -77,6 +81,45 @@ creates no `AvailabilityRefresh`: there is no watchlist batch or title scope to 
 ---
 
 ## Endpoints Detail
+
+### Personal lists → watchlist
+
+All four routes use `POST` under `/api/importers/personal/`. Responses are JSON.
+Only preview takes multipart data. Send JSON for the other three steps.
+
+1. **`preview/`** — Send `kind=list` and `file` (UTF-8 text, one title per line).
+   Send pasted text as a file too. Limits: 256 KiB, 2,000 lines, 512 characters per line.
+   A final `(2004)` supplies a year. Consistent list numbering is stripped. Blank lines are ignored.
+   Preview stores nothing and contacts no provider. Example response for two identical titles:
+   `{"rows":[{"row":1,"lines":[1,2],"title":"Copper Sky","year":2004}],"rejected":[],"duplicate_count":1}`.
+   Each rejection gives `line` (one-based) and `reason` (`blank_title`, `title_too_long`
+   or `url_only_unsupported`). Keep `row` as the identifier through matching and confirmation.
+2. **`match/`** — Send `{"content_type":"all","rows":[{"row":1,"title":"Copper Sky","year":2004}]}`.
+   Choose `movie`, `series` or `all`. Send 1–10 rows with integer identifiers, titles up to
+   200 characters and a nullable year (1870–2100). TMDb receives the search titles.
+   Each type costs one request against the shared personal import budget of 2,000 per day.
+   The response contains `limit_reached` and `results` with `row`, `status`, `reason`, `candidates`.
+   `found` suggests the first candidate; `choose` requires an explicit selection. `not_found`
+   has no match. On `not_looked_up` (`limit_reached` or `lookup_failed`), stop sending groups;
+   earlier matches remain usable. Each of up to five candidates has `tmdb_id`, `content_type`,
+   `title`, `year`, `overview`, `poster_path`, `in_watchlist` and `is_watched`.
+3. **`confirm/`** — Send `{"kind":"list","items":[{"row":1,"tmdb_id":11,"content_type":"movie"}]}`.
+   Include 1–10 selected items. Always pair a positive TMDb ID with `movie` or `series`.
+   Unknown titles require a details request. Each item succeeds independently; inspect
+   `results` (`row`, `status`: `added`, `already_there`, `failed` or `limit_reached`) even
+   on HTTP 200. Existing memberships and watched data are preserved. Save `undo_receipt`
+   after each group; it is null when nothing was added.
+4. **`undo/`** — Send `{"undo_receipt":"<signed receipt from confirm>"}` once per group,
+   newest first. The viewer-specific receipt lasts seven days. The page keeps receipts
+   in session storage; closing the tab loses them. Undo removes only the original imported
+   memberships. It returns `removed_count` and `kept_count` (still listed, including entries
+   added again). Repeating an undo is safe. Title records and queued checks remain.
+
+Refusals return `{"error":"<code>"}`. Oversize uploads return HTTP 413 (`file_too_large`);
+other validation failures return HTTP 400. Codes include `invalid_request`, `unsupported_kind`,
+`file_required`, `invalid_utf8`, `forbidden_character`, `physical_line_limit_exceeded`,
+`line_codepoint_limit_exceeded`, `unsupported_structured_input`, `invalid_group`, `invalid_row`,
+`invalid_content_type`, `invalid_tmdb_id`, `invalid_receipt` and `receipt_expired`.
 
 ### 1. Health Check
 

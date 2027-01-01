@@ -65,6 +65,7 @@ from tracker.services.filtering import apply_composable_filters, parse_actor_fil
 from tracker.services.unified_catalogue import (
     identity_key,
     matched_catalogue_items,
+    unfiltered_matched_count,
     resolve_catalogue_scope,
     unofficial_catalogue_items,
     watched_identity_keys,
@@ -80,15 +81,15 @@ from availability.sources import DEFAULT_SOURCE_SLUG
 import math
 
 
-def paginate_list(items: list, page: int, page_size: int) -> tuple[list, dict]:
+def paginate_list(items: list, page: int, page_size: int, *, page_total=None) -> tuple[list, dict]:
     """Helper to paginate any in-memory list."""
     page = max(1, page)
     page_size = max(1, min(page_size, 100))
-    total_count = len(items)
+    total_count = len(items) if page_total is None else page_total
     total_pages = math.ceil(total_count / page_size) if total_count > 0 else 1
     start_idx = (page - 1) * page_size
     end_idx = start_idx + page_size
-    page_items = items[start_idx:end_idx]
+    page_items = items[start_idx:end_idx] if page_total is None else items
 
     pagination = {
         "count": total_count,
@@ -318,9 +319,21 @@ def unified_catalog(request):
             ).values_list("movie_id", flat=True)
         )
 
+    page = int(request.GET.get("page", 1)) if str(request.GET.get("page", "")).isdigit() else 1
+    page_size = int(request.GET.get("page_size", 24)) if str(request.GET.get("page_size", "")).isdigit() else 24
+    movie_count = None
     # 1. Fetch Official Catalog Items
     if include_official:
         movies = Movie.objects.visible().order_by("-id")
+        # Without filters every visible Movie survives, in id order. Keep all
+        # identities for scraper deduplication, but only evaluate the page.
+        if set(request.GET) <= {'page', 'page_size', 'current_country'}:
+            identities = list(movies.values_list('pk', 'tmdb_id', 'content_type'))
+            window, meta = paginate_list(identities, page, page_size)
+            if len(window) == meta['page_size']:
+                movie_count = len(identities)
+                seen_identities.update(identity_key(tmdb, kind) for _, tmdb, kind in identities)
+                movies = movies.filter(pk__in=[pk for pk, _, _ in window])
         evaluated, _ = apply_composable_filters(
             movies,
             request.GET,
@@ -426,7 +439,18 @@ def unified_catalog(request):
                 item["is_watched"] = is_watched
                 keep.append(item)
             scraped_items = keep
-        unified_items.extend(scraped_items)
+        if movie_count is None:
+            unified_items.extend(scraped_items)
+
+    if movie_count is not None:
+        extra = scraped_items if include_scraper and not access_filtered else []
+        matched = unfiltered_matched_count({
+            identity_key(item.get('tmdb_id'), item.get('content_type')) for item in extra
+        })
+        results, pagination = paginate_list(
+            unified_items, page, page_size, page_total=movie_count + len(extra) + matched,
+        )
+        return Response({**pagination, 'results': results})
 
     # 3. Matched official-service titles that have no Movie record
     if include_official:
@@ -520,8 +544,6 @@ def unified_catalog(request):
             filtered_items.append(item)
         unified_items = filtered_items
 
-    page = int(request.GET.get("page", 1)) if str(request.GET.get("page", "")).isdigit() else 1
-    page_size = int(request.GET.get("page_size", 24)) if str(request.GET.get("page_size", "")).isdigit() else 24
     paged_results, pagination = paginate_list(unified_items, page, page_size)
 
     return Response({**pagination, "results": paged_results})

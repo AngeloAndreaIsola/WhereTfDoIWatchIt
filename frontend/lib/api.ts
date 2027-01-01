@@ -1958,6 +1958,67 @@ export async function linkTmdb(
   return res.json();
 }
 
+// ─── Personal list import ───────────────────────────────────────────────────
+
+export type ListType = "movie" | "series" | "all";
+export type ListRow = { row: number; title: string; year: number | null };
+export type ListPreview = {
+  rows: (ListRow & { lines: number[] })[];
+  rejected: { line: number; reason: string }[];
+  duplicate_count: number;
+};
+export type ListChoice = { row: number; tmdb_id: number; content_type: "movie" | "series" };
+export type ListMatch = {
+  row: number;
+  status: "found" | "choose" | "not_found" | "not_looked_up";
+  reason: string;
+  candidates: (Omit<ListChoice, "row"> & {
+    title: string;
+    year: number | null;
+    overview: string | null;
+    poster_path: string | null;
+    in_watchlist: boolean;
+    is_watched: boolean;
+  })[];
+};
+export type ListResult = {
+  row: number;
+  status: "added" | "already_there" | "failed" | "limit_reached";
+};
+
+async function personalPost<T>(step: string, data: FormData | object): Promise<T> {
+  const res = await fetch(`/api/importers/personal/${step}/`, {
+    method: "POST",
+    ...(data instanceof FormData ? { body: data } : {
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify(data),
+    }),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.error ?? "request_failed");
+  }
+  return res.json();
+}
+
+export function previewPersonalList(file: File) {
+  const data = new FormData();
+  data.append("kind", "list");
+  data.append("file", file, "list.txt");
+  return personalPost<ListPreview>("preview", data);
+}
+
+export function matchPersonalList(rows: ListRow[], content_type: ListType) {
+  return personalPost<{ results: ListMatch[]; limit_reached: boolean }>("match", { rows, content_type });
+}
+
+export function confirmPersonalList(items: ListChoice[]) {
+  return personalPost<{ results: ListResult[]; undo_receipt: string | null }>("confirm", { kind: "list", items });
+}
+
+export function undoPersonalList(undo_receipt: string) {
+  return personalPost<{ removed_count: number; kept_count: number }>("undo", { undo_receipt });
+}
+
 // ─── Google Interests importer ──────────────────────────────────────────────
 
 // ─── Importer result shapes (shared by the Letterboxd and Google importers) ─

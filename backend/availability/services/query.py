@@ -220,20 +220,23 @@ class AvailabilityQueryService:
                 result[key].append(offer)
         return result
 
-    def get_reconciled_titles_for_provider_country(self, provider, country, *, now=None):
+    def get_reconciled_titles_for_provider_country(self, provider, country, *, now=None,
+                                                   evidence_only=False):
         """Return every effective offer of one provider and country, by title.
 
         Keys are ``(tmdb_id, "movie" | "series")``; season and episode offers
         belong to their series. Unlike :meth:`get_reconciled_for_contents`,
         offers that are not available now are kept, and a title whose rows all
-        fail reconciliation stays in the result with an empty list.
+        fail reconciliation stays in the result with an empty list. Coverage
+        needs just the offer type and evidence for each title.
         """
         rows = list(self.repo.observations_for_provider_country(provider, country))
         result = {_title_key(row): [] for row in rows}
         if not rows:
             return result
         offers, _conflicts, _statuses = self.reconciliation._reconcile_rows(
-            rows, now=self.reconciliation._now(now)
+            rows, now=self.reconciliation._now(now),
+            evidence_scope=(provider, country) if evidence_only else None,
         )
         for offer in offers:
             result[_title_key(offer)].append(offer)
