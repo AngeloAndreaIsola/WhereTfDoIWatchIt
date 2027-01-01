@@ -120,6 +120,7 @@ from ..sources.justwatch_providers import (
     provider_slug_for_package,
     technical_names_for,
 )
+from ..sources.watchmode import PROVIDER_IDS
 from ..persistence.repositories import (
     PROVIDER_CONTENT_ID_MAX_LENGTH,
     CursorRepository,
@@ -1298,5 +1299,9 @@ class AvailabilityRefreshService:
             ).first()
             if provider is not None:
                 return provider
+        # Reviewed Watchmode ids name one exact service. As with JustWatch, its
+        # offers are kept while the service is disabled.
+        if integration == "watchmode" and external_id in PROVIDER_IDS.values():
+            return Provider.objects.filter(slug=external_id).first()
         # Existing seeded providers use their Streaming Availability id as slug.
         return Provider.objects.filter(slug=external_id, is_enabled=True).first()

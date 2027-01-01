@@ -21,6 +21,8 @@ What is asserted, and why each matters:
 """
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import requests
 from django.test import SimpleTestCase, TestCase
 
@@ -823,6 +825,7 @@ class WatchmodeSourceTests(SimpleTestCase):
         with self.assertRaises(ValueError):
             source.fetch(None, country="NL")
 
+    @patch("availability.sources.watchmode.selected_countries", new=lambda: {"NL"})
     def test_offer_types_are_mapped_from_source_type(self):
         source, _ = self.build(
             fx.FakeResponse(payload=fx.WM_SEARCH_MOVIE),
@@ -850,6 +853,7 @@ class WatchmodeSourceTests(SimpleTestCase):
         with self.assertRaises(WatchmodeRegionUnsupported):
             source.fetch(ContentRequest(tmdb_id=550), country="US")
 
+    @patch("availability.sources.watchmode.selected_countries", new=lambda: {"NL"})
     def test_multi_region_offer(self):
         source, _ = self.build(
             fx.FakeResponse(payload=fx.WM_SEARCH_MOVIE),

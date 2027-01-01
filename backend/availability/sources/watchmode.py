@@ -51,8 +51,9 @@ Provider mapping
 ----------------
 Watchmode identifies providers by numeric ``source_id`` against its own
 ``/sources/`` catalogue and by display ``name``. Ids are stable per provider
-across regions, so :data:`PROVIDER_NAMES` maps the canonical provider *name*
-to our slug and the mapping is recorded as a country-agnostic
+across regions, so :data:`PROVIDER_IDS` is used first and
+:data:`PROVIDER_NAMES` only for ids not listed there. A mapping is a
+country-agnostic
 ``ExternalProviderMapping`` row (``country=""``), which is the pre-existing
 convention for ids that do not vary by market. An unknown provider is logged
 and skipped — it never creates a ``Provider`` row.
@@ -77,7 +78,9 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
-from ..domain.enums import ContentType, SourceType, SyncMode
+from tracker.services.preferences import selected_countries
+
+from ..domain.enums import ContentType, OfferType, SourceType, SyncMode
 from ..domain.models import DiscoveredContent, ProviderOffer
 from ..services.normalize import (
     normalize_country,
@@ -151,12 +154,35 @@ PROVIDER_NAMES = {
     "npo start": "npo_start",
 }
 
-#: Watchmode source id -> provider slug, where the id was observed directly.
-#: Ids are stable per provider, so this is a country-agnostic table; the name
-#: table above remains the fallback for providers discovered by name.
+#: Watchmode source id -> provider slug, for ids seen in real answers and
+#: reviewed. Ids are stable per provider, so this is a country-agnostic table;
+#: the name table above remains the fallback for other providers. Ids matter:
+#: Watchmode's names vary ("Prime Video", not "Amazon Prime Video"), and an
+#: unknown name is skipped.
 PROVIDER_IDS: dict[int, str] = {
-    203: "netflix",  # confirmed live: Netflix
+    24: "prime",  # "Amazon": the store, rent and buy only
+    26: "prime",  # "Prime Video": the subscription
+    157: "hulu",
+    203: "netflix",
+    296: "tubi",
+    349: "apple_tv_store",  # "AppleTV": the store, not Apple TV+
+    372: "disney",
+    387: "max",
+    391: "pluto_tv",
+    417: "rakuten_tv",
+    444: "paramount",
+    464: "skyshowtime",
+    465: "videoland",
+    466: "nlziet",
+    490: "max_amazon",  # "MAX (Via Amazon Prime)": a paid channel
+    637: "pathe_thuis",
+    640: "npo_plus",
 }
+#: Stores: anything but rent or buy from these ids was never observed, and
+#: must not be read as an included offer.
+STORE_IDS = frozenset({24, 349, 637})
+#: Paid channels: their subscription is an add-on, never the base service.
+CHANNEL_IDS = frozenset({490})
 
 
 def _as_int(value):
@@ -378,16 +404,23 @@ class WatchmodeSource:
         contents: list[DiscoveredContent] = []
         offers: list[ProviderOffer] = []
         seen_contents: set[str] = set()
+        unmapped: set[tuple] = set()
+        rental_countries: Optional[set[str]] = None
 
         for row in rows:
             provider_slug = self._provider_slug(row)
-            if not provider_slug:
-                logger.debug(
-                    "watchmode_provider_unmapped name=%r source_id=%s region=%s",
-                    row.name, row.source_id, row.region,
-                )
+            offer_type = self._offer_type(row)
+            paid = offer_type in (OfferType.RENT, OfferType.BUY)
+            if not provider_slug or (row.source_id in STORE_IDS and not paid):
+                unmapped.add((row.source_id, row.name, row.type))
                 continue
             region = normalize_country(row.region)
+            if paid:
+                # As with the other title source, a rental elsewhere is of no use.
+                if rental_countries is None:
+                    rental_countries = selected_countries()
+                if region not in rental_countries:
+                    continue
             provider_content_id = self._content_id(
                 row, request=request, content_type=content_type
             )
@@ -409,7 +442,7 @@ class WatchmodeSource:
                 tmdb_id=request.tmdb_id,
                 season_number=None,
                 episode_number=None,
-                offer_type=self._offer_type(row),
+                offer_type=offer_type,
                 provider_url=row.web_url,
                 quality=(row.format or "").strip().lower(),
                 # No language metadata exists on this payload: None (unknown),
@@ -419,6 +452,9 @@ class WatchmodeSource:
                 source_record_id=str(row.source_id or ""),
                 source_version=self.SOURCE_VERSION,
             ))
+        if unmapped:
+            logger.info("watchmode_provider_unmapped count=%d sources=%s",
+                        len(unmapped), sorted(unmapped, key=str))
         return SourceFetchResult(
             contents=contents, offers=offers, sync_mode=SyncMode.TARGETED,
         )
@@ -427,6 +463,8 @@ class WatchmodeSource:
     def _offer_type(row):
         """Watchmode ``type`` -> canonical offer type, preserving unknown values."""
         mapped = WATCHMODE_OFFER_TYPES.get(str(row.type or "").strip().lower())
+        if mapped == "subscription" and row.source_id in CHANNEL_IDS:
+            mapped = "addon"
         if mapped:
             return normalize_offer_type(mapped)
         # Unknown monetization: record it as UNKNOWN rather than dropping the

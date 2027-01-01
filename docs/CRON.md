@@ -39,6 +39,14 @@ Or if running directly on the host / server environment:
 - **Audit Logging**: Each invocation automatically creates a `RefreshRun` audit record in PostgreSQL, accessible via the Django Admin interface under `RefreshRun`.
 - **Event-driven request drain**: before the background stale sweep, each run settles pending `RefreshRequest` rows first (manual actions, never-fetched titles, refresh-on-view, watchlist adds/imports, mark-watched), in user-intent priority order, through this same budget, the same rate limiter and the same `RefreshRun`. With a budget of 2 or more, one held-back unit is spent last on the longest-waiting request (bounded fairness), so an endless stream of detail views or watchlist adds cannot starve the low-priority backlog; the daily quota stays authoritative either way. A request left pending because the budget or quota ran out simply waits for the next drain — primarily the dedicated `worker` service (`docker compose` → `python manage.py refresh_worker`, a queue-only loop that drains events within seconds and never runs the sweep), with this scheduled run as its fallback. The JSON summary in the log carries `requests_drained` (requests settled this run) and `requests_pending` (backlog remaining).
 
+## Data with a time limit
+
+Watchmode's free plan allows its data to be kept for 30 days. The title worker
+checks every hour, and when it starts, and deletes Watchmode offers, matches and
+entries not seen again for 28 days. Other sources are not affected. If the worker
+was off for longer, the rows go when it starts again. Database backups are not
+changed; delete old ones yourself.
+
 ## Title availability cache
 
 JustWatch and Watchmode reuse a successful title check for seven days, keyed
