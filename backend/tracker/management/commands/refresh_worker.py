@@ -70,6 +70,7 @@ from ...services.refresh_lifecycle import (
     reconcile_stale_runs,
 )
 from ...services.refresh_requests import process_refresh_queue
+from ...services.watchlist_finds import check_all_watchlists
 from ...services.catalogue_discovery_scheduler import process_due_discovery_schedules
 
 logger = logging.getLogger(__name__)
@@ -221,6 +222,16 @@ class Command(BaseCommand):
                 # between draining and writing.
                 if run is not None:
                     AvailabilityRefreshLifecycle.finalise(run)
+
+                # Catalogue claims can be refunded or lost without settling work.
+                try:
+                    if (summary and summary["requests_drained"]) or any(
+                        outcome in {"done", "failed", "unsafe", "exhausted"}
+                        for _, outcome in catalogue or ()
+                    ):
+                        check_all_watchlists()
+                except Exception:  # Findings must never change a refresh outcome.
+                    logger.exception("watchlist_check_failed")
             except Exception:  # noqa: BLE001 - a transient DB error must not kill the worker
                 logger.exception("refresh_worker_tick_failed")
                 if run is not None:

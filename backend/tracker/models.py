@@ -794,6 +794,34 @@ class WatchlistItem(models.Model):
         return f"{self.source}: {self.movie}"
 
 
+class WatchlistFind(models.Model):
+    """First watchable snapshot, retained across watchlist removal and re-adds."""
+
+    user_id = models.IntegerField()
+    content_type = models.CharField(max_length=10)
+    tmdb_id = models.IntegerField()
+    first_checked_at = models.DateTimeField()
+    found_at = models.DateTimeField(null=True, blank=True)
+    notify = models.BooleanField(default=False)
+    title = models.TextField(blank=True)
+    poster_path = models.CharField(max_length=255, blank=True)
+    provider_slug = models.CharField(max_length=255, blank=True)
+    provider_name = models.TextField(blank=True)
+    country = models.CharField(max_length=2, blank=True)
+    access_type = models.CharField(max_length=64, blank=True)
+    needs_vpn = models.BooleanField(default=False)
+    read_at = models.DateTimeField(null=True, blank=True)
+    dismissed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user_id", "content_type", "tmdb_id"], name="uniq_watchlist_find_title",
+            )
+        ]
+        indexes = [models.Index(fields=["user_id", "notify", "dismissed_at"], name="watchlist_find_list")]
+
+
 class ApiCallCounter(models.Model):
     service = models.CharField(max_length=50, unique=True)
     call_date = models.DateField(auto_now_add=True)
