@@ -3,7 +3,21 @@
 This document describes how to configure cron for automatic background refreshes: the daily title-targeted availability refresh and the provider catalogue refresh.
 For full server setup and deployment instructions, see [`DEPLOYMENT.md`](DEPLOYMENT.md).
 
-## Recommended Crontab Entry
+## Daily watchlist refresh in the title worker
+
+Set `WATCHLIST_DAILY_REFRESH_TITLES` to a whole number from 1 to 90 and
+recreate the worker. Zero (default) or an invalid value disables it. This
+**replaces the host cron entry below**; remove that entry when enabling it.
+The first empty title queue round at or after 04:00 Django local time starts
+the sweep, including after waking from sleep. Missed days are skipped. A
+restart, failure or quota stop does not trigger a second run that day.
+
+The ceiling is shared across watchlists. Only Streaming Availability is
+queried, at most once per attempted title. Freshness, the metered gate and
+daily and monthly limits can reduce usage. The manual command below can
+also query other sources.
+
+## Alternative host crontab entry
 
 Run the availability refresh command daily at 03:17 UTC with a budget cap of 90 stalest items. The external free tier allows 100 requests/day; keeping the scheduled job at 90 preserves a small reserve for ad-hoc lookups.
 

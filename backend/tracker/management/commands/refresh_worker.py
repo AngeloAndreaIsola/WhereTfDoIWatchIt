@@ -6,10 +6,8 @@ side never performs network I/O (see ``request_availability_refresh``); this
 command is the missing consumer that turns queued intent into canonical
 ``Offer`` rows.
 
-Each tick calls ``process_refresh_queue`` — queue-only: strict priority order
-(``RefreshPriority`` ladder) and a ``RefreshRun`` audit row, but never the
-background stale sweep (that stays with the scheduled ``refresh_availability``
-run), so looping cannot burn the daily API budget on maintenance. Quota is
+Each title tick calls ``process_refresh_queue`` in strict priority order.
+Only idle ticks can start the optional daily watchlist sweep. Quota is
 resolved **per source** inside the drain (each request carries its own source
 slug), not from one limiter held here — a source that has spent its budget
 defers only its own requests. After the title queue drains, the tick also runs
@@ -62,7 +60,7 @@ import time
 from django.core.management.base import BaseCommand
 from django.db import connections
 
-from ...services.bulk_refresh import process_pending_catalogue_refresh
+from ...services.bulk_refresh import process_daily_watchlist_refresh, process_pending_catalogue_refresh
 from ...services.refresh_lifecycle import (
     AvailabilityRefreshLifecycle,
     UnsettledWorkError,
@@ -164,6 +162,7 @@ class Command(BaseCommand):
                     run = claim_active_run()
 
                 summary = process_refresh_queue(budget=budget) if runs_title else None
+                swept = runs_title and summary is None and process_daily_watchlist_refresh()
                 if summary:
                     # Rate-limited ticks are printed too: they are the
                     # *interesting* ones (queue stuck until the quota
@@ -225,7 +224,7 @@ class Command(BaseCommand):
 
                 # Catalogue claims can be refunded or lost without settling work.
                 try:
-                    if (summary and summary["requests_drained"]) or any(
+                    if swept or (summary and summary["requests_drained"]) or any(
                         outcome in {"done", "failed", "unsafe", "exhausted"}
                         for _, outcome in catalogue or ()
                     ):

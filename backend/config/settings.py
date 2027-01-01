@@ -2,6 +2,7 @@
 Django settings for the tracker backend.
 Configuration comes from environment variables (see .env.example at repo root).
 """
+import logging
 import os
 from pathlib import Path
 from tempfile import gettempdir
@@ -140,6 +141,21 @@ AUTH_PASSWORD_VALIDATORS = [
 
 LANGUAGE_CODE = "en-us"
 TIME_ZONE = "UTC"
+
+
+def _daily_refresh_titles(value):
+    try:
+        if value.isascii() and value.isdecimal() and int(value) <= 90:
+            return int(value)
+    except ValueError:  # Python's integer digit limit.
+        pass
+    logging.getLogger(__name__).warning("Invalid WATCHLIST_DAILY_REFRESH_TITLES; disabled")
+    return 0
+
+
+WATCHLIST_DAILY_REFRESH_TITLES = _daily_refresh_titles(
+    os.environ.get("WATCHLIST_DAILY_REFRESH_TITLES", "0")
+)
 USE_I18N = True
 USE_TZ = True
 
