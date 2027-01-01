@@ -10,7 +10,6 @@ from __future__ import annotations
 import re
 from datetime import datetime, timedelta, timezone as dt_timezone
 
-from django.conf import settings
 from django.utils import timezone
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
@@ -27,6 +26,7 @@ from tracker.services.access import (
 )
 from tracker.services.availability_reads import _tracker_offer
 from tracker.services.display_titles import display_title
+from tracker.services.owner import legacy_owner_id
 from tracker.services.preferences import build_preference
 
 
@@ -44,10 +44,7 @@ def _legacy_or_authenticated_owner(request) -> int:
     principal = getattr(request, "user", None)
     if getattr(principal, "is_authenticated", False):
         return int(principal.pk)
-    legacy_owner = getattr(settings, "WTDW_LEGACY_OWNER_ID", None)
-    if legacy_owner is None:
-        legacy_owner = WatchlistItem._meta.get_field("user_id").get_default()
-    return int(legacy_owner)
+    return legacy_owner_id()
 
 
 def build_leaving_soon(*, user_id: int, country: str, days: int = 30, now=None) -> dict:

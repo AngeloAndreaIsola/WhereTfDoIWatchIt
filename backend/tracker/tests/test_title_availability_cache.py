@@ -370,7 +370,7 @@ class TitleAvailabilityCacheTests(TestCase):
         self.offer("tubi", expiry=NOW + timedelta(hours=12))
         Source.objects.filter(slug=WM).update(enabled=False)
         with patch("tracker.services.bulk_refresh.resolve_source_country", return_value="NL"):
-            result = process_watchlist_refresh(budget=1)
+            result = process_watchlist_refresh(budget=1, user_id=1)
         self.assertEqual(result["refreshed"], 1)
         payload = self.jw_post.call_args.kwargs["json"]
         self.assertEqual(payload["variables"]["searchTitlesFilter"]["searchQuery"], self.movie.title)

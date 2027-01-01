@@ -499,7 +499,7 @@ class ImportMatchingTests(TestCase):
 
         result = import_interests(
             [GoogleInterestRow(title="Masters of the Air", source="google_interests")],
-            client=FakeClient(),
+            client=FakeClient(), user_id=1,
         )
 
         self.assertEqual(calls[0][2], "all")
@@ -520,7 +520,7 @@ class ImportMatchingTests(TestCase):
             GoogleInterestRow(title="Taxi Driver", source="google_interests"),
             GoogleInterestRow(title="Taxi Driver", source="google_interests"),
         ]
-        import_interests(rows, client=FakeClient())
+        import_interests(rows, client=FakeClient(), user_id=1)
         self.assertEqual(calls, ["Taxi Driver"])
 
     def test_no_match_lands_in_skipped(self):
@@ -532,7 +532,7 @@ class ImportMatchingTests(TestCase):
 
         result = import_interests(
             [GoogleInterestRow(title="SCP: Overlord", source="google_interests")],
-            client=FakeClient(),
+            client=FakeClient(), user_id=1,
         )
         self.assertEqual(len(result.skipped), 1)
         self.assertEqual(result.skipped[0]["reason"], "no_match")

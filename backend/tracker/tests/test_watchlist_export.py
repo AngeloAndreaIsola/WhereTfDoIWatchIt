@@ -308,7 +308,7 @@ class RoundTripTests(TestCase):
         rows = parse_canonical_csv(resp.content)
         self.assertEqual({r.file_type for r in rows}, {"watchlist"})
 
-        result = import_rows(rows, client=self.tmdb_mock)
+        result = import_rows(rows, client=self.tmdb_mock, user_id=1)
         self.assertEqual(result.ambiguous, [])
         self.assertEqual(result.skipped, [])
         self.assertEqual(self._watchlist_titles(), {"The Matrix", "Arrival"})
@@ -317,7 +317,7 @@ class RoundTripTests(TestCase):
         self.tmdb_mock.search.assert_not_called()
 
         # Second import of the same file must not duplicate anything.
-        import_rows(rows, client=self.tmdb_mock)
+        import_rows(rows, client=self.tmdb_mock, user_id=1)
         self.assertEqual(WatchlistItem.objects.filter(user_id=1).count(), 2)
         self.assertEqual(self._watchlist_titles(), {"The Matrix", "Arrival"})
 
@@ -325,7 +325,7 @@ class RoundTripTests(TestCase):
         # "The Matrix" was originally a manual item; round-trip must reuse it.
         resp = self.client.get("/api/export/watchlist/")
         rows = parse_canonical_csv(resp.content)
-        import_rows(rows, client=self.tmdb_mock)
+        import_rows(rows, client=self.tmdb_mock, user_id=1)
         item = WatchlistItem.objects.get(user_id=1, movie=self.matrix)
         self.assertEqual(item.source, "manual")
         self.assertEqual(WatchlistItem.objects.filter(user_id=1, movie=self.matrix).count(), 1)
@@ -335,7 +335,7 @@ class RoundTripTests(TestCase):
         rows = parse_canonical_csv(resp.content)
         self.assertEqual({r.file_type for r in rows}, {"watched"})
 
-        result = import_rows(rows, client=self.tmdb_mock)
+        result = import_rows(rows, client=self.tmdb_mock, user_id=1)
         self.assertEqual(result.ambiguous, [])
         self.assertEqual(result.skipped, [])
         self.assertEqual(
@@ -344,7 +344,7 @@ class RoundTripTests(TestCase):
         # Watched rows never create WatchlistItems.
         self.assertEqual(self._watchlist_titles(), {"The Matrix", "Arrival"})
 
-        import_rows(rows, client=self.tmdb_mock)
+        import_rows(rows, client=self.tmdb_mock, user_id=1)
         self.assertEqual(
             UserMovieData.objects.filter(user_id=1, is_watched=True).count(), 2
         )
@@ -357,14 +357,14 @@ class RoundTripTests(TestCase):
             {r.file_type for r in rows}, {"watchlist", "watched"}
         )
 
-        import_rows(rows, client=self.tmdb_mock)
+        import_rows(rows, client=self.tmdb_mock, user_id=1)
         self.assertEqual(self._watchlist_titles(), {"The Matrix", "Arrival"})
         self.assertEqual(self._watched_titles(), {"Inception", "Parasite"})
         self.assertEqual(WatchlistItem.objects.filter(user_id=1).count(), 2)
         self.assertEqual(UserMovieData.objects.filter(user_id=1).count(), 4)
 
         # Re-import the identical export: no duplicates, state unchanged.
-        import_rows(rows, client=self.tmdb_mock)
+        import_rows(rows, client=self.tmdb_mock, user_id=1)
         self.assertEqual(WatchlistItem.objects.filter(user_id=1).count(), 2)
         self.assertEqual(UserMovieData.objects.filter(user_id=1).count(), 4)
         self.assertEqual(self._watchlist_titles(), {"The Matrix", "Arrival"})

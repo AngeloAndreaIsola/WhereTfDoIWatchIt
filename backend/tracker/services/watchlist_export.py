@@ -38,7 +38,7 @@ class CanonicalImportError(ValueError):
     """Uploaded CSV has the canonical header but invalid content."""
 
 
-def watchlist_export_rows(user_id: int = 1) -> list[dict]:
+def watchlist_export_rows(user_id: int) -> list[dict]:
     """Rows for everything currently on the user's watchlist."""
     items = (
         WatchlistItem.objects.select_related("movie")
@@ -60,7 +60,7 @@ def watchlist_export_rows(user_id: int = 1) -> list[dict]:
     return rows
 
 
-def watched_export_rows(user_id: int = 1) -> list[dict]:
+def watched_export_rows(user_id: int) -> list[dict]:
     """Rows for movies explicitly marked watched (``is_watched=True``)."""
     watched = (
         UserMovieData.objects.select_related("movie")
@@ -81,7 +81,7 @@ def watched_export_rows(user_id: int = 1) -> list[dict]:
     return rows
 
 
-def combined_export_rows(user_id: int = 1) -> list[dict]:
+def combined_export_rows(user_id: int) -> list[dict]:
     """Watchlist and watched rows in one file (a movie in both appears twice)."""
     return watchlist_export_rows(user_id) + watched_export_rows(user_id)
 

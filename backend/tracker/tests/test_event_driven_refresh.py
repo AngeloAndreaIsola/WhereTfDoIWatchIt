@@ -877,7 +877,7 @@ class LetterboxdImportEnqueueTests(TestCase):
         rows = [LetterboxdRow(title="Inception", year=2010)]
 
         with patch(REFRESH_CONTENT) as refresh_content:
-            import_rows(rows, client=client)
+            import_rows(rows, client=client, user_id=1)
 
         refresh_content.assert_not_called()  # import only enqueues
         request = RefreshRequest.objects.get()
@@ -893,8 +893,8 @@ class LetterboxdImportEnqueueTests(TestCase):
         )
         rows = [LetterboxdRow(title="Inception", year=2010)]
 
-        import_rows(rows, client=client)
-        import_rows(rows, client=client)
+        import_rows(rows, client=client, user_id=1)
+        import_rows(rows, client=client, user_id=1)
 
         self.assertEqual(RefreshRequest.objects.count(), 1)
 
@@ -907,11 +907,11 @@ class LetterboxdImportEnqueueTests(TestCase):
         )
         rows = [LetterboxdRow(title="Inception", year=2010)]
 
-        import_rows(rows, client=client)
+        import_rows(rows, client=client, user_id=1)
         movie = Movie.objects.get(tmdb_id=27205)
         local_offer(movie)  # canonical path has now seen it
 
-        import_rows(rows, client=client)
+        import_rows(rows, client=client, user_id=1)
         self.assertEqual(RefreshRequest.objects.count(), 1)  # only the first one
 
     def test_seen_stale_title_left_to_the_scheduled_sweep(self):
@@ -923,7 +923,7 @@ class LetterboxdImportEnqueueTests(TestCase):
         WatchlistItem.objects.create(user_id=1, movie=movie, source="letterboxd")
 
         rows = [LetterboxdRow(title="The Matrix", year=1999)]
-        import_rows(rows, client=MagicMock())  # cache hit, client never used
+        import_rows(rows, client=MagicMock(), user_id=1)  # cache hit, client never used
 
         self.assertEqual(RefreshRequest.objects.count(), 0)
 
@@ -936,7 +936,7 @@ class LetterboxdImportEnqueueTests(TestCase):
         )
         rows = [LetterboxdRow(title="Heat", year=1995, file_type="watched")]
 
-        import_rows(rows, client=client)
+        import_rows(rows, client=client, user_id=1)
 
         request = RefreshRequest.objects.get()
         self.assertEqual(request.movie.tmdb_id, 949)
@@ -950,7 +950,7 @@ class LetterboxdImportEnqueueTests(TestCase):
         _backdate_offers(movie)  # seen (stale) -> sweep, not the import
 
         rows = [LetterboxdRow(title="Heat", year=1995, file_type="watched")]
-        import_rows(rows, client=MagicMock())
+        import_rows(rows, client=MagicMock(), user_id=1)
 
         self.assertEqual(RefreshRequest.objects.count(), 0)
 
@@ -972,8 +972,8 @@ class GoogleInterestsImportEnqueueTests(TestCase):
                 return []
 
         rows = [GoogleInterestRow(title="Heat", source="google_interests")]
-        import_interests(rows, client=FakeClient())
-        import_interests(rows, client=FakeClient())
+        import_interests(rows, client=FakeClient(), user_id=1)
+        import_interests(rows, client=FakeClient(), user_id=1)
 
         request = RefreshRequest.objects.get()  # exactly one, after two imports
         self.assertEqual(request.movie.tmdb_id, 949)

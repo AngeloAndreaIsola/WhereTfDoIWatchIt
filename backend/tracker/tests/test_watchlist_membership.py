@@ -32,7 +32,7 @@ def _mock_tmdb_details(mock_cls, tmdb_id, title, year, content_type="movie"):
 class MembershipServiceTests(TestCase):
     def test_creates_membership_when_absent(self):
         movie = Movie.objects.create(tmdb_id=680, title="Pulp Fiction", year=1994)
-        item, created = get_or_create_watchlist_membership(movie, source="manual")
+        item, created = get_or_create_watchlist_membership(movie, source="manual", user_id=1)
         self.assertTrue(created)
         self.assertEqual(item.source, "manual")
         self.assertEqual(WatchlistItem.objects.count(), 1)
@@ -41,7 +41,7 @@ class MembershipServiceTests(TestCase):
         movie = Movie.objects.create(tmdb_id=680, title="Pulp Fiction", year=1994)
         original = WatchlistItem.objects.create(user_id=1, movie=movie, source="letterboxd")
         for source in ("manual", "letterboxd_resolved", "myanimelist"):
-            item, created = get_or_create_watchlist_membership(movie, source=source)
+            item, created = get_or_create_watchlist_membership(movie, source=source, user_id=1)
             self.assertFalse(created)
             self.assertEqual(item.pk, original.pk)
             self.assertEqual(item.source, "letterboxd")
@@ -51,7 +51,7 @@ class MembershipServiceTests(TestCase):
         movie = Movie.objects.create(tmdb_id=680, title="Pulp Fiction", year=1994)
         first = WatchlistItem.objects.create(movie=movie, source="manual")
         watched = UserMovieData.objects.create(movie=movie, is_watched=True, rating=4)
-        result = import_rows([LetterboxdRow(movie.title, movie.year)], client=MagicMock())
+        result = import_rows([LetterboxdRow(movie.title, movie.year)], client=MagicMock(), user_id=1)
 
         self.assertEqual([item.pk for item in result.resolved], [first.pk])
         self.assertEqual(list(WatchlistItem.objects.values_list("pk", "source")), [(first.pk, "manual")])
@@ -62,8 +62,8 @@ class MembershipServiceTests(TestCase):
     def test_movie_and_series_with_same_tmdb_id_are_distinct_memberships(self):
         movie = Movie.objects.create(tmdb_id=100, title="Same ID Movie", content_type="movie")
         series = Movie.objects.create(tmdb_id=100, title="Same ID Series", content_type="series")
-        m_item, m_created = get_or_create_watchlist_membership(movie)
-        s_item, s_created = get_or_create_watchlist_membership(series)
+        m_item, m_created = get_or_create_watchlist_membership(movie, user_id=1)
+        s_item, s_created = get_or_create_watchlist_membership(series, user_id=1)
         self.assertTrue(m_created)
         self.assertTrue(s_created)
         self.assertNotEqual(m_item.pk, s_item.pk)
@@ -172,7 +172,7 @@ class AddResolveIdempotencyTests(TestCase):
         client = MagicMock()
         client.search.return_value = [pick]
         result = import_rows(
-            [LetterboxdRow(title="Pulp Fiction", year=1994)], client=client
+            [LetterboxdRow(title="Pulp Fiction", year=1994)], client=client, user_id=1
         )
         self.assertEqual(len(result.resolved), 1)
         self.assertEqual(result.resolved[0].pk, manual.pk)
@@ -230,7 +230,7 @@ class ConcurrentMembershipTests(TransactionTestCase):
             try:
                 barrier.wait(timeout=10)
                 item, created = get_or_create_watchlist_membership(
-                    self.movie, source="manual" if i % 2 else "letterboxd_resolved"
+                    self.movie, source="manual" if i % 2 else "letterboxd_resolved", user_id=1
                 )
                 results.append((item.pk, created))
             except Exception as exc:  # pragma: no cover - surfaced via assert
@@ -269,7 +269,7 @@ class ConcurrentMembershipTests(TransactionTestCase):
                             cursor.execute("SELECT pg_backend_pid()")
                             backend_pids.put(cursor.fetchone()[0])
                         return importer(
-                            [row_type(movie.title, movie.year, source=source)], client=MagicMock(),
+                            [row_type(movie.title, movie.year, source=source)], client=MagicMock(), user_id=1,
                         )
                     finally:
                         connections.close_all()
@@ -293,7 +293,7 @@ class ConcurrentMembershipTests(TransactionTestCase):
                                 if monotonic() >= deadline:
                                     self.fail("Importer did not wait on the manual transaction")
                                 sleep(0.02)
-                        manual, created = get_or_create_watchlist_membership(movie, source="manual")
+                        manual, created = get_or_create_watchlist_membership(movie, source="manual", user_id=1)
                         self.assertTrue(created)
                     result = future.result(timeout=10)
 

@@ -324,9 +324,8 @@ class LeavingSoonScopeTests(SimpleTestCase):
                 self.assertEqual(self.client.get("/api/leaving-soon/?" + query).status_code, 400)
         self.query.assert_not_called()
 
-    def test_anonymous_owner_follows_the_existing_watchlist_default(self):
-        field = WatchlistItem._meta.get_field("user_id")
-        with patch.object(field, "get_default", return_value=17), \
+    def test_anonymous_owner_follows_the_shared_installation_owner(self):
+        with patch("tracker.views_leaving_soon.legacy_owner_id", return_value=17), \
              patch("tracker.views_leaving_soon.build_leaving_soon", return_value={}) as build:
             self.assertEqual(self.client.get("/api/leaving-soon/?country=NL&user_id=99").status_code, 200)
         self.assertEqual(build.call_args.kwargs["user_id"], 17)

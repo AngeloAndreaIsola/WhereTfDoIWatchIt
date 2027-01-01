@@ -272,7 +272,7 @@ class AccessResolverTests(TestCase):
             audio_languages=["EN"], subtitle_languages=["EN"],
         )
         from tracker.services.offer_pipeline import OfficialOffersPipeline
-        selected = OfficialOffersPipeline()._qualify_offers(
+        selected = OfficialOffersPipeline(user_id=1)._qualify_offers(
             [offer], {provider.slug: provider}, "prime"
         )
         self.assertEqual(selected[0].country, "")

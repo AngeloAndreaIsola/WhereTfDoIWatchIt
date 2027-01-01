@@ -57,7 +57,7 @@ class BulkRefreshScalingTests(TestCase):
             patch.object(connection, "queries_log", deque()),
             CaptureQueriesContext(connection) as queries,
         ):
-            result = bulk.process_watchlist_refresh(budget=size, refresh_service=service, limiter=limiter)
+            result = bulk.process_watchlist_refresh(budget=size, refresh_service=service, limiter=limiter, user_id=1)
             counts = Counter(normalized(q["sql"]) for q in queries)
         self.assertEqual(result["skipped_policy_gated"], size if gate else 0)
         self.assertEqual(result["refreshed"], 0 if gate else size)
@@ -106,7 +106,7 @@ class BulkRefreshScalingTests(TestCase):
             patch.object(bulk, "resolve_source_country", return_value="NL"),
             patch.object(bulk.AvailabilityRefreshService, "refresh_content") as fetch,
         ):
-            result = bulk.process_watchlist_refresh(budget=10, limiter=limiter, content_types=("movie",))
+            result = bulk.process_watchlist_refresh(budget=10, limiter=limiter, content_types=("movie",), user_id=1)
         self.assertEqual([
             (call.args[0].tmdb_id, call.args[0].content_type, call.kwargs["country"])
             for call in fetch.call_args_list

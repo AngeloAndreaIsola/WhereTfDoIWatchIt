@@ -71,7 +71,7 @@ class RunBudgetCases:
             stack.enter_context(patch.object(bulk, "AvailabilityRefreshService", return_value=self.services[WM]))
             if self.queue:
                 return rr.process_refresh_queue(budget=self.budget, service=self.services[SA], limiter=self.limiters[SA])
-            return bulk.process_watchlist_refresh(budget=self.budget, refresh_service=self.services[SA], limiter=self.limiters[SA])
+            return bulk.process_watchlist_refresh(budget=self.budget, refresh_service=self.services[SA], limiter=self.limiters[SA], user_id=1)
 
     def movies_by_tmdb(self, tmdb_id):
         return next(movie for movie in self.movies if movie.tmdb_id == tmdb_id)
@@ -298,7 +298,7 @@ class SweepNegativeEvidenceTests(TestCase):
         with patch.object(rr, "_metered_source_is_unnecessary", side_effect=lambda movie, *a, **kw: movie.pk == self.series.pk), \
              patch.object(bulk, "resolve_source_country", return_value="NL"), \
              patch.object(bulk, "stale_refresh_scopes", return_value=[SA]):
-            result = bulk.process_watchlist_refresh(budget=2, refresh_service=self.service, limiter=self.limiter)
+            result = bulk.process_watchlist_refresh(budget=2, refresh_service=self.service, limiter=self.limiter, user_id=1)
         self.assertEqual(result["skipped_policy_gated"], 1)
         self.assertEqual(result["skipped_upstream_missing"], 1)
         self.assertEqual(result["skipped_cached"], 0)
@@ -319,7 +319,7 @@ class SharedBudgetSchedulingTests(TestCase):
              patch.object(bulk, "stale_refresh_scopes", return_value=[SA]), \
              patch.object(rr, "_service_for_scope", return_value=service), \
              patch.object(rr, "_metered_source_is_unnecessary", return_value=False):
-            result = bulk.process_watchlist_refresh(budget=budget, refresh_service=service, limiter=RateLimiter(SA, daily_limit=None))
+            result = bulk.process_watchlist_refresh(budget=budget, refresh_service=service, limiter=RateLimiter(SA, daily_limit=None), user_id=1)
         self.assertEqual(service.refresh_content.call_count, budget)
         self.assertEqual(result["remaining_budget"], 0)
         self.assertEqual(result["errors"], 1)

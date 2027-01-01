@@ -134,8 +134,9 @@ class Command(BaseCommand):
         if options["country"]:
             return options["country"].strip().upper()
         try:
+            from tracker.services.owner import legacy_owner_id
             from tracker.services.preferences import resolve_source_country
-            resolved = resolve_source_country()
+            resolved = resolve_source_country(legacy_owner_id())
         except Exception:
             resolved = None
         if not resolved:

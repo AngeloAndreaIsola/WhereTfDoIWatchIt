@@ -89,6 +89,7 @@ from .bulk_refresh import (
     is_stale,
     title_level_source_slugs,
 )
+from .owner import legacy_owner_id
 from .preferences import resolve_source_country
 from .refresh_attribution import attribute_refresh_run
 from .catalogue_work import enqueue
@@ -267,7 +268,7 @@ def request_availability_refresh(
     # A missing request-specific country inherits the selected user market;
     # an explicit empty value remains unknown evidence rather than guessing.
     country = (
-        resolve_source_country() if country is None else str(country).strip().upper()
+        resolve_source_country(legacy_owner_id()) if country is None else str(country).strip().upper()
     ) or ""
     freshness_source = source or DEFAULT_SOURCE_SLUG
     try:
@@ -472,7 +473,7 @@ def request_title_refresh(
     "skipped": {source: reason}}``.
     """
     country = (
-        resolve_source_country() if country is None else str(country).strip().upper()
+        resolve_source_country(legacy_owner_id()) if country is None else str(country).strip().upper()
     ) or ""
     base_sources = (
         list(sources) if sources is not None else title_level_source_slugs()
@@ -544,7 +545,7 @@ def request_manual_title_refresh(movie, country):
 
 
 def request_watchlist_refresh(
-    user_id: int = 1,
+    user_id: int,
     *,
     priority: int = RefreshPriority.EXPLICIT,
     if_stale: bool = False,
@@ -608,7 +609,7 @@ def request_watchlist_refresh(
     """
     batch = uuid.uuid4()
     country = (
-        resolve_source_country() if country is None else str(country).strip().upper()
+        resolve_source_country(user_id) if country is None else str(country).strip().upper()
     ) or ""
     base_sources = list(sources) if sources is not None else title_level_source_slugs()
     source_configurations = source_configuration_snapshot(
@@ -1244,7 +1245,7 @@ def _drain_one(
     revision = request.identity_revision
     source = resolve_request_source(request)
     scope_limiter = _limiter_for_scope(source, limiter, limiter_overrides)
-    country = request.country or resolve_source_country() or ""
+    country = request.country or resolve_source_country(legacy_owner_id()) or ""
 
     decision = _prepare_request(request, movie, revision, source, country, scope_limiter, summary,
                                 rate_limit_hit, quota_circuit, permanent_negative_scopes, source_configurations)

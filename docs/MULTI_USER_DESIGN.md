@@ -21,11 +21,11 @@ These tables carry a `user_id`. It is a plain number, not a link to an account.
 | Watchlist | `backend/tracker/models.py:783` | Unique per person and title (line 790). |
 | Watched, rating, review | `backend/tracker/models.py:1510` | Unique per person and title (line 1522). |
 | Watch events | `backend/tracker/models.py:1530` | Unique per person, title, date and link (line 1542). |
-| Extension playback records | `backend/tracker/models.py:1574` | Has the column, but the writer never sets it. |
+| Extension playback records | `backend/tracker/models.py:1574` | Always the installation's owner; see below. |
 
 Most views already ask one function who the viewer is: `viewer_id`, in
 `backend/tracker/services/entitlement_selections.py:17`. It returns the logged-in
-account, then the configured `WTDW_LEGACY_OWNER_ID`, then 1. Tests in
+account, then `legacy_owner_id`: the configured `WTDW_LEGACY_OWNER_ID`, or 1. Tests in
 `backend/tracker/tests/test_request_owner.py` cover this with two viewers. Films,
 series, offers and provider catalogues are not personal and should stay common.
 
@@ -34,21 +34,18 @@ series, offers and provider catalogues are not personal and should stay common.
 1. **Solved: two people can save the same title.** Migration `0075` made the
    watchlist unique per person and title. `SecondOwnerSameTitleTests`
    (`backend/tracker/tests/test_request_owner.py`) covers it.
-2. **The daily refresh serves only user 1**
-   (`backend/tracker/management/commands/refresh_availability.py:34`).
-3. **Refresh requests without a country use user 1's country.**
-   `resolve_source_country` defaults to user 1
-   (`backend/tracker/services/preferences.py:118`) and is called with no person in
-   `backend/tracker/services/refresh_requests.py:270`, `:475`, `:611` and `:1247`,
-   and in `backend/tracker/services/bulk_refresh.py:1116`.
-4. **Many helpers default to user 1**, so a forgotten argument reads the wrong
-   person's data without an error. Examples: `services/membership.py:27`,
-   `services/access.py:298`, `services/preferences.py:45` and `:96`,
-   `services/filtering.py:249` (all under `backend/tracker/`).
+2. **Solved: the daily refresh covers every watchlist.** The `refresh_availability`
+   command goes through them in order within one shared budget.
+3. **Shared refresh work uses the owner's country.** Queued requests and provider
+   catalogues belong to no one person. When they name no country, they use the one of
+   the installation's owner (`legacy_owner_id`, `backend/tracker/services/owner.py`).
+   "Refresh all" on a watchlist uses that person's country.
+4. **Solved: no helper defaults to user 1.** A forgotten person is now an error.
+   `backend/tracker/tests/test_explicit_owner.py` fails if such a default returns. The
+   `user_id` columns themselves still default to 1; application code always sets them.
 5. **The browser extension has no owner.** Its access record holds a token digest,
-   an origin and scopes, but no person (`backend/tracker/models.py:1563`). Records
-   are created without a `user_id` (`backend/tracker/extension_views.py:269`), so
-   they all belong to user 1.
+   an origin and scopes, but no person (`ExtensionCapability`). Its records are
+   assigned to the installation's owner (`backend/tracker/extension_views.py`).
 6. **Anonymous visitors are treated as the owner.** That is `viewer_id`'s fallback.
    It is acceptable only because the ports bind to `127.0.0.1`
    (`docs/DEPLOYMENT.md:6`). It must end on the day login starts.
@@ -149,7 +146,7 @@ and extension playback records have no switch at all.
 ## 7. Plan
 
 0. **Finish #96, without login.** The watchlist is unique per person and title
-   (migration `0075`). Still to do: remove the "user 1" defaults.
+   (migration `0075`), and no code falls back to "user 1" by accident. Done.
 1. **Profiles and login.** Link the owner's account to profile 1 by hand. Stop treating
    anonymous visitors as the owner. Each person sees only their own data.
 2. **Smallest useful sharing.** One household, invites, the watchlist switch and the

@@ -42,7 +42,7 @@ def get_default_ranking_preferences() -> dict[str, Any]:
     return dict(DEFAULT_RANKING_PREFERENCES)
 
 
-def resolve_preferences(user_id: int = 1) -> dict[str, Any]:
+def resolve_preferences(user_id: int) -> dict[str, Any]:
     """Return preference dict for a user.
 
     Keys: audio_languages, subtitle_languages, candidate_countries, current_country,
@@ -93,7 +93,7 @@ def resolve_preferences(user_id: int = 1) -> dict[str, Any]:
     }
 
 
-def build_preference(user_id: int = 1) -> Preference:
+def build_preference(user_id: int) -> Preference:
     """An (unsaved) ``Preference`` instance from :func:`resolve_preferences`.
 
     Shared so every read path (detail verdict, access classification) scores
@@ -115,7 +115,7 @@ def build_preference(user_id: int = 1) -> Preference:
     )
 
 
-def resolve_source_country(user_id: int = 1) -> str | None:
+def resolve_source_country(user_id: int) -> str | None:
     """The user's selected market, for sources that cannot answer without one.
 
     JustWatch is queried per market, so a title-targeted refresh has to say

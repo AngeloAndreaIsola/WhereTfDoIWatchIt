@@ -38,7 +38,7 @@ class CombinedSweepTests(TestCase):
                 with patch.object(source_policy, "consult_metered_only_when_unresolved", return_value=True), \
                      patch.object(bulk, "resolve_source_country", return_value=country), \
                      patch.object(bulk, "stale_refresh_scopes", return_value=[SA]):
-                    result = bulk.process_watchlist_refresh(budget=5, refresh_service=service, limiter=unlimited())
+                    result = bulk.process_watchlist_refresh(budget=5, refresh_service=service, limiter=unlimited(), user_id=1)
                 self.assertEqual(service.refresh_content.call_count, expected)
                 self.assertEqual(result["refreshed"], expected)
 

@@ -2,7 +2,6 @@
 import re
 from collections import defaultdict
 
-from django.conf import settings
 from django.db import transaction
 from django.db.models import F, Q
 from django.utils import timezone
@@ -12,6 +11,7 @@ from availability.models import Country
 from tracker.models import EntitlementChannel, EntitlementPlan, ViewerChannelDeclaration, ViewerMarketSelection
 
 from .entitlement import in_window
+from .owner import legacy_owner_id
 
 
 def viewer_id(request):
@@ -19,8 +19,7 @@ def viewer_id(request):
     user = request.user
     if user.is_authenticated and user.pk is not None:
         return user.pk
-    configured = getattr(settings, "WTDW_LEGACY_OWNER_ID", None)
-    return configured if configured is not None else 1
+    return legacy_owner_id()
 
 
 def normalize_market(value):

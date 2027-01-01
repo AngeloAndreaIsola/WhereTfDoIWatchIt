@@ -313,7 +313,7 @@ class QuarantineVisibilityTests(TestCase):
                      poster_path="/new.jpg"),
         ]
 
-        result = import_rows([LetterboxdRow("Neg", None, uri=uri)], client=tmdb)
+        result = import_rows([LetterboxdRow("Neg", None, uri=uri)], client=tmdb, user_id=1)
 
         tmdb.search.assert_called_once_with("Neg", year=None, content_type="movie")
         self.assertFalse(result.resolved)
