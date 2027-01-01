@@ -39,6 +39,8 @@ services:
       NOTTE_API_KEY: ${NOTTE_API_KEY:-}
       NOTTE_API_KEY_FILE: ${NOTTE_API_KEY_FILE:-}
       DEFAULT_PREFERENCE_PROVIDER: ${DEFAULT_PREFERENCE_PROVIDER:-prime}
+      # Trust "I have this service" where no reviewed plan exists. Keep both equal.
+      TRUST_DECLARED_SUBSCRIPTIONS: ${TRUST_DECLARED_SUBSCRIPTIONS:-1}
       # Consult the metered aggregator only for titles a cheaper source has
       # not already resolved. Set on both the service that enqueues and the
       # worker that drains, since the gate is enforced at both ends: the
@@ -130,6 +132,8 @@ services:
       NOTTE_API_KEY_FILE: ${NOTTE_API_KEY_FILE:-}
       UNOFFICIAL_CATALOGUE_DISCOVERY_SCHEDULES: ${UNOFFICIAL_CATALOGUE_DISCOVERY_SCHEDULES:-}
       DEFAULT_PREFERENCE_PROVIDER: ${DEFAULT_PREFERENCE_PROVIDER:-prime}
+      # Trust "I have this service" where no reviewed plan exists. Keep both equal.
+      TRUST_DECLARED_SUBSCRIPTIONS: ${TRUST_DECLARED_SUBSCRIPTIONS:-1}
       # Same ladder switch as the backend. The worker enforces the gate at
       # drain time independently, so a request that became unnecessary while
       # queued is settled without being attempted — which only works if this

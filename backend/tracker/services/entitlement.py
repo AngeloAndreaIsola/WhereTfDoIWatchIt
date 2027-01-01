@@ -1,5 +1,5 @@
 """Pure evaluation of one title offer under a viewer's declared selection."""
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Mapping
 
@@ -110,6 +110,8 @@ class Entitlement:
             data["observed_at"] = observed.isoformat()
         if self.positive and self.reason in {"PLAN_COVERS_TITLE", "CHANNEL_AND_BASE_COVER_TITLE"}:
             data["caveats"].append("Coverage applies to your declared selection. Account status and playback are unverified.")
+        if self.reason == "SUBSCRIPTION_DECLARED":
+            data["caveats"].append("You said you have this service. Your plan, account status and playback are unverified.")
         return data
 
 
@@ -187,6 +189,37 @@ def evaluate_entitlement(fact, rules, selection, as_of):
     if holding == "no":
         return result("REQUIRES_ADDON", "CHANNEL_NOT_HELD", rule)
     return result("UNKNOWN", "HOLDING_UNCONFIRMED", rule)
+
+
+# Reasons that only say "nobody reviewed this yet". Everything that speaks
+# against an offer (stale, disputed, reported only, excluded, not held) stays.
+UNREVIEWED_REASONS = frozenset({
+    "SOURCE_UNSUPPORTED", "HOLDING_UNCONFIRMED", "PLAN_UNSPECIFIED",
+    "PLAN_UNSUPPORTED", "NO_APPLICABLE_RULE",
+})
+DECLARED_ACTIONS = {
+    "subscription": ("INCLUDED", "SUBSCRIPTION_DECLARED"),
+    "free": PUBLIC_ACTIONS["free"],
+    "free_with_ads": PUBLIC_ACTIONS["free_with_ads"],
+}
+
+
+def trust_declaration(strict, *, holding, current_country):
+    """Accept "I have this service" where the plan review has no answer.
+
+    Only for the service's own offers in the viewer's country. Channels, rent
+    and buy always need their own confirmation.
+    """
+    key = strict.fact.key
+    if (
+        strict.verdict != "UNKNOWN" or strict.reason not in UNREVIEWED_REASONS
+        or holding != "yes" or strict.fact.host
+        or not current_country or key.country != current_country
+        or key.offer_type not in DECLARED_ACTIONS
+    ):
+        return strict
+    verdict, reason = DECLARED_ACTIONS[key.offer_type]
+    return replace(strict, verdict=verdict, reason=reason)
 
 
 def latest_rule(rules):

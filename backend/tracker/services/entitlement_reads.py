@@ -2,11 +2,14 @@
 from collections import defaultdict
 from datetime import datetime
 
+from django.conf import settings
 from django.utils import timezone
 
 from tracker.models import EntitlementChannel, EntitlementCoverage, EntitlementPlan, ReviewedEntitlementPackage, ViewerMarketSelection
 
-from .entitlement import CoverageRule, OfferFact, OfferKey, Selection, evaluate_entitlement, in_window
+from .entitlement import (
+    CoverageRule, OfferFact, OfferKey, Selection, evaluate_entitlement, in_window, trust_declaration,
+)
 from .entitlement_selections import active_at, effective_plan_state
 
 
@@ -24,11 +27,19 @@ class EntitlementContext:
         self.channels = set()
         self.packages = {}
         self.rules = defaultdict(list)
+        self.declared = {}
 
     def load(self, user_id, offers):
         lineages = [row.lineage for row in offers if row.lineage and row.lineage.package_id]
         if not lineages:
             return self
+        if settings.TRUST_DECLARED_SUBSCRIPTIONS:
+            self.declared = {
+                (slug, country): holding
+                for slug, country, holding in ViewerMarketSelection.objects.filter(
+                    user_id=user_id,
+                ).values_list("provider_slug", "billing_country", "holding")
+            }
         # Use the whole request's bounded key set. The package key and profile
         # match below still compare exact tuples.
         packages = active_at(ReviewedEntitlementPackage.objects.filter(
@@ -140,4 +151,11 @@ class EntitlementContext:
         if channel_id and selection and (host, selection.billing_country, channel_id) not in self.channels:
             selection = Selection(selection.provider, selection.billing_country, selection.holding,
                                   selection.plan_state, selection.plan_id)
-        return evaluate_entitlement(fact, rules, selection, self.as_of)
+        strict = evaluate_entitlement(fact, rules, selection, self.as_of)
+        if not settings.TRUST_DECLARED_SUBSCRIPTIONS:
+            return strict
+        # An answer for this country wins over the plain subscription.
+        holding = self.declared.get((provider, current_country), "unspecified")
+        if holding == "unspecified" and provider in self.legacy_holdings:
+            holding = "yes"
+        return trust_declaration(strict, holding=holding, current_country=current_country)

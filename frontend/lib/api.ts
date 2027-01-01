@@ -147,6 +147,7 @@ export type EntitlementVerdict =
 /** Stable reason codes from the shared #103 fixture corpus. */
 export type EntitlementReason =
   | "PLAN_COVERS_TITLE"
+  | "SUBSCRIPTION_DECLARED"
   | "CHANNEL_AND_BASE_COVER_TITLE"
   | "CHANNEL_NOT_HELD"
   | "PUBLIC_FREE"
