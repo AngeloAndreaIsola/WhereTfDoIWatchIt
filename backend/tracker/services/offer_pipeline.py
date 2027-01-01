@@ -24,7 +24,7 @@ class OfficialOffersPipelineResult:
 class OfficialOffersPipeline:
     def __init__(
         self,
-        user_id: int = 1,
+        user_id: int,
         default_provider_slug: str = "prime",
         provider_category_set: Optional[set[str]] = None,
     ):

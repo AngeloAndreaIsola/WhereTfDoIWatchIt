@@ -88,7 +88,7 @@ class MalImportTests(TestCase):
         client.search.return_value = [_series(31646, "3-gatsu no Lion", 2016)]
         result = import_rows(
             [LetterboxdRow(title="3-gatsu no Lion", year=None, source="myanimelist", mal_id=31646)],
-            client=client,
+            client=client, user_id=1,
         )
         client.search.assert_called_once_with(
             "3-gatsu no Lion", year=None, content_type="series"
@@ -104,7 +104,7 @@ class MalImportTests(TestCase):
         client.search.return_value = [_movie(199, "Spirited Away", 2001)]
         result = import_rows(
             [LetterboxdRow(title="Spirited Away", year=None, source="myanimelist", media_type="movie")],
-            client=client,
+            client=client, user_id=1,
         )
         client.search.assert_called_once_with(
             "Spirited Away", year=None, content_type="movie"
@@ -114,7 +114,7 @@ class MalImportTests(TestCase):
     def test_letterboxd_film_import_keeps_movie_kwargs(self):
         client = MagicMock()
         client.search.return_value = [_movie(550, "Fight Club", 1999)]
-        import_rows([LetterboxdRow(title="Fight Club", year=1999)], client=client)
+        import_rows([LetterboxdRow(title="Fight Club", year=1999)], client=client, user_id=1)
         client.search.assert_called_once_with("Fight Club", year=1999, content_type="movie")
 
     def test_same_name_film_and_series_keep_separate_identities(self):
@@ -123,7 +123,7 @@ class MalImportTests(TestCase):
         client.search.return_value = [_series(200, "Same Name", 2020)]
         result = import_rows(
             [LetterboxdRow(title="Same Name", year=None, source="myanimelist")],
-            client=client,
+            client=client, user_id=1,
         )
         self.assertEqual(len(result.resolved), 1)
         series_movie = result.resolved[0].movie
@@ -138,7 +138,7 @@ class MalImportTests(TestCase):
         client.search.return_value = [_series(100, "Series Side", 2020)]
         result = import_rows(
             [LetterboxdRow(title="Series Side", year=None, source="myanimelist")],
-            client=client,
+            client=client, user_id=1,
         )
         self.assertEqual(len(result.resolved), 1)
         self.assertEqual(result.resolved[0].movie.content_type, "series")
@@ -150,7 +150,7 @@ class MalImportTests(TestCase):
         client.search.return_value = [_series(200, "Cached Title", 2020)]
         result = import_rows(
             [LetterboxdRow(title="Cached Title", year=None, source="myanimelist")],
-            client=client,
+            client=client, user_id=1,
         )
         client.search.assert_called_once()  # wrong-type cache hit must not short-circuit
         self.assertEqual(result.resolved[0].movie.content_type, "series")
@@ -161,7 +161,7 @@ class MalImportTests(TestCase):
         client.search.return_value = [_series(1, "Dune", 2021), _series(2, "Dune", 2021)]
         result = import_rows(
             [LetterboxdRow(title="Dune", year=None, source="myanimelist")],
-            client=client,
+            client=client, user_id=1,
         )
         self.assertEqual(result.resolved, [])
         self.assertEqual(len(result.ambiguous), 1)
@@ -175,7 +175,7 @@ class MalImportTests(TestCase):
             "Spirited Away": [_movie(199, "Spirited Away", 2001)],
             "Fullmetal Alchemist: Brotherhood": [_series(5114, "Fullmetal Alchemist: Brotherhood", 2009)],
         }.get(query, [])
-        result = import_rows(rows, client=client)
+        result = import_rows(rows, client=client, user_id=1)
         self.assertEqual(len(result.resolved), 3)
         types = {i.movie.title: i.movie.content_type for i in result.resolved}
         self.assertEqual(types["3-gatsu no Lion"], "series")

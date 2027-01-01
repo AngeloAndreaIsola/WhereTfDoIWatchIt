@@ -24,7 +24,7 @@ def locked_watchlist_memberships(movie: Movie, *, user_id: int):
 
 
 def get_or_create_watchlist_membership(
-    movie: Movie, *, user_id: int = 1, source: str = "manual"
+    movie: Movie, *, user_id: int, source: str = "manual"
 ) -> tuple[WatchlistItem, bool]:
     """Return ``(item, created)`` for the user's single membership of *movie*.
 

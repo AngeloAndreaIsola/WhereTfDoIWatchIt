@@ -231,7 +231,7 @@ class TitleRefreshOwnershipTests(TransactionTestCase):
         def work(pause):
             self.service.refresh_content.side_effect = lambda *args, **kwargs: pause()
             with patch("tracker.services.bulk_refresh.stale_refresh_scopes", return_value=[DEFAULT_SOURCE_SLUG]):
-                return process_watchlist_refresh(budget=1, refresh_service=self.service, limiter=self.limiter)
+                return process_watchlist_refresh(budget=1, refresh_service=self.service, limiter=self.limiter, user_id=1)
         def observe():
             self.assertTrue(TitleRefreshAttempt.objects.filter(identity_revision=self.revision, request=None,
                                                                source=DEFAULT_SOURCE_SLUG, settled_at=None).exists())

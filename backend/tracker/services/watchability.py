@@ -237,7 +237,7 @@ class WatchabilityResult:
         }
 
 
-def get_user_subscriptions(user_id: int = 1) -> set[str]:
+def get_user_subscriptions(user_id: int) -> set[str]:
     """Return set of normalized provider slugs and subscription names for user.
 
     Legacy flat set (slugs + names, plus auto-counted broadcaster/scraper

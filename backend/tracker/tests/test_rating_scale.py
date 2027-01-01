@@ -17,7 +17,7 @@ class RatingScaleTests(TestCase):
 
     def test_diary_reimport_converts_once(self):
         for value in (0.5, 5, 3.5, 3.5):
-            import_rows(self.diary(value), client=Mock(search=Mock(return_value=[])))
+            import_rows(self.diary(value), client=Mock(search=Mock(return_value=[])), user_id=1)
             self.assertEqual(UserMovieData.objects.get().rating, value * 2)
             self.assertEqual(MovieWatchEvent.objects.get().rating, value * 2)
 

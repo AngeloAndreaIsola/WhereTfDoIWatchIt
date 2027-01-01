@@ -246,7 +246,7 @@ def apply_composable_filters(
     if watched_filter in ("watched", "unwatched"):
         watched_movie_ids = set(
             UserMovieData.objects.filter(
-                user_id=preference.user_id if preference else 1,
+                user_id=preference.user_id,
                 is_watched=True,
             ).values_list("movie_id", flat=True)
         )
@@ -315,7 +315,7 @@ def apply_composable_filters(
         offer for batch in evidence_by_movie.values() if batch
         for partition in batch for offer in partition
     ]
-    access = build_user_access(getattr(preference, "user_id", 1) or 1, offers=all_offers)
+    access = build_user_access(preference.user_id, offers=all_offers)
     provider_map = {provider.slug: provider for provider in Provider.objects.all()}
     reach = build_reach(preference, current_country)
     included_only = (

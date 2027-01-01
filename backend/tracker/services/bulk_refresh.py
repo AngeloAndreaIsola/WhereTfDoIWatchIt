@@ -84,6 +84,7 @@ from ..models import (
     TitleAvailabilityCheck,
     WatchlistItem,
 )
+from .owner import legacy_owner_id
 from .preferences import resolve_source_country
 from .rate_limit import (
     RateLimitExceeded,
@@ -452,7 +453,8 @@ def process_daily_watchlist_refresh() -> bool:
 
 def process_watchlist_refresh(
     budget: int = 90,
-    user_id: int = 1,
+    *,
+    user_id: int,
     refresh_service: Optional[AvailabilityRefreshService] = None,
     limiter: Optional[RateLimiter] = None,
     content_types: tuple[str, ...] | list[str] = ("movie", "series"),
@@ -480,7 +482,8 @@ def process_watchlist_refresh(
 
 def _process_watchlist_refresh_locked(
     budget: int = 90,
-    user_id: int = 1,
+    *,
+    user_id: int,
     refresh_service: Optional[AvailabilityRefreshService] = None,
     limiter: Optional[RateLimiter] = None,
     content_types: tuple[str, ...] | list[str] = ("movie", "series"),
@@ -1139,7 +1142,7 @@ def _justwatch_catalogue_runner(
     So the worker delegates to :func:`refresh_justwatch_partitions`, the one
     place that owns JustWatch partition identity, cursors and locking:
 
-        resolve_source_country()
+        resolve_source_country(legacy_owner_id())
             -> (country, provider, content type, year window) partitions
             -> bounded JustWatch catalogue walks
             -> cursor persistence
@@ -1148,8 +1151,8 @@ def _justwatch_catalogue_runner(
     This adds no second JustWatch implementation: it is the same coordinator the
     ``refresh_justwatch_catalogue`` operator command drives, so the worker and
     the command can never disagree about what a JustWatch refresh is. The
-    country is read from ``Preference.current_country`` through the single
-    existing resolver.
+    country is the installation owner's ``Preference.current_country``, read
+    through the single existing resolver: a catalogue belongs to no one person.
     """
     # Imported lazily: ``justwatch_sync`` imports this module's lock helpers at
     # import time, so a module-level import here would be circular.
@@ -1160,7 +1163,7 @@ def _justwatch_catalogue_runner(
         refresh_justwatch_partitions,
     )
 
-    country = resolve_source_country()
+    country = resolve_source_country(legacy_owner_id())
     if not country:
         # Loud, not a silent unscoped fetch: an aggregator asked about the
         # wrong market returns confidently wrong offers.

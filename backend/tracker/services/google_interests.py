@@ -505,7 +505,8 @@ def _search_all(client, title: str, year: Optional[int], attempts: int = 2) -> l
 def import_interests(
     rows: Iterable[GoogleInterestRow],
     client=None,
-    user_id: int = 1,
+    *,
+    user_id: int,
 ) -> GoogleInterestsImportResult:
     """Resolve a list of GoogleInterestRow entries into WatchlistItem rows.
 
@@ -649,7 +650,8 @@ def parse_and_import(
     html: str,
     page_url: str,
     client=None,
-    user_id: int = 1,
+    *,
+    user_id: int,
 ) -> GoogleInterestsImportResult:
     """Parse one page of Google list HTML and import every title found.
 

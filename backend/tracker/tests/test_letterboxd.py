@@ -97,7 +97,7 @@ class ImportTests(TestCase):
             "Inception": [TMDbMovie(tmdb_id=27205, title="Inception", year=2010)],
         })
         rows = [LetterboxdRow(title="Inception", year=2010)]
-        result = import_rows(rows, client=client)
+        result = import_rows(rows, client=client, user_id=1)
         self.assertEqual(len(result.resolved), 1)
         self.assertEqual(len(result.ambiguous), 0)
         self.assertEqual(WatchlistItem.objects.count(), 1)
@@ -108,7 +108,7 @@ class ImportTests(TestCase):
             "The Matrix": [TMDbMovie(tmdb_id=603, title="The Matrix", year=1999)],
         })
         rows = [LetterboxdRow(title="The Matrix", year=None, uri="https://letterboxd.com/film/the-matrix/")]
-        result = import_rows(rows, client=client)
+        result = import_rows(rows, client=client, user_id=1)
         self.assertEqual(len(result.resolved), 1)
         self.assertEqual(len(result.ambiguous), 0)
         self.assertEqual(len(result.skipped), 0)
@@ -125,7 +125,7 @@ class ImportTests(TestCase):
             ],
         })
         rows = [LetterboxdRow(title="Avatar", year=None, uri="https://letterboxd.com/film/avatar/")]
-        result = import_rows(rows, client=client)
+        result = import_rows(rows, client=client, user_id=1)
         self.assertEqual(len(result.resolved), 1)
         self.assertEqual(len(result.ambiguous), 0)
         self.assertEqual(result.resolved[0].movie.tmdb_id, 19995)
@@ -140,7 +140,7 @@ class ImportTests(TestCase):
             ],
         })
         rows = [LetterboxdRow(title="Avatar", year=None, uri="https://letterboxd.com/film/avatar/")]
-        result = import_rows(rows, client=client)
+        result = import_rows(rows, client=client, user_id=1)
         self.assertEqual(len(result.resolved), 0)
         self.assertEqual(len(result.ambiguous), 1)
         amb = result.ambiguous[0]
@@ -169,7 +169,7 @@ class ImportTests(TestCase):
             LetterboxdRow(title="Inception", year=2010, uri="https://letterboxd.com/film/inception/"),
             LetterboxdRow(title="Inception", year=2010, uri="https://letterboxd.com/film/inception/"),
         ]
-        result = import_rows(rows, client=client)
+        result = import_rows(rows, client=client, user_id=1)
         self.assertEqual(len(result.resolved), 2)  # Both resolved to same movie
         self.assertEqual(Movie.objects.count(), 1)
         self.assertEqual(WatchlistItem.objects.count(), 1)
@@ -179,8 +179,8 @@ class ImportTests(TestCase):
             "Inception": [TMDbMovie(tmdb_id=27205, title="Inception", year=2010)],
         })
         rows = [LetterboxdRow(title="Inception", year=2010)]
-        first = import_rows(rows, client=client)
-        second = import_rows(rows, client=client)
+        first = import_rows(rows, client=client, user_id=1)
+        second = import_rows(rows, client=client, user_id=1)
         self.assertEqual(WatchlistItem.objects.count(), 1)
 
     def test_ambiguous_result_structure(self):
@@ -191,7 +191,7 @@ class ImportTests(TestCase):
             ],
         })
         rows = [LetterboxdRow(title="Thing", year=1999, uri="https://letterboxd.com/film/thing/")]
-        result = import_rows(rows, client=client)
+        result = import_rows(rows, client=client, user_id=1)
         self.assertEqual(len(result.ambiguous), 1)
         amb = result.ambiguous[0]
         self.assertIn("title", amb)
@@ -228,7 +228,7 @@ class ImportTests(TestCase):
     def test_no_match_skipped_structure_and_does_not_crash(self):
         client = self._mock_client({})
         rows = [LetterboxdRow(title="Unknown Movie", year=2000, uri="https://letterboxd.com/film/unknown/")]
-        result = import_rows(rows, client=client)
+        result = import_rows(rows, client=client, user_id=1)
         self.assertEqual(len(result.skipped), 1)
         skipped = result.skipped[0]
         self.assertEqual(skipped["title"], "Unknown Movie")
@@ -246,7 +246,7 @@ class ImportTests(TestCase):
             ],
         })
         rows = [LetterboxdRow(title="Thing", year=1999)]
-        result = import_rows(rows, client=client)
+        result = import_rows(rows, client=client, user_id=1)
         # Two same-year candidates → ambiguous flag.
         self.assertEqual(len(result.ambiguous), 1)
         self.assertEqual(len(result.resolved), 0)
@@ -258,7 +258,7 @@ class ImportTests(TestCase):
             "Inception": [TMDbMovie(tmdb_id=27205, title="Inception", year=2010)],
         })
         rows = [LetterboxdRow(title="Inception", year=2010, uri="https://letterboxd.com/film/inception/")]
-        result = import_rows(rows, client=client)
+        result = import_rows(rows, client=client, user_id=1)
         item = result.resolved[0]
         self.assertFalse(hasattr(item, "uri"))
         self.assertFalse(hasattr(item.movie, "uri"))
@@ -292,7 +292,7 @@ class ExtendedLetterboxdImportTests(TestCase):
         self.assertEqual(rows1[0].file_type, "ratings")
         self.assertEqual(rows1[0].rating, 9.0)
 
-        res1 = import_rows(rows1, client=client)
+        res1 = import_rows(rows1, client=client, user_id=1)
         self.assertEqual(res1.ratings_count, 1)
         self.assertEqual(res1.watched_count, 1)
 
@@ -304,7 +304,7 @@ class ExtendedLetterboxdImportTests(TestCase):
         self.assertEqual(rows2[0].file_type, "reviews")
         self.assertEqual(rows2[0].review, "Masterpiece!")
 
-        res2 = import_rows(rows2, client=client)
+        res2 = import_rows(rows2, client=client, user_id=1)
         self.assertEqual(res2.reviews_count, 1)
 
         user_data.refresh_from_db()
@@ -328,7 +328,7 @@ class ExtendedLetterboxdImportTests(TestCase):
         self.assertEqual(rows[0].file_type, "diary")
         self.assertTrue(rows[1].rewatch)
 
-        res = import_rows(rows, client=client)
+        res = import_rows(rows, client=client, user_id=1)
         self.assertEqual(res.diary_events_count, 2)
 
         events = MovieWatchEvent.objects.filter(movie__tmdb_id=27205).order_by("watched_date")
@@ -339,7 +339,7 @@ class ExtendedLetterboxdImportTests(TestCase):
         self.assertTrue(events[1].rewatch)
 
         # Idempotent re-import does not duplicate events
-        res_repeat = import_rows(rows, client=client)
+        res_repeat = import_rows(rows, client=client, user_id=1)
         self.assertEqual(MovieWatchEvent.objects.filter(movie__tmdb_id=27205).count(), 2)
 
     def test_zip_archive_import(self):
@@ -418,7 +418,7 @@ class MyAnimeListImportTests(TestCase):
                 mal_id=31646,
             )
         ]
-        res = import_rows(rows, client=client)
+        res = import_rows(rows, client=client, user_id=1)
         self.assertEqual(len(res.resolved), 1)
         item = res.resolved[0]
         self.assertEqual(item.source, "myanimelist")

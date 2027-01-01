@@ -17,6 +17,7 @@ from django.utils.dateparse import parse_datetime
 from django.views.decorators.csrf import csrf_exempt, csrf_protect, ensure_csrf_cookie
 
 from .models import ExtensionCapability, ExtensionHandshakeChallenge, ExtensionPlaybackRecord
+from .services.owner import legacy_owner_id
 
 _EXTENSION_HEADER = "WhereTfDoIWatchIt-Extension"
 _ALLOWED_SCOPES = {"title:send"}
@@ -267,6 +268,8 @@ def extension_titles_ingest(request: HttpRequest) -> HttpResponse:
         return _extension_error("Invalid detection timestamp.", 400, origin)
 
     record = ExtensionPlaybackRecord.objects.create(
+        # The extension's access token names no person yet (#96).
+        user_id=legacy_owner_id(),
         title=title.strip(),
         content_type=content_type,
         year=payload.get("year") if isinstance(payload.get("year"), int) else None,

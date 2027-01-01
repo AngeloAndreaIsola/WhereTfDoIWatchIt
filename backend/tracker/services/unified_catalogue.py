@@ -387,7 +387,7 @@ def identity_key(tmdb_id, content_type) -> Optional[tuple[int, str]]:
     return (parsed_id, media_type)
 
 
-def watched_identity_keys(items, *, user_id: int = 1) -> set[tuple[int, str]]:
+def watched_identity_keys(items, *, user_id: int) -> set[tuple[int, str]]:
     """Batched watched-state lookup for unofficial catalogue rows.
 
     Returns the identities (id + media type) this user has actually watched.

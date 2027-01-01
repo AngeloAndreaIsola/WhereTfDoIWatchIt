@@ -295,7 +295,7 @@ def build_explicit_access(slugs: Iterable[str]) -> UserAccess:
     )
 
 
-def build_user_access(user_id: int = 1, *, offers=(), as_of=None) -> UserAccess:
+def build_user_access(user_id: int, *, offers=(), as_of=None) -> UserAccess:
     """Build the user's access map from ``Subscription`` rows.
 
     ``access_mode`` decides the bucket; ``none`` means "explicitly not owned"
@@ -812,7 +812,7 @@ def resolve_title(
     elif user_subscriptions is not None:
         access = build_explicit_access(user_subscriptions)
     else:
-        access = build_user_access(getattr(preference, "user_id", 1) or 1, offers=offer_list)
+        access = build_user_access(preference.user_id, offers=offer_list)
 
     reach = build_reach(preference, current_country)
     if provider_map is None:

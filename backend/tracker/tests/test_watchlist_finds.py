@@ -105,7 +105,7 @@ class WatchlistFindTests(FindFixtures, TestCase):
 
     def test_adding_an_imported_title_by_hand_keeps_the_import_rule(self):
         movie = self.add(1, source="letterboxd", days=10)
-        item, created = get_or_create_watchlist_membership(movie, source="manual")
+        item, created = get_or_create_watchlist_membership(movie, source="manual", user_id=1)
         self.assertEqual((item.source, created), ("letterboxd", False))
         check_watchlist(1)
         self.available(1)

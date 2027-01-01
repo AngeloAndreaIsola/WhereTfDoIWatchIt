@@ -102,10 +102,12 @@ class ExtensionApiTests(TestCase):
             ExtensionCapability.objects.get().token_digest,
             hashlib.sha256(raw_token.encode()).hexdigest(),
         )
-        ingest = self._ingest(raw_token)
+        with self.settings(WTDW_LEGACY_OWNER_ID=9701):
+            ingest = self._ingest(raw_token)
         self.assertEqual(ingest.status_code, 200, ingest.content)
         record = ExtensionPlaybackRecord.objects.get(pk=ingest.json()["id"])
         self.assertEqual(record.title, "The Test Film")
+        self.assertEqual(record.user_id, 9701)
         self.assertEqual(record.playback_progress["progressPercent"], 20)
 
     def test_unapproved_challenge_cannot_issue_token_and_denial_is_final(self):

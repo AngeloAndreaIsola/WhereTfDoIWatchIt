@@ -681,7 +681,8 @@ def fetch_profile_rows(
 def import_rows(
     rows: Iterable[LetterboxdRow],
     client: Optional[TMDbClient] = None,
-    user_id: int = 1,
+    *,
+    user_id: int,
     source: str = "letterboxd",
 ) -> ImportResult:
     client = client or TMDbClient(settings.TMDB_API_KEY, timeout=3)
