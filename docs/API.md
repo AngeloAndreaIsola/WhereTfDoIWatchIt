@@ -63,9 +63,9 @@ creates no `AvailabilityRefresh`: there is no watchlist batch or title scope to 
 | `GET` | `/api/watchlist/` | List user watchlist items. |
 | `POST` | `/api/watchlist/` | Upload and parse Letterboxd CSV watchlist file. |
 | `POST` | `/api/watchlist/resolve/` | Resolve selected ambiguous/confirmed movies into watchlist. |
-| `POST` | `/api/importers/personal/preview/` | Read a plain text list without looking up titles. |
+| `POST` | `/api/importers/personal/preview/` | Read a plain text list or dated CSV without looking up titles. |
 | `POST` | `/api/importers/personal/match/` | Find TMDb candidates for up to ten rows. |
-| `POST` | `/api/importers/personal/confirm/` | Add selected titles to the watchlist. |
+| `POST` | `/api/importers/personal/confirm/` | Add selected titles to the watchlist or record dated watches. |
 | `POST` | `/api/importers/personal/undo/` | Undo one confirmed group. |
 | `GET` | `/api/watchlist/report/` | Generate aggregated availability report for watchlist items. |
 | `POST` | `/api/watchlist/refresh/` | Run a budgeted live availability refresh (returns `429` when rate-limited). |
@@ -82,10 +82,12 @@ creates no `AvailabilityRefresh`: there is no watchlist batch or title scope to 
 
 ## Endpoints Detail
 
-### Personal lists → watchlist
+### Personal lists and viewing history
 
 All four routes use `POST` under `/api/importers/personal/`. Responses are JSON.
 Only preview takes multipart data. Send JSON for the other three steps.
+
+#### Lists → watchlist
 
 1. **`preview/`** — Send `kind=list` and `file` (UTF-8 text, one title per line).
    Send pasted text as a file too. Limits: 256 KiB, 2,000 lines, 512 characters per line.
@@ -115,11 +117,38 @@ Only preview takes multipart data. Send JSON for the other three steps.
    memberships. It returns `removed_count` and `kept_count` (still listed, including entries
    added again). Repeating an undo is safe. Title records and queued checks remain.
 
+#### Viewing history → watched
+
+Use the same endpoints, group sizes, request budget and receipt lifetime as for lists.
+
+1. **`preview/`** — Send `kind=history` and `file` (UTF-8 CSV, exact header `Title,Date`,
+   up to 2 MiB, 25,000 data records and 4,096 characters per field). `lines` and rejection
+   `line` numbers count data records from 1, excluding the header. Only valid calendar dates
+   written as `YYYY-MM-DD` qualify. `blank_date`, `invalid_iso_date`, `date_unresolved`
+   and `invalid_column_count` skip that record. Matching titles and years share one row:
+   `{"row":1,"lines":[1,2],"title":"Tin Orchard","year":null,"dates":["2009-01-02","2010-03-04"]}`.
+   More than 400 distinct dates for one title requires splitting the file (`too_many_dates`).
+2. **`match/`** — Send only `row`, `title` and `year` per row. Use `content_type: "all"`.
+   Dates stay out of searches. Leave series unticked until the viewer confirms the whole series.
+3. **`confirm/`** — Example: `{"kind":"history","items":[{"row":1,"tmdb_id":11,"content_type":"movie","dates":["2010-03-04"]}]}`.
+   Return the preview dates unchanged (1–400 per item). Missing, malformed or impossible dates
+   reject the group (`invalid_dates`). `added` means one or more new watch events. Each day
+   counts once across all sources. With no new day, `already_there` leaves even an unmarked
+   title alone. New events mark the title watched and fill an empty watch date with the latest
+   new day. Existing dates, events, ratings, reviews and watchlist entries are preserved.
+4. **`undo/`** — Send each receipt newest first. Undo removes unchanged imported events and
+   restores the previous watched flag and date only if the personal record is unchanged.
+   `removed_count` includes restored or removed personal records and deleted events;
+   `kept_count` counts edited records left alone. Already absent records count toward neither.
+
+#### Errors
+
 Refusals return `{"error":"<code>"}`. Oversize uploads return HTTP 413 (`file_too_large`);
 other validation failures return HTTP 400. Codes include `invalid_request`, `unsupported_kind`,
 `file_required`, `invalid_utf8`, `forbidden_character`, `physical_line_limit_exceeded`,
 `line_codepoint_limit_exceeded`, `unsupported_structured_input`, `invalid_group`, `invalid_row`,
 `invalid_content_type`, `invalid_tmdb_id`, `invalid_receipt` and `receipt_expired`.
+CSV errors also include `invalid_header`, `malformed_csv`, `forbidden_char`, `field_limit` and `row_limit`.
 
 ### 1. Health Check
 
