@@ -26,6 +26,7 @@ const LANGUAGES = [
   { value: "de-DE", label: "German" },
   { value: "es-ES", label: "Spanish" },
   { value: "pt-PT", label: "Portuguese" },
+  { value: "ja-JP", label: "Japanese" },
 ];
 
 /** `saved` is null until the current choice has been read. */
