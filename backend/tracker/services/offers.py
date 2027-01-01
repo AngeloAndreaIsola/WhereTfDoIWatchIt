@@ -38,9 +38,13 @@ class OfferLineage:
     variant_id: str = ""
     observed_at: datetime | None = None
     conflicted: bool = False
+    #: Paid channel the offer needs, when the source names it.
+    channel_name: str = ""
 
     def public_scope(self):
+        channel = {"channel_name": self.channel_name} if self.channel_name else {}
         return {
+            **channel,
             "content_type": self.content_type,
             "tmdb_id": self.title_id,
             "source_package_id": self.package_id or None,

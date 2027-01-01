@@ -3106,7 +3106,8 @@ def _prime_offer_sections(request, item: Movie, *, season, selected_country: str
         # whether a title is watchable, reachable via VPN, purchase-only or
         # genuinely unavailable.
         "watchability": qualify_watchability_dict(
-            access_verdict.to_watchability_dict(), last_known, current=bool(current_offers or reports)
+            access_verdict.to_watchability_dict(), last_known,
+            current=bool(reports) or any(offer.offer_type not in {"rent", "buy"} for offer in current_offers),
         ),
         # Stale ("last seen") or uncorroborated positive offers, classified by
         # the same resolver. History only: never part of ``offers``/counts.
@@ -3114,7 +3115,7 @@ def _prime_offer_sections(request, item: Movie, *, season, selected_country: str
         # Keep the discovered transactional alternatives in their existing section.
         "purchase_offers": [
             row.to_dict() for row in access_verdict.offers
-            if current_offers and row.requires_payment
+            if current_offers and row.requires_payment and row.is_current_country
         ],
     }
     return offers, access_pref, reach

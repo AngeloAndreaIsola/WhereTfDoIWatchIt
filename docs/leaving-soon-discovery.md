@@ -195,7 +195,7 @@ touched. "Expiry evidence" = does the source ever write
 
 | Source (slug) | Role | Countries | Content granularity | Expiry evidence |
 |---|---|---|---|---|
-| streaming_availability | metered aggregator, title-targeted, 100 req/day (`availability/freshness.py:60-62`) | all (API param) | movie/series/season/episode offers | **None — Not proven** (no field writes) |
+| streaming_availability | metered aggregator, title-targeted, 100 req/day (`availability/freshness.py:60-62`) | all (API param) | movie/series/season/episode offers | `expiresOn`, the last day to watch, since January 2027. None when any option of the offer has no end date. |
 | justwatch | broad aggregator, catalogue walk | per-country partitions (`ProviderCataloguePackage.country`, `models.py:380`; `ExternalProviderMapping.country`, `models.py:301-307`) | movie/series/season/episode (`justwatch.py:553-558`) | `availableTo` → `available_until`, semantics unverified |
 | watchmode | metered aggregator | — | title-level | **None — Not proven** |
 | prime_video | catalogue collector | pinned NL (`docs/PLAN.md:27`) | MOVIE/SERIES/SEASON/EPISODE | None (docstring `prime_video.py:116`) |

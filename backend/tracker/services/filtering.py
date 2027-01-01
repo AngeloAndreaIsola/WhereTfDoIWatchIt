@@ -376,7 +376,7 @@ def apply_composable_filters(
             m, last_known_offers, preference, current_country=current_country,
             access=access, provider_map=provider_map,
         )
-        if not reported and not offers:
+        if not reported and all(offer.offer_type in {"rent", "buy"} for offer in offers):
             qualify_watchability(watch_res, last_known)
         else:
             watch_res.last_known = last_known

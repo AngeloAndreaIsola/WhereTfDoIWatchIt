@@ -400,7 +400,8 @@ class OfferProjectionTests(ProductFixture, TestCase):
         self.offer(kind="buy", country=self.de)
         detail = self.client.get("/api/prime/movie/910003/?current_country=NL").json()
         verdicts = {o["offer_type"]: o["entitlement"]["verdict"] for o in detail["offers"] + detail["purchase_offers"]}
-        self.assertEqual(verdicts, {"subscription": "INCLUDED", "rent": "RENT_OR_BUY", "buy": "RENT_OR_BUY"})
+        # The page lists rentals and purchases in the viewer's country only.
+        self.assertEqual(verdicts, {"subscription": "INCLUDED", "rent": "RENT_OR_BUY"})
         self.assertEqual(detail["watchability"]["verdict"], "available_here")
         self.assertEqual([o["offer_type"] for o in detail["watchability"]["purchase_offers"]], ["rent"])
         self.assertFalse(detail["watchability"]["purchase_offers"][0]["is_entitled"])

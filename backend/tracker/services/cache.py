@@ -22,6 +22,7 @@ Legacy write semantics kept here (``_write_result``):
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from typing import Optional
 
 from django.db import transaction
@@ -38,11 +39,21 @@ from .streaming_api import (
 logger = logging.getLogger(__name__)
 
 
+def _streaming(offers):
+    return [offer for offer in offers or [] if offer.offer_type not in ("rent", "buy")]
+
+
 class AvailabilityCache:
     @transaction.atomic
     def _write_result(self, movie: Movie, result: StreamingResult) -> int:
         now = timezone.now()
         written = 0
+        # This older table has one row per service and country, so a rental
+        # would overwrite the included offer.
+        result = replace(
+            result, offers=_streaming(result.offers),
+            seasons=[replace(season, offers=_streaming(season.offers)) for season in result.seasons or []],
+        )
 
         # Season availability comes from the upstream seasons[] payload only —
         # never from TMDb metadata — so a season TMDb knows about but the

@@ -64,6 +64,15 @@ class IngestPassThroughTests(TestCase):
                 row = Availability.objects.get(movie=movie, offer_type=expected)
                 self.assertEqual(row.offer_type, expected)
 
+    def test_a_rental_never_replaces_the_included_row(self):
+        from tracker.models import Movie
+
+        movie = Movie.objects.create(tmdb_id=910003, title="Both", year=2024)
+        offers = [o for raw in ("subscription", "rent") for o in
+                  StreamingAvailabilityClient._parse_offers(self._payload(raw))]
+        AvailabilityCache()._write_result(movie, StreamingResult(tmdb_id=movie.tmdb_id, offers=offers))
+        self.assertEqual(Availability.objects.get(movie=movie).offer_type, "subscription")
+
 
 class AvailabilityOfferTypeModelTests(TestCase):
     def test_model_accepts_new_offer_types(self):

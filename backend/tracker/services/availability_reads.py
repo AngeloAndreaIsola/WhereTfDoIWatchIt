@@ -221,6 +221,7 @@ def _stream_offer(offer, observation, variant=None, *, variant_id="", inherit_la
             observed_at=observation.observed_at or observation.last_seen,
             package_id=_safe_package_value((variant or {}).get("package_id")),
             package_label=_safe_package_value((variant or {}).get("package")), variant_id=variant_id,
+            channel_name=str((variant or {}).get("addon_name") or "")[:100],
         ),
     )
 
@@ -306,8 +307,15 @@ def _offer_lineage(offer, report):
         variant_id = ""
     # Group-level mixed commercial actions are independent. A disagreement
     # over availability/window of the same stable observation is material.
+    # JustWatch's end date has no confirmed meaning: it may stop a departure
+    # from being announced, but not an offer that is open today.
+    starts = {obs.available_from for obs in offer.observations} - {None}
+    ends = {obs.available_until for obs in offer.observations if obs.source != "justwatch"} - {None}
+    material = {"availability", "mapping"}
+    if len(starts) > 1 or len(ends) > 1:
+        material.add("window")
     conflicted = any(
-        conflict.kind in {"availability", "mapping", "window"}
+        conflict.kind in material
         and observation.offer_id in conflict.offer_ids
         for conflict in offer.conflicts
     )

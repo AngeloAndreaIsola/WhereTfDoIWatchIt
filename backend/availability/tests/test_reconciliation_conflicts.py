@@ -234,19 +234,15 @@ class ReconciliationConflictTests(ReconciliationFixtureMixin, TestCase):
         result = self.reconcile_movie()
 
         kinds = self.kinds(result)
-        self.assertEqual(sorted(kind.value for kind in kinds),
-                         ["offer_type", "quality"])
+        # Source B's extra rental does not dispute the subscription.
+        self.assertEqual([kind.value for kind in kinds], ["quality"])
         self.assertEqual(len(kinds), len(set(kinds)))
 
         by_type = {offer.offer_type: offer for offer in result.offers}
         self.assertEqual(
-            sorted(c.kind.value for c in by_type[OfferType.SUBSCRIPTION].conflicts),
-            ["offer_type", "quality"],
+            [c.kind.value for c in by_type[OfferType.SUBSCRIPTION].conflicts], ["quality"],
         )
-        self.assertEqual(
-            [c.kind for c in by_type[OfferType.RENT].conflicts],
-            [ConflictKind.OFFER_TYPE],
-        )
+        self.assertEqual(by_type[OfferType.RENT].conflicts, ())
 
     def test_conflict_reports_leave_the_raw_rows_intact(self):
         self.offer(provider_content_id="a", quality="4K")
