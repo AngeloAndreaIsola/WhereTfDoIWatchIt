@@ -146,50 +146,8 @@ with this explicit uncertainty record.
 
 ## The 42 offers
 
-| provider | region | TMDb | title | year | type | offer | last seen | provider URL |
-|---|---|---:|---|---:|---|---|---|---|
-| hulu | JP | 170 | 28 Days Later | 2002 | movie | subscription | 2026-10-05 | https://www.hulu.jp/watch/100217992 |
-| hulu | JP | 194 | Amélie | 2001 | movie | subscription | 2026-10-05 | https://www.hulu.jp/watch/100006183 |
-| hulu | JP | 278 | The Shawshank Redemption | 1994 | movie | subscription | 2026-10-05 | https://www.hulu.jp/watch/60165934 |
-| hulu | JP | 597 | Titanic | 1997 | movie | subscription | 2026-10-05 | https://www.hulu.jp/watch/100021715 |
-| hulu | JP | 601 | E.T. the Extra-Terrestrial | 1982 | movie | subscription | 2026-10-05 | https://www.hulu.jp/watch/60482696 |
-| hulu | JP | 670 | Oldboy | 2003 | movie | subscription | 2026-10-05 | https://www.hulu.jp/watch/100113542 |
-| hulu | JP | 694 | The Shining | 1980 | movie | subscription | 2026-10-05 | https://www.hulu.jp/watch/60049722 |
-| hulu | JP | 1246 | Rocky Balboa | 2006 | movie | subscription | 2026-10-05 | https://www.hulu.jp/watch/60778413 |
-| hulu | JP | 1791 | The Piano Teacher | 2001 | movie | subscription | 2026-10-05 | https://www.hulu.jp/watch/100135070 |
-| hulu | JP | 3176 | Battle Royale | 2000 | movie | subscription | 2026-10-05 | https://www.hulu.jp/watch/60023962 |
-| hulu | JP | 4232 | Scream | 1996 | movie | subscription | 2026-10-05 | https://www.hulu.jp/watch/40001135 |
-| hulu | JP | 4553 | The Machinist | 2004 | movie | subscription | 2026-10-05 | https://www.hulu.jp/watch/60086710 |
-| hulu | JP | 8835 | Legally Blonde | 2001 | movie | subscription | 2026-10-05 | https://www.hulu.jp/watch/60784494 |
-| hulu | JP | 9693 | Children of Men | 2006 | movie | subscription | 2026-10-05 | https://www.hulu.jp/watch/60024194 |
-| hulu | JP | 10494 | Perfect Blue | 1998 | movie | subscription | 2026-10-05 | https://www.hulu.jp/watch/100060301 |
-| hulu | JP | 11645 | Ran | 1985 | movie | subscription | 2026-10-05 | https://www.hulu.jp/watch/100023544 |
-| hulu | JP | 11660 | Following | 1999 | movie | subscription | 2026-10-05 | https://www.hulu.jp/watch/100206652 |
-| hulu | JP | 14537 | Harakiri | 1962 | movie | subscription | 2026-10-05 | https://www.hulu.jp/watch/60041148 |
-| hulu | JP | 324786 | Hacksaw Ridge | 2016 | movie | subscription | 2026-10-05 | https://www.hulu.jp/watch/100058077 |
-| hulu | JP | 376867 | Moonlight | 2016 | movie | subscription | 2026-10-05 | https://www.hulu.jp/watch/100024520 |
-| hulu | JP | 559907 | The Green Knight | 2021 | movie | subscription | 2026-10-05 | https://www.hulu.jp/watch/100137960 |
-| hulu | JP | 666277 | Past Lives | 2023 | movie | subscription | 2026-10-05 | https://www.hulu.jp/watch/100198463 |
-| hulu | JP | 693134 | Dune: Part Two | 2024 | movie | subscription | 2026-10-05 | https://www.hulu.jp/watch/100181748 |
-| hulu | JP | 1233413 | Sinners | 2025 | movie | subscription | 2026-10-05 | https://www.hulu.jp/watch/100235395 |
-| hulu | JP | 1244492 | Look Back | 2024 | movie | subscription | 2026-10-05 | https://www.hulu.jp/watch/100246985 |
-| max | NL | 674324 | The Banshees of Inisherin | 2022 | movie | subscription | 2026-10-19 | https://play.hbomax.com/show/7e05abfb-5f40-49c4-ad2d-2a240328b049 |
-| max | NL | 1061474 | Superman | 2025 | movie | subscription | 2026-10-05 | https://play.hbomax.com/show/b22d075e-d037-4c61-9b03-2e406f293b0e |
-| netflix | CA | 12153 | White Chicks | 2004 | movie | subscription | 2026-10-05 | https://www.netflix.com/title/60034587 |
-| netflix | JP | 391713 | Lady Bird | 2017 | movie | subscription | 2026-10-05 | https://www.netflix.com/title/80205227 |
-| netflix | NL | 335 | Once Upon a Time in the West | 1968 | movie | subscription | 2026-10-06 | https://www.netflix.com/title/60031884 |
-| netflix | NL | 391713 | Lady Bird | 2017 | movie | subscription | 2026-10-05 | https://www.netflix.com/title/80205227 |
-| paramount | CA | 4232 | Scream | 1996 | movie | subscription | 2026-10-05 | https://www.cbs.com/movies/scream/yh8qG9949D8fvJa0dFmY1C_SilOYt2hS |
-| paramount | CA | 64690 | Drive | 2011 | movie | subscription | 2026-10-05 | https://www.cbs.com/movies/drive-2011/ALVE01KWX8GPXWE8B89Q5WC72C967S |
-| pluto_tv | CA | 503919 | The Lighthouse | 2019 | movie | free | 2026-10-05 | https://pluto.tv/on-demand/movies/the-lighthouse-ca-2020-1-1 |
-| tubi | CA | 5 | Four Rooms | 1995 | movie | free | 2026-10-05 | https://tubitv.com/movies/100049651 |
-| tubi | CA | 539 | Psycho | 1960 | movie | free | 2026-10-05 | https://tubitv.com/movies/660351 |
-| tubi | CA | 670 | Oldboy | 2003 | movie | free | 2026-10-05 | https://tubitv.com/movies/100033628 |
-| tubi | CA | 8346 | My Big Fat Greek Wedding | 2002 | movie | free | 2026-10-05 | https://tubitv.com/movies/100020635 |
-| tubi | CA | 11013 | Secretary | 2002 | movie | free | 2026-10-05 | https://tubitv.com/movies/316454 |
-| tubi | CA | 324786 | Hacksaw Ridge | 2016 | movie | free | 2026-10-05 | https://tubitv.com/movies/100040523 |
-| tubi | CA | 376867 | Moonlight | 2016 | movie | free | 2026-10-05 | https://tubitv.com/movies/100040490 |
-| tubi | CA | 503919 | The Lighthouse | 2019 | movie | free | 2026-10-05 | https://tubitv.com/movies/100021964 |
+The title rows were removed on 1 January 2027, because Watchmode's terms do not
+allow sharing its data. The owner keeps a private copy.
 
 ## Reproduction
 
