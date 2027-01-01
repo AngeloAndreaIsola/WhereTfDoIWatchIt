@@ -1,6 +1,7 @@
 from django.urls import path, re_path
 from . import views, api_v2, views_leaving_soon, views_personal_import, views_rating
 from . import extension_views
+from . import views_watchlist_updates
 from .views_subscription_refresh import subscription_refresh
 
 urlpatterns = [
@@ -43,6 +44,9 @@ urlpatterns = [
     path("scrapers/confirm-match/", views.scraper_confirm_match, name="scraper-confirm-match"),
     path("preferences/", views.preferences, name="preferences"),
     path("watchlist/", views.watchlist, name="watchlist"),
+    path("watchlist/updates/", views_watchlist_updates.updates, name="watchlist-updates"),
+    path("watchlist/updates/<int:pk>/", views_watchlist_updates.change_update, name="watchlist-update"),
+    path("watchlist/updates/read-all/", views_watchlist_updates.read_all, name="watchlist-read-all"),
     path("watchlist/refresh/", views.watchlist_refresh, name="watchlist-refresh"),
     path(
         "watchlist/refresh-explicit/",
