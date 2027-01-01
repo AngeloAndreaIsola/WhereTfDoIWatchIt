@@ -406,6 +406,50 @@ class BulkRefreshSummary:
         return asdict(self)
 
 
+def process_daily_watchlist_refresh() -> bool:
+    """Claim one local day before any provider I/O; return whether work ran."""
+    from .refresh_requests import title_drain_lock
+
+    remaining = settings.WATCHLIST_DAILY_REFRESH_TITLES
+    if not remaining:
+        return False
+    now = timezone.localtime()
+    if now.hour < 4:
+        return False
+    service = "daily_watchlist"
+    claims = RefreshRun.objects.filter(service=service, started_at__date=now.date())
+    if claims.exists():  # Avoid opening a lock session on every idle tick.
+        return False
+    with title_drain_lock() as acquired:
+        if not acquired or claims.exists():
+            return False
+        if current_evidence(RefreshRequest.objects.filter(
+            status=RefreshRequestStatus.PENDING, movie__is_quarantined=False,
+        )).exists():
+            return False
+
+        claim = RefreshRun.objects.create(service=service, started_at=now)
+        try:
+            users = WatchlistItem.objects.order_by("user_id").values_list("user_id", flat=True).distinct()
+            for user_id in users:
+                # Already own the command's non-reentrant drain lock. Never
+                # drain newly queued requests as part of this restricted sweep.
+                result = _process_watchlist_refresh_locked(
+                    budget=remaining, user_id=user_id, sweep_only_source="streaming_availability",
+                )
+                remaining = result["remaining_budget"]
+                claim.rows_refreshed += result["refreshed"]
+                claim.rate_limited = result["rate_limited"]
+                if not remaining or claim.rate_limited:
+                    break
+        except Exception:
+            logger.exception("daily_watchlist_refresh_failed")
+            claim.error = "daily watchlist refresh failed"
+        claim.finished_at = timezone.now()
+        claim.save()
+        return True
+
+
 def process_watchlist_refresh(
     budget: int = 90,
     user_id: int = 1,
@@ -440,6 +484,7 @@ def _process_watchlist_refresh_locked(
     refresh_service: Optional[AvailabilityRefreshService] = None,
     limiter: Optional[RateLimiter] = None,
     content_types: tuple[str, ...] | list[str] = ("movie", "series"),
+    sweep_only_source: str | None = None,
 ) -> dict:
     """Batch refresh watchlist movie availability up to budget limit.
 
@@ -537,7 +582,7 @@ def _process_watchlist_refresh_locked(
     )
 
     current_country = resolve_source_country(user_id)
-    queue_owned = _drain_refresh_requests_locked(
+    queue_owned = set() if sweep_only_source is not None else _drain_refresh_requests_locked(
         summary=summary,
         service=service,
         limiter=limiter,
@@ -595,6 +640,8 @@ def _process_watchlist_refresh_locked(
             aggregators=aggregators,
             now=moment,
         )
+        if sweep_only_source is not None:
+            stale_scopes = [slug for slug in stale_scopes if slug == sweep_only_source]
         if not stale_scopes:
             summary.skipped_cached += 1
             continue
