@@ -1,7 +1,9 @@
 from datetime import timedelta
+from io import StringIO
 from threading import Barrier, Thread
 from unittest.mock import patch
 
+from django.core.management import call_command
 from django.db import IntegrityError, connection, connections, transaction
 from django.test import TestCase, TransactionTestCase
 from django.test.utils import CaptureQueriesContext
@@ -120,6 +122,55 @@ class WatchlistFindTests(FindFixtures, TestCase):
         self.assertEqual(check_watchlist(1, now=self.now + timedelta(days=3)), 0)
         self.assertTrue(WatchlistFind.objects.get().notify)
 
+
+WORKER = "tracker.management.commands.refresh_worker"
+
+
+class WorkerFindTests(TestCase):
+    def setUp(self):
+        super().setUp()
+        self.claim = self.enterContext(patch(f"{WORKER}.claim_active_run", return_value=None))
+        self.enterContext(patch(f"{WORKER}.reconcile_stale_runs", return_value=[]))
+        self.lifecycle = self.enterContext(patch(f"{WORKER}.AvailabilityRefreshLifecycle"))
+        self.summary = {"requests_drained": 0, "errors": 0, "rate_limited": False}
+        self.enterContext(patch(f"{WORKER}.process_refresh_queue", return_value=self.summary))
+        self.catalogue = self.enterContext(patch(f"{WORKER}.process_pending_catalogue_refresh", return_value=[]))
+        self.enterContext(patch(f"{WORKER}.process_due_discovery_schedules", return_value={"status": "DISABLED"}))
+        self.check = self.enterContext(patch(f"{WORKER}.check_all_watchlists"))
+
+    def tick(self, lane="both"):
+        call_command("refresh_worker", "--once", "--lane", lane, stdout=StringIO())
+
+    def test_idle_round_does_not_check(self):
+        with self.assertNumQueries(0):
+            self.tick()
+            self.summary["rate_limited"] = True
+            self.catalogue.return_value = [("source", status) for status in ("lost", "refunded", "unknown")]
+            self.tick()
+        self.check.assert_not_called()
+
+    def test_catalogue_and_combined_rounds_check_once(self):
+        for outcome in ("done", "failed", "unsafe", "exhausted"):
+            self.catalogue.return_value = [("source", outcome)]
+            self.tick("catalogue")
+            self.check.assert_called_once_with()
+            self.check.reset_mock()
+        self.summary["requests_drained"] = 2
+        self.tick()
+        self.check.assert_called_once_with()
+
+    def test_failed_check_does_not_stop_the_worker(self):
+        run = self.claim.return_value = object()
+        self.summary["requests_drained"] = 1
+        self.check.side_effect = RuntimeError("failed check")
+        with self.assertLogs(WORKER, level="ERROR"):
+            self.tick("title")
+        self.check.assert_called_once_with()
+        self.lifecycle.finalise.assert_called_once_with(run)
+        self.lifecycle.fail.assert_not_called()
+
+
+class WatchlistVerdictTests(FindFixtures, TestCase):
     def test_vpn_find_names_the_country(self):
         self.add(1)
         self.available(1, country=self.us)
