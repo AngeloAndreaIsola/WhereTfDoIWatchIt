@@ -30,11 +30,11 @@ OBSERVED = {
     829: (877001, "Case", 2020),
 }
 INVENTORY_ONLY = {
-    814: "provenance and upstream identity unverified",
     825: "preserve genuine Evacuation metadata for separate identity review",
-    827: "upstream identity unverified after a 502",
 }
-CONFIRMED_SYNTHETIC = {818}
+# TMDb was asked for every number on December 31, 2026. Either it has no such
+# movie or the number is another movie, so no row describes a real title.
+CONFIRMED_SYNTHETIC = frozenset(OBSERVED) - frozenset(INVENTORY_ONLY)
 BLOCKING_RELATIONS = (
     "watchlist_items", "user_data", "watch_events", "availabilities",
     "language_infos", "scraped_mappings", "bootstrap_evidence",

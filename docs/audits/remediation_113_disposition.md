@@ -62,3 +62,21 @@ the command's audited restore path. Serving review and action remain pending.
 [issue]: https://github.com/AngeloAndreaIsola/WhereTfDoIWatchIt/issues/113
 [sentinel]: https://github.com/AngeloAndreaIsola/WhereTfDoIWatchIt/blob/67adad110afc3da4b253f01cd0fe6ae16db7a5f0/backend/tracker/tests/test_availability_report_evidence.py#L676-L689
 [rehearsal]: https://github.com/AngeloAndreaIsola/WhereTfDoIWatchIt/issues/113#issuecomment-7041466562
+
+## Update, January 1, 2027
+
+The missing upstream evidence is now available. On December 31, 2026 TMDb was
+asked for every number in the table.
+
+| Answer | Rows |
+| --- | --- |
+| No such movie (HTTP 404) | 819, 820, 824, 826, 827 |
+| Another movie than the stored title | 814 *Women Talking and Cooking*, 818 *Unforgiven*, 821 *Nenette and Boni*, 822 *European Concert 1994*, 823 *Condemned to Hang*, 828 *In These Parts*, 829 *Jersey All Pro Wrestling Presents 20th Anniversary Show* |
+
+So none of these twelve rows describes a real title, whatever inserted them.
+They are now eligible for quarantine. This replaces "Unknown" in the table
+above. Row 825 stays out: it holds genuine metadata of *Evacuation*, and only
+its title needs the guarded repair of `repair_canonical_title`.
+
+The other checks of the command still apply, and applying it to the serving
+database still needs a verified backup and the owner's approval.
