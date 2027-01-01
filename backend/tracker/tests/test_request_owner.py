@@ -5,7 +5,6 @@ from unittest.mock import MagicMock, patch
 
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.db import IntegrityError
 from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -455,56 +454,62 @@ class DefaultOwnerTests(RequestOwnerTestCase):
 
 
 class SecondOwnerSameTitleTests(RequestOwnerTestCase):
-    """Current limit: (movie, source) is unique across owners until #96 migrates it."""
+    """Two owners can save the same title, each from the same source (#96)."""
 
     def setUp(self):
         super().setUp()
         self.client = APIClient()
         self.client.force_login(self.bob)
 
-    def test_manual_add_answers_502_and_writes_nothing(self):
+    def assert_both_own_it_once(self, source):
+        self.assertCountEqual(
+            WatchlistItem.objects.filter(movie=self.shared).values_list("user_id", "source"),
+            [(ALICE, source), (BOB, source)],
+        )
+
+    @patch("tracker.services.enrichment.TMDbClient")
+    def test_manual_add(self, client_cls):
+        client_cls.return_value.details.return_value = TMDbItem(
+            tmdb_id=self.shared.tmdb_id, title="Shared", year=2020, content_type="movie",
+        )
         WatchlistItem.objects.create(user_id=ALICE, movie=self.shared, source="manual")
-        with patch(
-            "tracker.views.resolve_movie_for_association",
-            return_value=(self.shared, MagicMock()),
-        ), patch("tracker.views.lock_publication_row", return_value=self.shared):
+        for expected in (201, 200):
             response = self.client.post(
                 "/api/watchlist/add/", {"tmdb_id": self.shared.tmdb_id}, format="json",
             )
-        self.assertEqual(response.status_code, 502, response.content)
-        self.assertIn("uniq_watchlistitem_movie_source", json.dumps(response.data))
-        self.assertEqual(self.owners_of(self.shared), [ALICE])
+            self.assertEqual(response.status_code, expected, response.content)
+            self.assert_both_own_it_once("manual")
 
-    def test_resolve_raises_and_writes_nothing(self):
+    def test_resolve(self):
         WatchlistItem.objects.create(
             user_id=ALICE, movie=self.shared, source="letterboxd_resolved",
         )
-        with self.assertRaises(IntegrityError):
-            self.client.post(
+        for expected in (201, 200):
+            response = self.client.post(
                 "/api/watchlist/resolve/",
                 {"selections": [{"tmdb_id": self.shared.tmdb_id}]}, format="json",
             )
-        self.assertEqual(self.owners_of(self.shared), [ALICE])
+            self.assertEqual(response.status_code, expected, response.content)
+            self.assert_both_own_it_once("letterboxd_resolved")
 
-    def test_import_raises_and_writes_nothing(self):
+    def test_import(self):
         WatchlistItem.objects.create(user_id=ALICE, movie=self.shared, source="letterboxd")
         rows = [LetterboxdRow(title="Shared", year=2020)]
-        with patch("tracker.views.fetch_profile_rows", return_value=(rows, 1)):
-            with self.assertRaises(IntegrityError):
-                self.client.post(
+        for _ in range(2):
+            with patch("tracker.views.fetch_profile_rows", return_value=(rows, 1)):
+                response = self.client.post(
                     "/api/importers/letterboxd-url/",
                     {"url": "https://letterboxd.com/someone/watchlist/"}, format="json",
                 )
-        self.assertEqual(self.owners_of(self.shared), [ALICE])
+            self.assertEqual(response.status_code, 200, response.content)
+            self.assert_both_own_it_once("letterboxd")
 
-    def test_another_source_works(self):
-        WatchlistItem.objects.create(user_id=ALICE, movie=self.shared, source="manual")
-        response = self.client.post(
-            "/api/watchlist/resolve/",
-            {"selections": [{"tmdb_id": self.shared.tmdb_id}]}, format="json",
-        )
-        self.assertEqual(response.status_code, 201, response.content)
-        self.assertCountEqual(self.owners_of(self.shared), [ALICE, BOB])
+    def test_removing_it_keeps_the_other_owners_entry(self):
+        for owner in (ALICE, BOB):
+            WatchlistItem.objects.create(user_id=owner, movie=self.shared, source="manual")
+        response = self.client.delete(f"/api/watchlist/remove/{self.shared.tmdb_id}/")
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(self.owners_of(self.shared), [ALICE])
 
 
 @override_settings(WTDW_LEGACY_OWNER_ID=None)

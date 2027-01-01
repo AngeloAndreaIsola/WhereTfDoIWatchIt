@@ -787,7 +787,7 @@ class WatchlistItem(models.Model):
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(fields=["movie", "source"], name="uniq_watchlistitem_movie_source")
+            models.UniqueConstraint(fields=["user_id", "movie"], name="uniq_watchlistitem_user_movie")
         ]
 
     def __str__(self):

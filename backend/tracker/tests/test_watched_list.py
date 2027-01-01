@@ -164,12 +164,12 @@ class WatchedListTests(TestCase):
         self.assertEqual(result["results"], [])
         self.assertEqual(result["pagination"]["page"], int("9" * 100))
 
-    def test_watchlist_sources_do_not_duplicate_rows_or_inflate_event_counts(self):
-        movie = self.add_title(1, "Multiple sources")
+    def test_other_peoples_watchlists_do_not_duplicate_rows_or_inflate_event_counts(self):
+        movie = self.add_title(1, "On three watchlists")
         self.add_title(2, "Not in watchlist")
         other_user = self.add_title(3, "Other user's watchlist")
-        for source in ("manual", "letterboxd", "google"):
-            WatchlistItem.objects.create(movie=movie, source=source)
+        for user_id in (1, 2, 3):
+            WatchlistItem.objects.create(movie=movie, user_id=user_id)
         WatchlistItem.objects.create(movie=other_user, user_id=2)
         for day in (1, 2, 3):
             MovieWatchEvent.objects.create(movie=movie, watched_date=date(2024, 1, day))

@@ -22,7 +22,23 @@ class WatchlistInventoryTests(TransactionTestCase):
             "inbound_constraints": [], "duplicate_group_count": 0, "groups": [],
         })
 
+    def use_constraint(self, drop, add, columns):
+        with connection.cursor() as cursor:
+            cursor.execute(f"""
+                ALTER TABLE tracker_watchlistitem
+                DROP CONSTRAINT {drop}, ADD CONSTRAINT {add} UNIQUE ({columns})
+            """)
+
+    def allow_duplicates(self):
+        """Recreate the constraint from before migration 0075 for this test."""
+        old = ("uniq_watchlistitem_movie_source", "movie_id, source")
+        new = ("uniq_watchlistitem_user_movie", "user_id, movie_id")
+        self.use_constraint(new[0], *old)
+        self.addCleanup(self.use_constraint, old[0], *new)
+        self.addCleanup(WatchlistItem.objects.all().delete)
+
     def test_inventory_captures_duplicates_and_inbound_rows_without_mutation(self):
+        self.allow_duplicates()
         movie = Movie.objects.create(tmdb_id=21, title="Indexed title")
         first = WatchlistItem.objects.create(user_id=1, movie=movie, source="letterboxd")
         second = WatchlistItem.objects.create(user_id=1, movie=movie, source="manual")

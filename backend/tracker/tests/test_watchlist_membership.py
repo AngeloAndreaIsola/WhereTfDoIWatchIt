@@ -47,15 +47,14 @@ class MembershipServiceTests(TestCase):
             self.assertEqual(item.source, "letterboxd")
         self.assertEqual(WatchlistItem.objects.count(), 1)
 
-    def test_existing_duplicate_rows_and_watched_state_are_preserved(self):
+    def test_reimport_preserves_the_existing_row_and_watched_state(self):
         movie = Movie.objects.create(tmdb_id=680, title="Pulp Fiction", year=1994)
-        first = WatchlistItem.objects.create(movie=movie, source="letterboxd")
-        duplicate = WatchlistItem.objects.create(movie=movie, source="manual")
+        first = WatchlistItem.objects.create(movie=movie, source="manual")
         watched = UserMovieData.objects.create(movie=movie, is_watched=True, rating=4)
         result = import_rows([LetterboxdRow(movie.title, movie.year)], client=MagicMock())
 
         self.assertEqual([item.pk for item in result.resolved], [first.pk])
-        self.assertCountEqual(WatchlistItem.objects.values_list("pk", flat=True), [first.pk, duplicate.pk])
+        self.assertEqual(list(WatchlistItem.objects.values_list("pk", "source")), [(first.pk, "manual")])
         watched.refresh_from_db()
         self.assertTrue(watched.is_watched)
         self.assertEqual(watched.rating, 4)

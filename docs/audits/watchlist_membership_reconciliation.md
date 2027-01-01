@@ -18,9 +18,9 @@ without checking the user's destination title under that lock.
 All application entry paths now serialize on the same Movie row. API and
 import writes reuse the lowest existing PK under the lock. Admin forms
 hold that lock from validation to save in the admin POST transaction and
-report a duplicate as a form error. The existing schema still constrains
-`(movie_id, source)`. Direct database or fixture writes remain outside the
-application lock protocol until database uniqueness is established.
+report a duplicate as a form error. Since migration `0075` the database also
+refuses a second row for the same user and title, including from direct
+database or fixture writes, which do not take the application lock.
 
 ## Read-only inventory
 
@@ -54,32 +54,32 @@ HAVING count(*) > 1
 ORDER BY user_id, movie_id;
 ```
 
-If duplicates already exist, helpers reuse the lowest existing PK for
-stable results. They leave all historical rows, membership provenance,
-watched state, ratings and watch events available for review.
+On a database that has not been migrated yet, helpers reuse the lowest
+existing PK for stable results. They leave all historical rows, membership
+provenance, watched state, ratings and watch events available for review.
 
-## Database constraint and reconciliation under #96
+## Database constraint under #96
 
-Review the authenticated owner contract before deciding whether the
-constraint uses the legacy `(user_id, movie_id)` pair or the new authenticated
-owner foreign key. Explicitly choose which authenticated account inherits
-legacy user 1 and decide how dependent user state, exports and background
-jobs resolve that owner. Replacing the current source-based uniqueness
-before that decision would change access behavior in the single-user app.
+Migration `0075_watchlist_unique_owner_title` replaces the unique constraint on
+`(movie_id, source)` with one on `(user_id, movie_id)`, as the owner approved on
+#96 on 2026-11-22. Two people can now save the same title from the same source,
+and one person cannot hold it twice. `user_id` stays the existing number; no
+login account inherits legacy user 1. The migration changes no rows.
 
-For any duplicate group, prepare a reviewed manifest with each row's ID,
-source and timestamp, the exact surviving membership, and all inbound
-references. Preserve the provenance of every source in durable review
-evidence. Keep `UserMovieData` and `MovieWatchEvent` records separate from
-membership reconciliation. Require a fresh PostgreSQL backup with a
-verified checksum and successful isolated restore before any approved
-live cleanup.
+Both directions lock the table, look for rows that break the constraint about
+to be added, and stop with nothing changed if there are any:
 
-After approval, pause membership writers, repeat the inventory and abort
-on manifest or ownership drift. Rehearse reconciled data and the chosen
-database constraint in a clone. Verify each owner's memberships, source
-history and watched data and exercise concurrent inserts. Commit an
-explicitly approved constraint only once there are zero unresolved
-duplicate groups. Reopen writes only after the matching application and
-worker checks pass. Roll back with the verified pre-change restore and
-matching application image while writers remain paused.
+- **Forward** refuses when one user has a title more than once. Run the
+  inventory above and prepare a reviewed manifest with each row's ID, source and
+  timestamp, the surviving membership, and all inbound references. Keep
+  `UserMovieData` and `MovieWatchEvent` records separate. Do not delete rows
+  without approval.
+- **Reverse** refuses when two users saved the same title from the same source,
+  because the old constraint cannot hold both. Restore the backup instead.
+
+The previous application version also works with the new constraint, so an
+application rollback does not need the migration reversed.
+
+Before migrating a live database: take a backup and check that it restores, stop
+the workers and the web application, and repeat the inventory. Reopen after the
+page and worker checks pass.

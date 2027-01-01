@@ -17,6 +17,7 @@ from tracker.models import (
 )
 from tracker.services.filtering import apply_composable_filters
 from tracker.services.identity_revisions import current_revision
+from tracker.services.membership import get_or_create_watchlist_membership
 from tracker.services.watchlist_finds import check_all_watchlists, check_watchlist
 from tracker.tests.reviewed_entitlement import record_reviewed_offer
 
@@ -102,10 +103,10 @@ class WatchlistFindTests(FindFixtures, TestCase):
         self.assertEqual(WatchlistFind.objects.filter(found_at__isnull=False).count(), 5)
         self.assertCountEqual(WatchlistFind.objects.filter(notify=True).values_list("tmdb_id", flat=True), [2, 4])
 
-    def test_oldest_watchlist_entry_decides(self):
+    def test_adding_an_imported_title_by_hand_keeps_the_import_rule(self):
         movie = self.add(1, source="letterboxd", days=10)
-        manual = WatchlistItem.objects.create(movie=movie, source="manual")
-        WatchlistItem.objects.filter(pk=manual.pk).update(added_at=self.now - timedelta(days=3))
+        item, created = get_or_create_watchlist_membership(movie, source="manual")
+        self.assertEqual((item.source, created), ("letterboxd", False))
         check_watchlist(1)
         self.available(1)
         self.assertEqual(check_watchlist(1), 0)

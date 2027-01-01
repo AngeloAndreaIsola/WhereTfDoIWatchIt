@@ -103,10 +103,11 @@ class WatchlistItemTests(TestCase):
     def setUp(self):
         self.movie = Movie.objects.create(tmdb_id=3, title="O", year=2018)
 
-    def test_movie_source_unique(self):
+    def test_one_entry_per_user_and_movie_whatever_the_source(self):
         WatchlistItem.objects.create(movie=self.movie, source="letterboxd")
+        WatchlistItem.objects.create(user_id=97, movie=self.movie, source="letterboxd")
         with self.assertRaises(IntegrityError):
-            WatchlistItem.objects.create(movie=self.movie, source="letterboxd")
+            WatchlistItem.objects.create(movie=self.movie, source="manual")
 
     def test_user_id_defaults_to_one(self):
         self.assertEqual(WatchlistItem.objects.create(movie=self.movie).user_id, 1)
