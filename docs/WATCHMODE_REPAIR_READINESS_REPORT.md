@@ -60,8 +60,8 @@ These four are excluded from the filtered repair allowlist and must not receive 
 
 ### Audit artifacts
 
-- `docs/WATCHMODE_OFFER_VERIFICATION.csv` — 183-row per-offer inventory with evidence, status, and disposition.
-- `docs/WATCHMODE_VERIFIED_OFFER_IDS.json` — 179 verified IDs, 4 unresolved IDs/reasons, method counts, and request counts.
+- `WATCHMODE_OFFER_VERIFICATION.csv` (private since 1 January 2027: Watchmode's terms do not allow sharing its data) — 183-row per-offer inventory with evidence, status, and disposition.
+- `WATCHMODE_VERIFIED_OFFER_IDS.json` (private, same reason) — 179 verified IDs, 4 unresolved IDs/reasons, method counts, and request counts.
 
 ---
 

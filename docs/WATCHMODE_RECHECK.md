@@ -25,14 +25,8 @@ several provider/region claims checked, and those claims must never be merged.
 The 42 offers therefore produce **36 title groups**; six titles have claims at
 more than one provider or region:
 
-| TMDb | title | claims in this set |
-|---:|---|---|
-| 4232 | Scream | Hulu JP; Paramount+ CA |
-| 670 | Oldboy | Hulu JP; Tubi CA |
-| 324786 | Hacksaw Ridge | Hulu JP; Tubi CA |
-| 376867 | Moonlight | Hulu JP; Tubi CA |
-| 503919 | The Lighthouse | Pluto TV CA; Tubi CA |
-| 391713 | Lady Bird | Netflix JP; Netflix NL |
+The title rows were removed on 1 January 2027, because Watchmode's terms do not
+allow sharing its data. The owner keeps a private copy.
 
 Provider and country remain separate evidence dimensions. A match at Hulu JP
 never corroborates a Paramount+ CA row, and a Netflix JP match never
@@ -142,50 +136,8 @@ group are checked in the same title lookup but judged separately by provider
 and country. Every row in this set has `content_type = movie`; series would
 need the same treatment but are not part of this 42-offer scope.
 
-| # | group | provider (source id) | region | TMDb | title (year) | offer | Watchmode identity | evidence | exact? | live? |
-|---:|---|---|---|---:|---|---|---|---|---|---|
-| 1 | T01 | hulu (157) | JP | 170 | 28 Days Later (2002) | subscription | `wm:157:movie:tmdb-170` | E-Out | no | yes |
-| 2 | T02 | hulu (157) | JP | 194 | Amélie (2001) | subscription | `wm:157:movie:tmdb-194` | E-Out | no | yes |
-| 3 | T03 | hulu (157) | JP | 278 | The Shawshank Redemption (1994) | subscription | `wm:157:movie:tmdb-278` | E-Out | no | yes |
-| 4 | T04 | hulu (157) | JP | 597 | Titanic (1997) | subscription | `wm:157:movie:tmdb-597` | E-Out | no | yes |
-| 5 | T05 | hulu (157) | JP | 601 | E.T. the Extra-Terrestrial (1982) | subscription | `wm:157:movie:tmdb-601` | E-Out | no | yes |
-| 6 | T06 | hulu (157) | JP | 670 | Oldboy (2003) | subscription | `wm:157:movie:tmdb-670` | E-Out | no | yes |
-| 7 | T07 | hulu (157) | JP | 694 | The Shining (1980) | subscription | `wm:157:movie:tmdb-694` | E-Out | no | yes |
-| 8 | T08 | hulu (157) | JP | 1246 | Rocky Balboa (2006) | subscription | `wm:157:movie:tmdb-1246` | E-Out | no | yes |
-| 9 | T09 | hulu (157) | JP | 1791 | The Piano Teacher (2001) | subscription | `wm:157:movie:tmdb-1791` | E-Out | no | yes |
-| 10 | T10 | hulu (157) | JP | 3176 | Battle Royale (2000) | subscription | `wm:157:movie:tmdb-3176` | E-Out | no | yes |
-| 11 | T11 | hulu (157) | JP | 4232 | Scream (1996) | subscription | `wm:157:movie:tmdb-4232` | E-Out | no | yes |
-| 12 | T12 | hulu (157) | JP | 4553 | The Machinist (2004) | subscription | `wm:157:movie:tmdb-4553` | E-Out | no | yes |
-| 13 | T13 | hulu (157) | JP | 8835 | Legally Blonde (2001) | subscription | `wm:157:movie:tmdb-8835` | E-Out | no | yes |
-| 14 | T14 | hulu (157) | JP | 9693 | Children of Men (2006) | subscription | `wm:157:movie:tmdb-9693` | E-Out | no | yes |
-| 15 | T15 | hulu (157) | JP | 10494 | Perfect Blue (1998) | subscription | `wm:157:movie:tmdb-10494` | E-Out | no | yes |
-| 16 | T16 | hulu (157) | JP | 11645 | Ran (1985) | subscription | `wm:157:movie:tmdb-11645` | E-Out | no | yes |
-| 17 | T17 | hulu (157) | JP | 11660 | Following (1999) | subscription | `wm:157:movie:tmdb-11660` | E-Out | no | yes |
-| 18 | T18 | hulu (157) | JP | 14537 | Harakiri (1962) | subscription | `wm:157:movie:tmdb-14537` | E-Out | no | yes |
-| 19 | T19 | hulu (157) | JP | 324786 | Hacksaw Ridge (2016) | subscription | `wm:157:movie:tmdb-324786` | E-Out | no | yes |
-| 20 | T20 | hulu (157) | JP | 376867 | Moonlight (2016) | subscription | `wm:157:movie:tmdb-376867` | E-Out | no | yes |
-| 21 | T21 | hulu (157) | JP | 559907 | The Green Knight (2021) | subscription | `wm:157:movie:tmdb-559907` | E-Out | no | yes |
-| 22 | T22 | hulu (157) | JP | 666277 | Past Lives (2023) | subscription | `wm:157:movie:tmdb-666277` | E-Out | no | yes |
-| 23 | T23 | hulu (157) | JP | 693134 | Dune: Part Two (2024) | subscription | `wm:157:movie:tmdb-693134` | E-Out | no | yes |
-| 24 | T24 | hulu (157) | JP | 1233413 | Sinners (2025) | subscription | `wm:157:movie:tmdb-1233413` | E-Out | no | yes |
-| 25 | T25 | hulu (157) | JP | 1244492 | Look Back (2024) | subscription | `wm:157:movie:tmdb-1244492` | E-Out | no | yes |
-| 26 | T26 | max (387) | NL | 674324 | The Banshees of Inisherin (2022) | subscription | `wm:387:movie:tmdb-674324` | E-NL | no | yes |
-| 27 | T27 | max (387) | NL | 1061474 | Superman (2025) | subscription | `wm:387:movie:tmdb-1061474` | E-NL | no | yes |
-| 28 | T28 | netflix (203) | CA | 12153 | White Chicks (2004) | subscription | `wm:203:movie:tmdb-12153` | E-Out | no | yes |
-| 29 | T29 | netflix (203) | JP | 391713 | Lady Bird (2017) | subscription | `wm:203:movie:tmdb-391713` | E-Out | no | yes |
-| 30 | T30 | netflix (203) | NL | 335 | Once Upon a Time in the West (1968) | subscription | `wm:203:movie:tmdb-335` | E-NL | no | yes |
-| 31 | T29 | netflix (203) | NL | 391713 | Lady Bird (2017) | subscription | `wm:203:movie:tmdb-391713` | E-NL | no | yes |
-| 32 | T11 | paramount (444) | CA | 4232 | Scream (1996) | subscription | `wm:444:movie:tmdb-4232` | E-Out | no | yes |
-| 33 | T31 | paramount (444) | CA | 64690 | Drive (2011) | subscription | `wm:444:movie:tmdb-64690` | E-Out | no | yes |
-| 34 | T32 | pluto_tv (391) | CA | 503919 | The Lighthouse (2019) | free | `wm:391:movie:tmdb-503919` | E-Out | no | yes |
-| 35 | T33 | tubi (296) | CA | 5 | Four Rooms (1995) | free | `wm:296:movie:tmdb-5` | E-Out | no | yes |
-| 36 | T34 | tubi (296) | CA | 539 | Psycho (1960) | free | `wm:296:movie:tmdb-539` | E-Out | no | yes |
-| 37 | T06 | tubi (296) | CA | 670 | Oldboy (2003) | free | `wm:296:movie:tmdb-670` | E-Out | no | yes |
-| 38 | T35 | tubi (296) | CA | 8346 | My Big Fat Greek Wedding (2002) | free | `wm:296:movie:tmdb-8346` | E-Out | no | yes |
-| 39 | T36 | tubi (296) | CA | 11013 | Secretary (2002) | free | `wm:296:movie:tmdb-11013` | E-Out | no | yes |
-| 40 | T19 | tubi (296) | CA | 324786 | Hacksaw Ridge (2016) | free | `wm:296:movie:tmdb-324786` | E-Out | no | yes |
-| 41 | T20 | tubi (296) | CA | 376867 | Moonlight (2016) | free | `wm:296:movie:tmdb-376867` | E-Out | no | yes |
-| 42 | T32 | tubi (296) | CA | 503919 | The Lighthouse (2019) | free | `wm:296:movie:tmdb-503919` | E-Out | no | yes |
+The title rows were removed on 1 January 2027, because Watchmode's terms do not
+allow sharing its data. The owner keeps a private copy.
 
 The table is a snapshot of the 42-offer scope. It does not assert that a live
 Watchmode response will still contain any row.
