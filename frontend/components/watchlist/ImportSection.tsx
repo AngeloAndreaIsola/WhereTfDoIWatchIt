@@ -1,6 +1,7 @@
 "use client";
 
 import FileImport from "@/components/watchlist/FileImport";
+import PersonalImport from "@/components/watchlist/PersonalImport";
 import LetterboxdImport from "@/components/watchlist/LetterboxdImport";
 import GoogleInterestsImport from "@/components/watchlist/GoogleInterestsImport";
 
@@ -17,6 +18,7 @@ export default function ImportSection() {
         </h2>
         <div className="h-px flex-1 bg-gray-200 dark:bg-gray-700" />
       </div>
+      <PersonalImport />
       <FileImport />
       <LetterboxdImport />
       <GoogleInterestsImport />
