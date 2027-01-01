@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import io
 import logging
+import time
 import uuid
 from contextlib import contextmanager
 from unittest.mock import patch
@@ -142,6 +143,13 @@ class CatalogueSourcePreambleTests(TransactionTestCase):
         if acquired:
             self._peer_rows("SELECT pg_advisory_unlock(%s)", [key])
         return acquired
+
+    def _lock_released(self, slug, timeout=10):
+        """PostgreSQL frees a dropped session's locks a moment after it closes."""
+        deadline = time.monotonic() + timeout
+        while not (free := self._lock_free(slug)) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        return free
 
     def _committed_runs(self):
         """``(service, finished, error)`` as another session sees it."""
@@ -415,7 +423,7 @@ class CatalogueSourcePreambleTests(TransactionTestCase):
                 with self.assertRaises(BaseException) as caught:
                     self._command("--source", SOURCE_A)
 
-        self.assertTrue(self._lock_free(SOURCE_A))
+        self.assertTrue(self._lock_released(SOURCE_A))
         self.assertIs(caught.exception, primary)
         self.assertEqual(attempts, [SOURCE_A])
         self.assertEqual(

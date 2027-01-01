@@ -39,6 +39,7 @@ from tracker.models import (
 from tracker.services.refresh_requests import _TITLE_DRAIN_LOCK_KEY
 
 import importlib
+import time
 
 MODULE = "tracker.management.commands.cleanup_availability_history"
 command = importlib.import_module(MODULE)
@@ -433,6 +434,10 @@ class ScheduledCleanupConcurrencyTests(TransactionTestCase):
         finally:
             other.close()
 
+        # PostgreSQL frees the closed session's lock a moment later.
+        deadline = time.monotonic() + 10
+        while command.held_advisory_locks() and time.monotonic() < deadline:
+            time.sleep(0.02)
         output = _apply(stale)
         self.assertIn("outcome=reconciled attempted=1 changed=1 skipped=0", output)
         stale.refresh_from_db()
