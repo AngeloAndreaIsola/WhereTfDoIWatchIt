@@ -1963,7 +1963,7 @@ export async function linkTmdb(
 export type ListType = "movie" | "series" | "all";
 export type ListRow = { row: number; title: string; year: number | null };
 export type ListPreview = {
-  rows: (ListRow & { lines: number[] })[];
+  rows: (ListRow & { lines: number[]; dates?: string[] })[];
   rejected: { line: number; reason: string }[];
   duplicate_count: number;
 };
@@ -2000,10 +2000,10 @@ async function personalPost<T>(step: string, data: FormData | object): Promise<T
   return res.json();
 }
 
-export function previewPersonalList(file: File) {
+export function previewPersonalList(file: File, kind: "list" | "history" = "list") {
   const data = new FormData();
-  data.append("kind", "list");
-  data.append("file", file, "list.txt");
+  data.append("kind", kind);
+  data.append("file", file, kind === "history" ? "history.csv" : "list.txt");
   return personalPost<ListPreview>("preview", data);
 }
 
@@ -2011,8 +2011,8 @@ export function matchPersonalList(rows: ListRow[], content_type: ListType) {
   return personalPost<{ results: ListMatch[]; limit_reached: boolean }>("match", { rows, content_type });
 }
 
-export function confirmPersonalList(items: ListChoice[]) {
-  return personalPost<{ results: ListResult[]; undo_receipt: string | null }>("confirm", { kind: "list", items });
+export function confirmPersonalList(items: (ListChoice & { dates?: string[] })[], kind: "list" | "history" = "list") {
+  return personalPost<{ results: ListResult[]; undo_receipt: string | null }>("confirm", { kind, items });
 }
 
 export function undoPersonalList(undo_receipt: string) {
