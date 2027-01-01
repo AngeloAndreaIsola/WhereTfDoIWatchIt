@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import AmbiguousMatchCard from "@/components/AmbiguousMatchCard";
 import {
   confirmPersonalList, matchPersonalList, previewPersonalList, undoPersonalList,
@@ -43,8 +43,19 @@ const messages: Record<string, string> = {
   invalid_row: "Check the title and use a year from 1870 to 2100.",
   invalid_content_type: "Choose films, series or both.",
   invalid_tmdb_id: "Please search again and choose a title.",
-  invalid_receipt: "This import can’t be undone here. Remove its entries from your watchlist.",
-  receipt_expired: "The seven days for undo have passed. Remove entries from your watchlist.",
+  invalid_receipt: "This import can’t be undone here. Remove its entries manually.",
+  receipt_expired: "The seven days for undo have passed. Remove entries manually.",
+  invalid_header: "The first row must be Title,Date.",
+  malformed_csv: "Check the quotation marks in your CSV file.",
+  forbidden_char: "Remove hidden characters from the CSV file.",
+  invalid_column_count: "Use two columns. Put titles containing commas in double quotes.",
+  row_limit: "Use up to 25,000 history rows per file.",
+  field_limit: "Use up to 4,096 characters per CSV field.",
+  too_many_dates: "Split the file so each title has at most 400 different dates.",
+  invalid_dates: "Use 1 to 400 dates per title in YYYY-MM-DD format.",
+  blank_date: "Missing date. Use YYYY-MM-DD.",
+  invalid_iso_date: "This calendar date doesn’t exist.",
+  date_unresolved: "Unclear date. Use YYYY-MM-DD.",
   limit_reached: "The daily limit was reached. Try again tomorrow.",
   lookup_failed: "The title search stopped. Try again later.",
 };
@@ -62,11 +73,28 @@ function originalText(file: File) {
   });
 }
 
+// Match the parser's logical record numbers even for quoted multiline titles.
+function historyLines(text: string) {
+  const records = [];
+  let start = 0, quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '"') quoted = !quoted;
+    if (!quoted && (text[i] === "\n" || text[i] === "\r")) {
+      records.push(text.slice(start, i));
+      if (text[i] === "\r" && text[i + 1] === "\n") i++;
+      start = i + 1;
+    }
+  }
+  records.push(text.slice(start));
+  return records.slice(1);
+}
+
 function ImportResults({ rows }: { rows: Row[] }) {
   const added = rows.filter(r => r.result === "added").length;
   const existing = rows.filter(r => r.result === "already_there").length;
   const failed = rows.filter(r => r.result === "failed" || r.result === "limit_reached").length;
   if (!added && !existing && !failed) return null;
+  if (rows[0]?.dates) return <p>Added: {added}. Already recorded: {existing}. Couldn’t add: {failed}.</p>;
   return <p>Added: {added}. Already on your watchlist: {existing}. Couldn’t add: {failed}.</p>;
 }
 
@@ -79,6 +107,7 @@ function ReviewRow({ item, original, update, search }: {
     <fieldset className="min-w-0 space-y-2 border-t border-gray-300 py-3 dark:border-gray-600"
       disabled={result === "added" || result === "already_there"}>
       <legend className="max-w-full">Line {item.lines.join(", ")}: {original}</legend>
+      {item.dates && <p>Watch dates: {item.dates.join(", ")}</p>}
       <div className="flex flex-wrap items-end gap-2">
         <label className="min-w-0 flex-1 basis-36">Title
           <input autoComplete="off" className={input} value={item.title} onChange={e => edit({ title: e.target.value })} />
@@ -98,7 +127,7 @@ function ReviewRow({ item, original, update, search }: {
         <div key={`${candidate.content_type}-${candidate.tmdb_id}`}>
           <AmbiguousMatchCard candidate={candidate} name={`personal-${row}`}
             selected={item.selected === index}
-            onSelect={() => update({ selected: index, checked: true, result: undefined })} />
+            onSelect={() => update({ selected: index, checked: !item.dates || candidate.content_type !== "series", result: undefined })} />
           {candidate.in_watchlist && <span>Already on your watchlist. </span>}
           {candidate.is_watched && <span>Already watched.</span>}
         </div>
@@ -109,12 +138,15 @@ function ReviewRow({ item, original, update, search }: {
             onChange={e => update({ checked: e.target.checked })} /> Include {item.title}
         </label>
       )}
-      {result && <p className="font-semibold">{messages[result]}</p>}
+      {result && <p className="font-semibold">{item.dates && result === "added" ? "Marked as watched." :
+        item.dates && result === "already_there" ? "Dates already recorded." : messages[result]}</p>}
     </fieldset>
   );
 }
 
 export default function PersonalImport() {
+  const [history, setHistory] = useState(false);
+  const kind = history ? "history" : "list";
   const [text, setText] = useState("");
   const [type, setType] = useState<ListType>("all");
   const [preview, setPreview] = useState<ListPreview>();
@@ -156,12 +188,14 @@ export default function PersonalImport() {
     reset();
     const id = version.current;
     const source = file ?? new File([text], "list.txt", { type: "text/plain" });
-    if (source.size > 256 * 1024) return setStatus(messages.file_too_large);
-    if (/\.zip$/i.test(source.name)) return setStatus(messages.unsupported_kind);
+    if (source.size > (history ? 2048 : 256) * 1024) {
+      return setStatus(history ? "Split your history into files of 2 MiB or less." : messages.file_too_large);
+    }
+    if (/\.zip$/i.test(source.name)) return setStatus(history ? messages.invalid_header : messages.unsupported_kind);
     setBusy("preview");
     setStatus("Reading your list…");
     try {
-      const data = await previewPersonalList(source);
+      const data = await previewPersonalList(source, kind);
       const original = file ? await originalText(file) : text;
       if (version.current !== id) return;
       setText(original);
@@ -175,9 +209,9 @@ export default function PersonalImport() {
     }
   }
   const pending = rows.filter(item => !item.match || item.match.status === "not_looked_up");
-  const choices = rows.flatMap(({ row, selected, checked, match }) => {
+  const choices = rows.flatMap(({ row, selected, checked, match, dates }) => {
     const candidate = selected !== undefined && match?.candidates[selected];
-    return checked && candidate ? [{ row, tmdb_id: candidate.tmdb_id, content_type: candidate.content_type }] : [];
+    return checked && candidate ? [{ row, tmdb_id: candidate.tmdb_id, content_type: candidate.content_type, dates }] : [];
   });
 
   async function search(targets: Row[]) {
@@ -188,13 +222,14 @@ export default function PersonalImport() {
       for (let i = 0; i < batch.length; i += 10) {
         setStatus(`Looking up titles… ${i} of ${batch.length} done.`);
         const group = batch.slice(i, i + 10).map(({ row, title, year }) => ({ row, title, year }));
-        const { results, limit_reached } = await matchPersonalList(group, type);
+        const { results, limit_reached } = await matchPersonalList(group, history ? "all" : type);
         if (id !== version.current) return;
         setRows(old => old.map(item => {
           const match = results.find(m => m.row === item.row);
           if (!match) return item;
-          const checked = match.status === "found";
-          return { ...item, match, checked, selected: checked ? 0 : undefined, result: undefined };
+          const found = match.status === "found";
+          const checked = found && !(history && match.candidates[0]?.content_type === "series");
+          return { ...item, match, checked, selected: found ? 0 : undefined, result: undefined };
         }));
         if (limit_reached) return setStatus(messages.limit_reached);
         if (results.some(m => m.status === "not_looked_up")) return setStatus(messages.lookup_failed);
@@ -215,7 +250,7 @@ export default function PersonalImport() {
     try {
       for (let i = 0; i < choices.length; i += 10) {
         setStatus(`Adding titles… ${i} of ${choices.length} checked.`);
-        const { results, undo_receipt } = await confirmPersonalList(choices.slice(i, i + 10));
+        const { results, undo_receipt } = await confirmPersonalList(choices.slice(i, i + 10), kind);
         if (undo_receipt) {
           group.push(undo_receipt);
           remember([...previous, [...group]]);
@@ -230,7 +265,7 @@ export default function PersonalImport() {
       }
       setStatus("Import finished. Check the results below.");
     } catch (error) {
-      setStatus(`Import stopped. ${problem(error)} Check your watchlist before retrying.`);
+      setStatus(`Import stopped. ${problem(error)} Check your ${history ? "watched titles" : "watchlist"} before retrying.`);
     } finally { setBusy(undefined); }
   }
 
@@ -264,42 +299,57 @@ export default function PersonalImport() {
   async function copyPending() {
     const id = version.current;
     try {
-      await navigator.clipboard.writeText(pending.map(({ title, year }) =>
-        year === null ? title : `${title} (${year})`).join("\n"));
+      const remaining = pending.flatMap(({ title, year, dates }) => {
+        const name = year === null ? title : `${title} (${year})`;
+        return dates ? dates.map(day => `"${name.replaceAll('"', '""')}",${day}`) : [name];
+      });
+      if (history) remaining.unshift("Title,Date");
+      await navigator.clipboard.writeText(remaining.join("\n"));
       if (id === version.current) setStatus("Remaining titles copied.");
     } catch {
       if (id === version.current) setStatus("Copying was blocked. Select and copy the lines by hand.");
     }
   }
 
-  const lines = text.split(/\r?\n/);
+  const lines = useMemo(() => history ? historyLines(text) : text.split(/\r?\n/), [history, text]);
+  const count = `${choices.length} ${choices.length === 1 ? "title" : "titles"}`;
   return (
     <section className="min-w-0 space-y-3 rounded-xl border border-gray-200 bg-white p-4 text-sm text-gray-900 [overflow-wrap:anywhere] dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100">
       <h3 className="text-lg font-semibold">Paste a list or add a file</h3>
-      <p>One title per line, with an optional year in brackets: Copper Sky (2004). Only titles you choose go on your watchlist.</p>
       <fieldset disabled={writing} className="min-w-0 space-y-3">
-        <label className="block">Paste titles
-          <textarea className={input} rows={4} autoComplete="off" value={text}
-            onChange={e => { reset(); setText(e.target.value); }} />
-        </label>
-        <label className="block">Or choose a text file (up to 256 KiB)
-          <input type="file" accept=".txt,text/plain" className="block w-full py-2"
+        <label><input type="checkbox" checked={history} onChange={e => {
+          reset(); setText(""); setHistory(e.target.checked);
+        }} /> Viewing history</label>
+        {history ? <>
+          <p>Use a UTF-8 CSV with the header Title,Date and dates in YYYY-MM-DD format. Rows without a clear date are skipped. Your watchlist stays unchanged.</p>
+          <p>Series start unticked. Watching one episode doesn’t mean you watched the whole series. Tick a series only to mark it all as watched.</p>
+        </> : <>
+          <p>One title per line, with an optional year in brackets: Copper Sky (2004). Only titles you choose go on your watchlist.</p>
+          <label className="block">Paste titles
+            <textarea className={input} rows={4} autoComplete="off" value={text}
+              onChange={e => { reset(); setText(e.target.value); }} />
+          </label>
+        </>}
+        <label className="block">{history ? "Choose a CSV file (up to 2 MiB)" : "Or choose a text file (up to 256 KiB)"}
+          <input type="file" accept={history ? ".csv,text/csv" : ".txt,text/plain"} className="block w-full py-2"
             onChange={e => {
               const file = e.target.files?.[0];
               e.target.value = "";
               if (file) { setText(""); void readList(file); }
             }} />
         </label>
-        <label className="block">Look for
-          <select className={input} value={type} onChange={e => {
-            reset(); setType(e.target.value as ListType);
-          }}>
-            <option value="all">Films and series</option>
-            <option value="movie">Films</option>
-            <option value="series">Series</option>
-          </select>
-        </label>
-        <button className={button} disabled={!text.trim()} onClick={() => readList()}>Preview list</button>
+        {!history && <>
+          <label className="block">Look for
+            <select className={input} value={type} onChange={e => {
+              reset(); setType(e.target.value as ListType);
+            }}>
+              <option value="all">Films and series</option>
+              <option value="movie">Films</option>
+              <option value="series">Series</option>
+            </select>
+          </label>
+          <button className={button} disabled={!text.trim()} onClick={() => readList()}>Preview list</button>
+        </>}
       </fieldset>
       <div role="status">
         {status}
@@ -343,7 +393,7 @@ export default function PersonalImport() {
             ))}
           </div>
           <button className={button} disabled={!choices.length} onClick={save}>
-            Add {choices.length} {choices.length === 1 ? "title" : "titles"} to watchlist
+            {history ? `Mark ${count} as watched` : `Add ${count} to watchlist`}
           </button>
         </fieldset>
       )}

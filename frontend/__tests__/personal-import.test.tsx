@@ -47,6 +47,37 @@ it("imports only ticked titles", async () => {
   expect(body(2)).toEqual({ kind: "list", items: [{ row: 1, tmdb_id: 1, content_type: "movie" }] });
 });
 
+it("shows dates before import", async () => {
+  const dates = ["2014-01-03", "2014-02-04"];
+  const csv = `Title,Date\nCopper Sky 1,${dates[0]}\nCopper Sky 1,${dates[1]}\nCopper Sky 2,${dates[0]}`;
+  fireEvent.change(screen.getByLabelText("Look for"), { target: { value: "movie" } });
+  fireEvent.click(screen.getByLabelText("Viewing history"));
+  expect(screen.getByText(/Title,Date/)).toBeInTheDocument();
+  expect(screen.getByText(/whole series/)).toBeInTheDocument();
+  reply({ ...preview(), rows: [{ ...row(1), lines: [1, 2], dates }, { ...row(2), lines: [3], dates: [dates[0]] }] });
+  fireEvent.change(screen.getByLabelText(/Choose a CSV file/), {
+    target: { files: [new File([csv], "history.csv")] },
+  });
+  await screen.findByText(/2014-01-03, 2014-02-04/);
+  expect(request.mock.calls[0][1].body.get("kind")).toBe("history");
+  const series = { ...candidate(2), content_type: "series" };
+  reply({ results: [found(1), { ...found(2), candidates: [series] }], limit_reached: false });
+  click("Find these titles");
+  expect(await screen.findByLabelText("Include Copper Sky 2")).not.toBeChecked();
+  expect(body(1)).toEqual({ content_type: "all", rows: [row(1), row(2)].map(r => ({
+    title: r.title, year: null, row: r.row,
+  })) });
+  fireEvent.click(screen.getByLabelText("Include Copper Sky 2"));
+  reply({ results: [{ row: 1, status: "added" }, { row: 2, status: "already_there" }], undo_receipt: "first" });
+  click("Mark 2 titles as watched");
+  await screen.findByText("Marked as watched.");
+  expect(body(2)).toEqual({ kind: "history", items: [
+    { row: 1, tmdb_id: 1, content_type: "movie", dates },
+    { row: 2, tmdb_id: 2, content_type: "series", dates: [dates[0]] },
+  ] });
+  expect(JSON.stringify(sessionStorage)).not.toContain("2014");
+});
+
 it("requires a choice for unclear titles", async () => {
   await find([{ row: 1, status: "choose", candidates: [candidate(1), { ...candidate(1), content_type: "series" }] }]);
   expect(screen.getByLabelText("Include Copper Sky 1")).toBeDisabled();

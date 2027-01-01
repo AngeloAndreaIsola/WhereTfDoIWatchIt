@@ -3,6 +3,7 @@
 Nothing is stored before confirmation except a daily count of TMDb requests.
 Titles never reach the log: only error types and counts do.
 """
+from datetime import date
 import logging
 import re
 
@@ -11,7 +12,7 @@ from django.conf import settings
 from django.core import signing
 from django.db import transaction
 
-from ..models import Movie, MovieIdentityRevision, RefreshPriority, UserMovieData, WatchlistItem
+from ..models import Movie, MovieIdentityRevision, MovieWatchEvent, RefreshPriority, UserMovieData, WatchlistItem
 from .enrichment import (
     capture_publication_snapshot, lock_publication_row, resolve_movie_for_association,
 )
@@ -20,6 +21,7 @@ from .membership import get_or_create_watchlist_membership
 from .rate_limit import RateLimiter, RateLimitExceeded
 from .refresh_requests import request_availability_refresh
 from .tmdb import TMDbClient
+from . import viewing_activity_preview as activity
 from .watch_intention_preview import SOURCE_FORMAT, _url_only, preview_manual_editorial
 
 logger = logging.getLogger(__name__)
@@ -28,6 +30,7 @@ SOURCE = "personal_import"
 TMDB_BUDGET = "tmdb_personal_import"
 TMDB_DAILY_LIMIT = 2_000
 GROUP_SIZE = 10
+MAX_DATES = 400
 MAX_TITLE_LENGTH = 200
 MAX_CANDIDATES = 5
 MIN_YEAR, MAX_YEAR = 1870, 2100
@@ -100,6 +103,47 @@ def preview_list(data: bytes) -> dict:
         "rejected": sorted(rejected, key=lambda item: item["line"]),
         "duplicate_count": sum(len(row["lines"]) - 1 for row in rows.values()),
     }
+
+
+def preview_history(data: bytes) -> dict:
+    preview = activity.parse_viewing_activity_preview(data, source_format=activity.SOURCE_FORMAT)
+    if preview.status == "rejected":
+        raise PersonalImportError(preview.diagnostics[0].code)
+    rejected = [{"line": d.record_index, "reason": d.code} for d in preview.diagnostics]
+    rows = {}
+    for item in preview.observations:
+        if item.normalized_date is None:
+            continue  # Already reported by the parser.
+        title, year = _split_year(item.raw_title.strip())
+        if problem := _title_problem(title):
+            rejected.append({"line": item.record_index, "reason": problem})
+            continue
+        row = rows.setdefault((_normalize_title(title), year), {
+            "row": len(rows) + 1, "lines": [], "title": title, "year": year, "dates": set(),
+        })
+        row["lines"].append(item.record_index)
+        row["dates"].add(item.normalized_date)
+        if len(row["dates"]) > MAX_DATES:
+            raise PersonalImportError("too_many_dates")
+    for row in rows.values():
+        row["dates"] = sorted(row["dates"])
+    return {
+        "rows": list(rows.values()),
+        "rejected": sorted(rejected, key=lambda item: item["line"]),
+        "duplicate_count": sum(len(row["lines"]) - 1 for row in rows.values()),
+    }
+
+
+def _history_dates(values) -> set[date]:
+    if not isinstance(values, list) or not 1 <= len(values) <= MAX_DATES:
+        raise PersonalImportError("invalid_dates")
+    try:
+        dates = {date.fromisoformat(value) for value in values}
+    except (ValueError, TypeError):
+        raise PersonalImportError("invalid_dates") from None
+    if {day.isoformat() for day in dates} != set(values):
+        raise PersonalImportError("invalid_dates")
+    return dates
 
 
 def _decide(results: list, title: str, year: int | None) -> tuple[str, str]:
@@ -208,37 +252,73 @@ def _own_title(tmdb_id: int, content_type: str):
     return resolve_movie_for_association(tmdb_id, content_type=content_type)[1]
 
 
-def _add_to_watchlist(item: dict, *, user_id: int, country: str) -> WatchlistItem | None:
+def _personal_version(personal: UserMovieData) -> str:
+    # QuerySet.update can change a rating without advancing updated_at. Keep
+    # only a signature in the receipt, never the review or rating itself.
+    fields = (personal.movie_id, personal.updated_at, personal.is_watched, personal.watched_date,
+              personal.rating, personal.review, personal.letterboxd_uri)
+    return signing.Signer(salt=RECEIPT_SALT + ".personal").signature(repr(fields))
+
+
+def _add_history(movie, user_id, dates):
+    events = MovieWatchEvent.objects.filter(movie=movie, user_id=user_id, watched_date__in=dates)
+    new_dates = dates.difference(events.values_list("watched_date", flat=True))
+    if not new_dates:
+        return None
+    personal, created = UserMovieData.objects.select_for_update().get_or_create(movie=movie, user_id=user_id)
+    added = MovieWatchEvent.objects.bulk_create([
+        MovieWatchEvent(movie=movie, user_id=user_id, watched_date=day) for day in sorted(new_dates)
+    ])
+    change = {"movie": movie.pk, "events": [[e.pk, e.watched_date.toordinal()] for e in added]}
+    if not personal.is_watched or personal.watched_date is None:
+        change.update(personal=personal.pk, created=created, watched=personal.is_watched,
+                      dated=personal.watched_date is not None)
+        personal.is_watched = True
+        personal.watched_date = personal.watched_date or max(new_dates)
+        personal.save(update_fields=["is_watched", "watched_date", "updated_at"])
+        change["version"] = _personal_version(personal)
+    return change
+
+
+def _add_item(item: dict, *, user_id: int, country: str, dates: set[date] | None):
     """Add one title completely or not at all. None means it was already there."""
     owned = _own_title(item["tmdb_id"], item["content_type"])
     with transaction.atomic():
         movie = lock_publication_row(owned) if owned is not None else None
         if movie is None:
             raise PersonalImportError("title_unavailable")
-        entry, created = get_or_create_watchlist_membership(movie, user_id=user_id, source=SOURCE)
-        if not created:
+        if dates is None:
+            entry, created = get_or_create_watchlist_membership(movie, user_id=user_id, source=SOURCE)
+            change = [entry.pk, entry.movie_id] if created else None
+            priority = RefreshPriority.WATCHLIST
+        else:
+            change = _add_history(movie, user_id, dates)
+            priority = RefreshPriority.WATCHED
+        if change is None:
             return None
         request_availability_refresh(
-            movie, priority=RefreshPriority.WATCHLIST, country=country,
+            movie, priority=priority, country=country,
             expected_revision=MovieIdentityRevision.objects.get(pk=owned.revision_id),
         )
-    return entry
+    return change
 
 
 def confirm_items(kind, items, *, user_id: int, country: str) -> dict:
     """Add the chosen titles and return a signed receipt for undoing exactly that."""
-    if kind != "list":
+    if kind not in ("list", "history"):
         raise PersonalImportError("unsupported_kind")
+    validated = []
     for item in _group(items):
         tmdb_id = item.get("tmdb_id")
         if type(tmdb_id) is not int or not 0 < tmdb_id <= MAX_TMDB_ID:
             raise PersonalImportError("invalid_tmdb_id")
         if item.get("content_type") not in ("movie", "series"):
             raise PersonalImportError("invalid_content_type")
+        validated.append((item, _history_dates(item.get("dates")) if kind == "history" else None))
     results, added = [], []
-    for item in items:
+    for item, dates in validated:
         try:
-            entry = _add_to_watchlist(item, user_id=user_id, country=country)
+            entry = _add_item(item, user_id=user_id, country=country, dates=dates)
         except RateLimitExceeded:
             status = "limit_reached"
         except Exception as exc:  # One failed title must not stop the others or lose the receipt.
@@ -247,10 +327,38 @@ def confirm_items(kind, items, *, user_id: int, country: str) -> dict:
         else:
             status = "already_there" if entry is None else "added"
             if entry is not None:
-                added.append([entry.pk, entry.movie_id])
+                added.append(entry)
         results.append({"row": item["row"], "status": status})
-    receipt = signing.dumps({"user": user_id, "watchlist": added}, salt=RECEIPT_SALT) if added else None
+    key = "history" if kind == "history" else "watchlist"
+    receipt = signing.dumps({"user": user_id, key: added}, salt=RECEIPT_SALT, compress=True) if added else None
     return {"results": results, "undo_receipt": receipt}
+
+
+@transaction.atomic
+def _undo_history(changes, user_id):
+    removed = kept = 0
+    for change in reversed(changes):
+        owner = {"user_id": user_id, "movie_id": change["movie"]}
+        personal = UserMovieData.objects.select_for_update().filter(**owner, pk=change.get("personal")).first()
+        if personal:
+            if _personal_version(personal) != change["version"]:
+                kept += 1
+            else:
+                if change["created"]:
+                    personal.delete()
+                else:
+                    personal.is_watched = change["watched"]
+                    if not change["dated"]:
+                        personal.watched_date = None
+                    personal.save(update_fields=["is_watched", "watched_date", "updated_at"])
+                removed += 1
+        days = dict(change["events"])
+        events = MovieWatchEvent.objects.select_for_update().filter(**owner, pk__in=days)
+        untouched = [e.pk for e in events if e.rating is None and not e.review and not e.letterboxd_uri
+                     and not e.rewatch and e.watched_date == date.fromordinal(days[e.pk])]
+        kept += len(events) - len(untouched)
+        removed += MovieWatchEvent.objects.filter(pk__in=untouched).delete()[0]
+    return {"removed_count": removed, "kept_count": kept}
 
 
 def undo_import(receipt, *, user_id: int) -> dict:
@@ -263,6 +371,8 @@ def undo_import(receipt, *, user_id: int) -> dict:
         raise PersonalImportError("invalid_receipt") from None
     if data["user"] != user_id:
         raise PersonalImportError("invalid_receipt")
+    if "history" in data:
+        return _undo_history(data["history"], user_id)
     entries = WatchlistItem.objects.filter(user_id=user_id)
     with transaction.atomic():
         removed = entries.filter(
