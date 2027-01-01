@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { posterImageUrl } from "@/lib/posterHydration";
+import TitlePoster from "@/components/TitlePoster";
 
 type Entry = {
   id: number;
@@ -21,28 +21,6 @@ type Entry = {
 const url = "/api/watchlist/updates/";
 const date = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
 const action = "rounded-md border border-gray-400 px-3 py-2 text-sm hover:bg-gray-100 dark:hover:bg-gray-700";
-
-// Reuse an already loaded watchlist image without requesting a poster or metadata.
-function Poster({ path }: { path: string }) {
-  const canvas = useRef<HTMLCanvasElement>(null);
-  useEffect(() => {
-    const src = posterImageUrl(path);
-    const image = Array.from(document.images).find(img => img.src === src);
-    if (!image) return;
-    const draw = () => {
-      if (image.naturalWidth) canvas.current?.getContext("2d")?.drawImage(image, 0, 0, 96, 144);
-    };
-    if (image.complete) draw();
-    else image.addEventListener("load", draw);
-    return () => image.removeEventListener("load", draw);
-  }, [path]);
-  return (
-    <div aria-hidden className="relative grid w-12 h-[72px] shrink-0 place-items-center rounded bg-gray-200 dark:bg-gray-700">
-      🎬
-      <canvas ref={canvas} width={96} height={144} className="absolute inset-0 w-full rounded" />
-    </div>
-  );
-}
 
 export default function WatchlistUpdates() {
   const toggle = useRef<HTMLButtonElement>(null);
@@ -160,7 +138,10 @@ export default function WatchlistUpdates() {
                 <ul className="divide-y divide-gray-300 dark:divide-gray-600">
                   {rows.map(row => (
                     <li key={row.id} className="flex gap-3 py-3 text-sm">
-                      <Poster path={row.poster_path} />
+                      <div aria-hidden className="h-[72px] w-12 shrink-0 overflow-hidden rounded bg-gray-200 dark:bg-gray-700">
+                        {/* No TMDb id: show the stored poster, never look one up. */}
+                        <TitlePoster posterPath={row.poster_path} title={row.title} />
+                      </div>
                       <div className="min-w-0 space-y-1 break-words">
                         <Link prefetch={false} href={`/${row.content_type === "series" ? "tv" : "movie"}/${row.tmdb_id}`}
                           className="font-semibold underline">{row.title}</Link>
