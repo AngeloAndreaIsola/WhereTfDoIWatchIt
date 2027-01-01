@@ -18,7 +18,7 @@ These tables carry a `user_id`. It is a plain number, not a link to an account.
 | Subscriptions | `backend/tracker/models.py:707` | Unique per person and provider (line 736). No country. |
 | Plans by country | `backend/tracker/models.py:1736` | Unique per person, provider and billing country (line 1751). |
 | Preferences | `backend/tracker/models.py:748` | Nothing in the database prevents two rows for one person. |
-| Watchlist | `backend/tracker/models.py:783` | The uniqueness rule ignores the person; see below. |
+| Watchlist | `backend/tracker/models.py:783` | Unique per person and title (line 790). |
 | Watched, rating, review | `backend/tracker/models.py:1510` | Unique per person and title (line 1522). |
 | Watch events | `backend/tracker/models.py:1530` | Unique per person, title, date and link (line 1542). |
 | Extension playback records | `backend/tracker/models.py:1574` | Has the column, but the writer never sets it. |
@@ -31,10 +31,9 @@ series, offers and provider catalogues are not personal and should stay common.
 
 ### Still assumes one person, or user 1
 
-1. **Two people cannot always save the same title.** The watchlist is unique on
-   `(movie, source)` (`backend/tracker/models.py:790`). The current failure is
-   recorded by `SecondOwnerSameTitleTests`
-   (`backend/tracker/tests/test_request_owner.py:457`). Issue #96 owns the fix.
+1. **Solved: two people can save the same title.** Migration `0075` made the
+   watchlist unique per person and title. `SecondOwnerSameTitleTests`
+   (`backend/tracker/tests/test_request_owner.py`) covers it.
 2. **The daily refresh serves only user 1**
    (`backend/tracker/management/commands/refresh_availability.py:34`).
 3. **Refresh requests without a country use user 1's country.**
@@ -149,8 +148,8 @@ and extension playback records have no switch at all.
 
 ## 7. Plan
 
-0. **Finish #96, without login.** Make the watchlist unique per person and title, and
-   remove the "user 1" defaults. This needs its own approved migration.
+0. **Finish #96, without login.** The watchlist is unique per person and title
+   (migration `0075`). Still to do: remove the "user 1" defaults.
 1. **Profiles and login.** Link the owner's account to profile 1 by hand. Stop treating
    anonymous visitors as the owner. Each person sees only their own data.
 2. **Smallest useful sharing.** One household, invites, the watchlist switch and the

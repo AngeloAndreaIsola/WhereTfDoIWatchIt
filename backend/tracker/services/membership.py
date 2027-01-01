@@ -4,11 +4,11 @@
 not membership identity. Manual add, ambiguous resolution and file and URL imports reuse the same
 (user, movie) membership across sources.
 
-The database-level uniqueness decision belongs to the #96 ownership/auth
-migration (``(movie, source)`` is the current constraint). Until that lands,
-the movie row lock taken here serializes membership creation under PostgreSQL
-READ COMMITTED, so concurrent callers cannot both insert: the second caller
-blocks on the lock, then observes the first caller's committed row.
+The database enforces this with ``uniq_watchlistitem_user_movie`` (#96). The
+movie row lock taken here still serializes membership creation under PostgreSQL
+READ COMMITTED, so a concurrent caller gets the existing row instead of an
+IntegrityError: it blocks on the lock, then observes the first caller's
+committed row.
 """
 
 from django.db import router, transaction
