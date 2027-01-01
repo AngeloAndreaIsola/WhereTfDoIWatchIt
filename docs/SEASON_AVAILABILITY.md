@@ -1,4 +1,6 @@
-# Series availability audit at 66e2d49
+# How series availability is shown
+
+Audited at `66e2d49`, January 2027, for issue #101.
 
 Source paths below are relative to `backend/availability/sources/`. These are
 adapter capabilities; live coverage, current rights and enabled markets are unverified.
@@ -46,3 +48,24 @@ Watchlist and catalogue print a single status label (`frontend/app/watchlist/pag
 (V:359-360; `frontend/app/catalog/page.tsx:752-754`). Neither label establishes how
 many seasons are covered. A season count or series-wide completion badge would require
 stronger evidence: even one asset can generate a season row (`pbs.py:511-529`).
+
+## What changed after the audit
+
+The backend already kept every offer with its own season and episode, which
+`test_season_scope.py` and `test_season_availability.py` confirm. The gaps were
+on the series page (`frontend/__tests__/season-availability.test.tsx`):
+
+- Every offer of a series now says what it covers: "Season 1", "Season 1,
+  Episode 3", or "Seasons unknown" when the source did not say. This includes
+  reported, earlier, rent and buy offers.
+- A season without any offer is shown as unknown. Before, the page repeated the
+  verdict about the whole title, such as "Unavailable".
+- An offer without a link no longer falls back to `/watch/<number>`. That path
+  knows only the number, which can also belong to a film.
+
+## Known limits
+
+- "All seasons" lists offers for the whole series. Offers that exist only per
+  season appear after choosing that season.
+- The badges on the watchlist and in the catalogue speak about the title. They
+  do not say how many seasons are covered, because most sources do not say it.

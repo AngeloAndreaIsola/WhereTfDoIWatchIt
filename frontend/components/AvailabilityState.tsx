@@ -37,8 +37,12 @@ const REASON_COPY: Record<string, string> = {
   source_unavailable: "the source could not be reached",
   quota_exhausted: "the source is out of requests for now",
   resolved: "checked",
+  season_not_reported: "no source told us about this season",
   unknown_reason: "availability could not be established",
 };
+
+/** The backend's verdict, or one the series page narrowed to a season. */
+type AvailabilityVerdict = Omit<TitleAvailabilityVerdict, "reason"> & { reason?: string | null };
 
 function reasonCopy(reason: string | null | undefined): string | null {
   if (!reason) return null;
@@ -47,7 +51,7 @@ function reasonCopy(reason: string | null | undefined): string | null {
 
 export interface AvailabilityStateProps {
   /** Absent when the backend predates the verdict field. */
-  availability?: TitleAvailabilityVerdict;
+  availability?: AvailabilityVerdict;
   /** True while a refresh is queued or running. */
   refreshing?: boolean;
   /** Label used in the "still not known" sentence. */
@@ -62,7 +66,7 @@ export function AvailabilityStateMessage({
   availability,
   refreshing,
 }: {
-  availability?: TitleAvailabilityVerdict;
+  availability?: AvailabilityVerdict;
   refreshing?: boolean;
 }): React.ReactElement {
   // Absence is unknown, never unavailable. This is the whole point.

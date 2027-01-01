@@ -536,6 +536,13 @@ function SeriesDetail({ tmdbId, userData, record, saveRating }: { tmdbId: number
     data.offers.length === 0 &&
     displayableEpisodeOffers.length > 0;
 
+  // The verdict is about the title. Without any offer for the chosen season it
+  // says nothing about that season, so neither "unavailable" nor "watchable".
+  const seasonUnknown =
+    data !== null && selectedSeason !== null && !episodeOnlyAvailability &&
+    ![data.offers, data.source_reported_offers, data.last_known_offers, data.purchase_offers]
+      .some((offers) => offers?.length);
+
   return (
     <main className="mx-auto max-w-4xl px-4 py-8 sm:px-6">
       {/* Back link */}
@@ -801,15 +808,17 @@ function SeriesDetail({ tmdbId, userData, record, saveRating }: { tmdbId: number
             {!error && data.watchability && (
               <div className="mb-4 flex items-start gap-3 rounded-xl border border-gray-200 bg-white p-4 dark:border-gray-800 dark:bg-gray-900">
                 <span className="text-2xl leading-none" aria-hidden="true">
-                  {data.watchability.status_symbol || "⚪"}
+                  {(!seasonUnknown && data.watchability.status_symbol) || "⚪"}
                 </span>
                 <div>
                   <p className="text-sm font-semibold text-gray-900 dark:text-gray-100">
                     {episodeOnlyAvailability
                       ? "Full-season availability unconfirmed"
+                      : seasonUnknown
+                      ? "Season availability unknown"
                       : data.watchability.status_label || "Availability unknown"}
                   </p>
-                  {!episodeOnlyAvailability &&
+                  {!episodeOnlyAvailability && !seasonUnknown &&
                     (data.watchability.explanation || []).length > 0 && (
                       <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs text-gray-500 dark:text-gray-400">
                         {(data.watchability.explanation || []).map((line, i) => (
@@ -821,7 +830,7 @@ function SeriesDetail({ tmdbId, userData, record, saveRating }: { tmdbId: number
               </div>
             )}
 
-            {!error && <SourceReportedOffers offers={data.source_reported_offers} currentCountry={currentCountry} />}
+            {!error && <SourceReportedOffers series offers={data.source_reported_offers} currentCountry={currentCountry} />}
 
             {error ? (
               <p role="alert" className="rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-700 dark:bg-red-900/30 dark:text-red-400">
@@ -878,7 +887,9 @@ function SeriesDetail({ tmdbId, userData, record, saveRating }: { tmdbId: number
                 <>
                   {(data.last_known_offers ?? []).length === 0 && !data.source_reported_offers?.length && (
                     <AvailabilityState
-                      availability={data.availability}
+                      availability={seasonUnknown && data.availability
+                        ? { ...data.availability, state: "unknown", reason: "season_not_reported" }
+                        : data.availability}
                       refreshing={false}
                     />
                   )}
@@ -911,6 +922,7 @@ function SeriesDetail({ tmdbId, userData, record, saveRating }: { tmdbId: number
                           Best Match
                         </h3>
                         <OfferRow
+                          series
                           offer={bestOffer}
                           tmdbId={tmdbId}
                           isBest={true}
@@ -932,6 +944,7 @@ function SeriesDetail({ tmdbId, userData, record, saveRating }: { tmdbId: number
                         </h3>
                         {rest.map((offer: PrimeOffer, i: number) => (
                           <OfferRow
+                            series
                             key={`${offer.country}-${offer.service}-${offer.quality}-${i}`}
                             offer={offer}
                             tmdbId={tmdbId}
@@ -949,6 +962,7 @@ function SeriesDetail({ tmdbId, userData, record, saveRating }: { tmdbId: number
             )}
             {!error && (
               <LastKnownOffers
+                series
                 offers={data.last_known_offers}
                 tmdbId={tmdbId}
                 preferredAudio={preferences.audio_languages}
@@ -980,6 +994,7 @@ function SeriesDetail({ tmdbId, userData, record, saveRating }: { tmdbId: number
                       Episode {offer.episode_number}
                     </p>
                     <OfferRow
+                      series
                       offer={offer}
                       isBest={false}
                       preferredAudio={preferences.audio_languages}
@@ -1008,6 +1023,7 @@ function SeriesDetail({ tmdbId, userData, record, saveRating }: { tmdbId: number
                 </div>
                 {data.purchase_offers.map((offer: PrimeOffer, i: number) => (
                   <OfferRow
+                    series
                     key={`${offer.country}-${offer.service}-${offer.quality}-purchase-${i}`}
                     offer={offer}
                     tmdbId={tmdbId}

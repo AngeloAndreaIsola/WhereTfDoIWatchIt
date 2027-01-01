@@ -4,9 +4,11 @@ import OfferRow from "./OfferRow";
 export default function SourceReportedOffers({
   offers,
   currentCountry,
+  series,
 }: {
   offers?: SourceReportedOffer[];
   currentCountry?: string;
+  series?: boolean;
 }) {
   if (!offers?.length) return null;
 
@@ -18,6 +20,7 @@ export default function SourceReportedOffers({
         <OfferRow
           key={`${offer.reporting_source}-${offer.country}-${offer.service}-${offer.offer_type}-${index}`}
           offer={offer}
+          series={series}
           currentCountry={currentCountry}
         />
       ))}
