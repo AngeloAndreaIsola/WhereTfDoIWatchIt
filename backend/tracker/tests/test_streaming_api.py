@@ -45,12 +45,12 @@ class ParseOffersTests(SimpleTestCase):
             if o.country == country and o.service_id == service_id
         )
 
-    def test_excludes_rent_and_buy_offers(self):
-        # The US "apple" entry is a rent offer and must not survive the filter.
-        self.assertTrue(all(o.offer_type in {"subscription", "free"} for o in self.offers))
-        self.assertFalse(any(o.service_id == "apple" for o in self.offers))
-        # us(prime) + jp(prime) + gb(netflix) = 3; apple(rent) dropped.
-        self.assertEqual(len(self.offers), 3)
+    def test_keeps_rent_offers_as_their_own_type(self):
+        self.assertEqual(
+            sorted((o.country, o.service_id, o.offer_type) for o in self.offers),
+            [("GB", "netflix", "subscription"), ("JP", "prime", "subscription"),
+             ("US", "apple", "rent"), ("US", "prime", "subscription")],
+        )
 
     def test_prime_offer_parsed_with_stable_id_and_display_name(self):
         jp = self._find("JP", "prime")
@@ -79,13 +79,10 @@ class ParseOffersTests(SimpleTestCase):
 
 
 class PrimeOfferTypeTests(SimpleTestCase):
-    """Only ``subscription``/``free`` Prime entries survive parsing.
+    """Every Prime route keeps its own type.
 
-    A series payload can list Prime Video by other routes — a Prime Video
-    Channel (``addon``, billed through the channel provider) or a ``buy``/
-    ``rent`` offer. None of those mean "included with the Prime subscription",
-    so none of them may reach the Availability cache, where they would later be
-    presented as an ordinary Prime Video subscription.
+    A Prime Video Channel (``addon``) and a ``buy``/``rent`` offer do not mean
+    "included with the Prime subscription" and must never be read as one.
     """
 
     @staticmethod
@@ -107,24 +104,25 @@ class PrimeOfferTypeTests(SimpleTestCase):
             }
         }
 
-    def test_only_subscription_and_free_prime_offers_survive(self):
-        # Per #103 reviewer direction: addon passes through as addon (stored
-        # distinctly, entitlement-gated later) instead of being dropped here.
+    def test_each_prime_route_keeps_its_type(self):
         offers = StreamingAvailabilityClient._parse_offers(self._prime_payload())
 
         self.assertEqual(
             sorted((o.country, o.offer_type) for o in offers),
-            [("CA", "addon"), ("NL", "free"), ("US", "subscription")],
+            [("AT", "buy"), ("AT", "rent"), ("CA", "addon"), ("NL", "free"), ("US", "subscription")],
         )
         self.assertTrue(all(o.service_id == "prime" for o in offers))
 
-    def test_prime_addon_and_buy_never_become_availability_rows(self):
-        """Buy is rejected at the parser; addon is stored as addon, not included."""
-        offers = StreamingAvailabilityClient._parse_offers(self._prime_payload())
-        surviving_countries = {o.country for o in offers}
-
-        self.assertIn("CA", surviving_countries)  # Prime Video Channel, as addon
-        self.assertNotIn("AT", surviving_countries)  # purchase offer
+    def test_malformed_details_are_ignored(self):
+        for details in ({"price": "4.99", "addon": "hbo", "expiresOn": "soon"},
+                        {"price": None, "addon": None, "expiresOn": True}, {"expiresOn": 10 ** 20}):
+            with self.subTest(details=details):
+                [offer] = StreamingAvailabilityClient._parse_offers({"streamingOptions": {"nl": [
+                    {"type": "addon", "service": {"id": "prime"}, **details},
+                ]}})
+                self.assertEqual(
+                    (offer.price_amount, offer.addon_name, offer.expires_on), (None, "", None),
+                )
 
 
 class UpstreamNotFoundTests(SimpleTestCase):

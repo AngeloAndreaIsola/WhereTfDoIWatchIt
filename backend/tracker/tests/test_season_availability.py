@@ -95,8 +95,8 @@ class SeasonPayloadParsingTests(SimpleTestCase):
         first = seasons[0]
         self.assertEqual(
             [(o.country, o.service_id, o.offer_type) for o in first.offers],
-            # rent/buy filtered out at parse time, exactly like show-level offers.
-            [("US", "prime", "subscription"), ("IT", "netflix", "subscription")],
+            [("US", "prime", "subscription"), ("US", "prime", "rent"), ("US", "prime", "buy"),
+             ("IT", "netflix", "subscription")],
         )
         self.assertEqual(first.offers[0].audio_languages, ["EN"])
         self.assertEqual(first.offers[0].subtitle_languages, ["EN"])

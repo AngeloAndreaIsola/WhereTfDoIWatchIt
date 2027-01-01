@@ -781,6 +781,18 @@ def _empty_result(movie, refresh_state: Optional[str]) -> AccessResult:
     )
 
 
+def _deciding_offers(classified):
+    """Offers that may set a title's status.
+
+    A rental out of reach, or one whose terms nobody reviewed, is listed but
+    must not replace what is known about streaming the title.
+    """
+    return [
+        c for c in classified if not c.requires_payment
+        or (c.locality != Locality.OUT_OF_REACH and c.entitlement.verdict != "UNKNOWN")
+    ]
+
+
 def resolve_title(
     movie,
     offers: Iterable[Offer],
@@ -865,17 +877,23 @@ def resolve_title(
 
     accessible = sorted(local, key=_offer_sort_key) + sorted(vpn, key=_offer_sort_key)
     excluded = [c for c in classified if c not in accessible]
-    projected = project_title([(c.entitlement, c.locality, c.is_language_match) for c in classified])
+    deciding = _deciding_offers(classified)
+    deciding_ids = {id(c) for c in deciding}
+    projected = project_title([(c.entitlement, c.locality, c.is_language_match) for c in deciding])
     verdict = {
         "watchable_here": AccessVerdict.AVAILABLE_HERE,
         "watchable_vpn": AccessVerdict.AVAILABLE_VPN,
     }.get(projected, projected)
     explanation = list(dict.fromkeys(
-        reason for c in excluded for reason in c.rejection_reasons
+        reason for c in excluded if id(c) in deciding_ids for reason in c.rejection_reasons
     )) if not accessible else []
     if verdict == AccessVerdict.PURCHASE_ONLY:
         explanation = ["Available for rental or purchase."]
-    if verdict == AccessVerdict.AVAILABLE_ELSEWHERE:
+    if not deciding:
+        undecided = _empty_result(movie, refresh_state)
+        verdict, label, symbol = undecided.verdict, undecided.status_label, undecided.status_symbol
+        explanation = ["Only rent or buy offers were found, and their terms are unconfirmed."]
+    elif verdict == AccessVerdict.AVAILABLE_ELSEWHERE:
         label, symbol = _elsewhere_label(excluded)
     else:
         label, symbol = VERDICT_LABELS[verdict]

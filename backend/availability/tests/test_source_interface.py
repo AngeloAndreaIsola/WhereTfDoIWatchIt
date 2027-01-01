@@ -25,7 +25,7 @@ from availability.sources import (
     UnknownSourceError,
     source_registry,
 )
-from tracker.models import Movie
+from tracker.models import Movie, Preference
 from tracker.services.streaming_api import StreamingOffer, StreamingResult
 
 from .source_stubs import StubSource, content_request
@@ -182,6 +182,8 @@ class SourceResultSemanticsTests(TestCase):
         self.assertIsNone(result.cursor)
 
     def test_full_offer_type_matrix_normalizes(self):
+        # Rentals are kept for a selected country only.
+        Preference.objects.update_or_create(user_id=1, defaults={"current_country": "US"})
         types = ["subscription", "free", "avod", "rent", "buy"]
         result_payload = StreamingResult(
             tmdb_id=550,

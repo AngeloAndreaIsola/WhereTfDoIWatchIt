@@ -21,7 +21,7 @@ See "Stack & commands" for how to start the development stack.
 
 Personal single-user "streaming tracker": given movie, rank country/service combinations by where it's watchable free via subscription you already own, honoring your audio/subtitle language preferences. Also imports a Letterboxd watchlist CSV and reports per-movie where each title is watchable.
 
-- Only `subscription` and `free` offers count — rent/buy offers are excluded by design.
+- Only `subscription` and `free` offers count as included. Rent, buy and add-on channel offers are stored and shown apart, never as included.
 - Ranking is **strict priority, not weighted**: audio language match → subtitle language match → quality (4K/HDR). Ties break by next criterion down.
 - No auth in v1, but data model keeps a `user_id`-shaped seam for later.
 - Notifications, history/prediction, IMDb/Trakt sync, multi-user, and any Plex/Jellyfin sources are explicitly out of scope for v1.

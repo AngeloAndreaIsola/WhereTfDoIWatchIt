@@ -13,6 +13,7 @@ from django.conf import settings
 
 from tracker.languages import normalize_language_code
 from ..models import Preference
+from .owner import legacy_owner_id
 
 logger = logging.getLogger(__name__)
 
@@ -144,3 +145,9 @@ def resolve_source_country(user_id: int) -> str | None:
         return None
     code = str(selected or "").strip().upper()
     return code or None
+
+
+def selected_countries() -> set[str]:
+    """Every country somebody has selected as their own."""
+    people = {legacy_owner_id(), *Preference.objects.values_list("user_id", flat=True)}
+    return {country for country in map(resolve_source_country, people) if country}

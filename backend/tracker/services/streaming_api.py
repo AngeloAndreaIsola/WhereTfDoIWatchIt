@@ -1,7 +1,8 @@
 """Streaming Availability API client (RapidAPI movieofthenight, v4).
 
 Fetches availability for a single TMDb ID across all countries in one request.
-Filters strictly to subscription + free offer types (rent/buy/addon excluded by design).
+Keeps every offer type with its price, add-on channel and last day to watch. Rent,
+buy and add-on offers stay separate types and never count as included.
 
 The v4 ``/shows/movie/{tmdbId}`` endpoint returns a Show object whose
 ``streamingOptions`` map is keyed by lowercase country code; each option nests
@@ -22,6 +23,7 @@ import logging
 import os
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Optional
 
 import requests
@@ -52,12 +54,6 @@ class UpstreamTitleNotFound(Exception):
 
 RAPIDAPI_HOST = "streaming-availability.p.rapidapi.com"
 DEFAULT_TIMEOUT = 15
-# Baseline {subscription, free} plus source-reported classes that must pass
-# through to normalize_offer_type instead of being dropped pre-normalize:
-# ads/avod/free_with_ads -> free_with_ads, addon -> addon. Rent/buy stay
-# excluded by design; unclassifiable tokens (e.g. cinema) also pass through
-# and normalize to unknown — see _parse_offers.
-ALLOWED_OFFER_TYPES = {"subscription", "free", "ads", "free_with_ads", "avod", "addon"}
 
 
 def normalize_offer_type(raw_offer_type: str) -> str:
@@ -165,12 +161,28 @@ class StreamingOffer:
     country: str  # ISO-3166-1 alpha-2
     service_id: str
     service_name: str
-    offer_type: str  # "subscription" | "free"
+    offer_type: str  # see normalize_offer_type
     quality: Optional[str] = None
     link: Optional[str] = None
     # None = the source exposed no language metadata; [] = known to have none.
     audio_languages: Optional[list[str]] = None
     subtitle_languages: Optional[list[str]] = None
+    # As reported; the source adapter validates them.
+    price_amount: Optional[str] = None
+    price_currency: Optional[str] = None
+    addon_id: str = ""
+    addon_name: str = ""
+    expires_on: Optional[datetime] = None
+
+
+def _expiry(value) -> Optional[datetime]:
+    """``expiresOn``: Unix seconds of the last day to watch, or None."""
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        return None
+    try:
+        return datetime.fromtimestamp(value, tz=timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return None
 
 
 @dataclass
@@ -331,12 +343,10 @@ class StreamingAvailabilityClient:
                 if not isinstance(entry, dict):
                     continue
                 raw_offer_type = (entry.get("type") or "").lower()
-                # Rent/buy excluded by design; every other class passes
-                # through: known tokens normalize explicitly, unclassifiable
-                # tokens (e.g. cinema) normalize to unknown — never dropped
-                # here and never defaulted to a known class.
-                if raw_offer_type in {"rent", "buy"}:
-                    continue
+                # Every class passes through: known tokens normalize
+                # explicitly, unclassifiable tokens (e.g. cinema) normalize to
+                # unknown — never dropped here and never defaulted to a known
+                # class.
                 offer_type = normalize_offer_type(raw_offer_type)
 
                 service = entry.get("service")
@@ -355,6 +365,8 @@ class StreamingAvailabilityClient:
                 subtitles = entry.get("subtitles")
                 if subtitles is None:
                     subtitles = entry.get("subtitleLanguages")
+                price = entry.get("price") if isinstance(entry.get("price"), dict) else {}
+                addon = entry.get("addon") if isinstance(entry.get("addon"), dict) else {}
 
                 offers.append(
                     StreamingOffer(
@@ -366,6 +378,11 @@ class StreamingAvailabilityClient:
                         link=link,
                         audio_languages=_extract_langs(audios, _audio_code),
                         subtitle_languages=_extract_langs(subtitles, _subtitle_code),
+                        price_amount=price.get("amount"),
+                        price_currency=price.get("currency"),
+                        addon_id=str(addon.get("id") or ""),
+                        addon_name=str(addon.get("name") or ""),
+                        expires_on=_expiry(entry.get("expiresOn")),
                     )
                 )
         return offers
@@ -376,8 +393,7 @@ class StreamingAvailabilityClient:
 
         Each season carries its own country-keyed ``streamingOptions`` map with
         the very same option shape as the show-level one, so the season options
-        go through :meth:`_parse_offers` unchanged (subscription/free filter
-        included). Movies have no ``seasons`` key; malformed entries are skipped
+        go through :meth:`_parse_offers` unchanged. Movies have no ``seasons`` key; malformed entries are skipped
         rather than raising, so a bad season can never break an availability
         refresh.
         """

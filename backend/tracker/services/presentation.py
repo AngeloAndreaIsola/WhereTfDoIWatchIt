@@ -56,6 +56,10 @@ def present_offer(
         is_official = True
         # country stays as-is (may be empty for unmapped legacy slugs)
 
+    channel = getattr(getattr(offer, "lineage", None), "channel_name", "")
+    if channel:
+        service_display = f"{service_display} ({channel} channel)"
+
     return PresentedOffer(
         service_display=service_display,
         source_indicator=source_indicator,

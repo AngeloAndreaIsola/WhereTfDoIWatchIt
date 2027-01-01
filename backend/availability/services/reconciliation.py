@@ -42,7 +42,7 @@ from typing import Iterable, Optional
 from django.db.models import F, Exists, OuterRef, Q
 from django.utils import timezone
 
-from ..domain.enums import AvailabilityEvidence, ConflictKind, ContentType, FreshnessState, MatchMethod, SyncMode, SyncStatus
+from ..domain.enums import AvailabilityEvidence, ConflictKind, ContentType, FreshnessState, MatchMethod, OfferType, SyncMode, SyncStatus
 from ..domain.models import offer_variant_key
 from ..domain.reconciliation import (
     OfferObservation,
@@ -72,6 +72,9 @@ from ..persistence.repositories import (
     OfferRepository,
     SyncRunRepository,
 )
+
+
+PAID_TYPES = frozenset({OfferType.RENT, OfferType.BUY})
 
 
 class AvailabilityReconciliationService:
@@ -410,12 +413,14 @@ class AvailabilityReconciliationService:
 
         # A group-level disagreement: sources describing this content at this
         # provider as different kinds of offer.
+        # An extra rent or buy option does not contradict a source that lists
+        # only the included one: not every source reports both.
         types_by_source: dict[str, set[str]] = {}
         for offer_type, observations in subgroups.items():
             for obs in observations:
                 types_by_source.setdefault(obs.source, set()).add(offer_type)
         if len(types_by_source) > 1 and len({
-            frozenset(types) for types in types_by_source.values()
+            frozenset(types - PAID_TYPES) for types in types_by_source.values()
         }) > 1:
             group_conflicts.append(self._conflict(
                 ConflictKind.OFFER_TYPE,
