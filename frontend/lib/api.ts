@@ -61,6 +61,8 @@ export interface OfferPrice {
 export interface PrimeOffer {
   country: string;
   service: string;
+  /** Readable service name; `service` can be the short id. */
+  service_display?: string;
   offer_type: OfferType;
   source_indicator?: "Official" | "SVOD" | "BVOD" | "AVOD" | "FAST" | "TVOD" | "Scraper" | string;
   quality: string;

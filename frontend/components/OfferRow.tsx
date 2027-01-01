@@ -59,6 +59,14 @@ export function formatPrice(amount: string, currency: string, locale?: string): 
   }
 }
 
+const PAID_LABELS: Record<string, string> = { rent: "Rent", buy: "Buy" };
+
+/**
+ * Reasons that only say nobody reviewed the offer's package. That matters for
+ * what a plan includes, but a rental or purchase is never part of a plan.
+ */
+const UNREVIEWED_PACKAGE = new Set<string | undefined>(["PACKAGE_UNRESOLVED", "SOURCE_UNSUPPORTED"]);
+
 interface OfferRowProps {
   offer: Omit<PrimeOffer, "ranking"> & Partial<Pick<PrimeOffer, "ranking">>;
   tmdbId?: number;
@@ -118,6 +126,9 @@ export default function OfferRow({
     ? { label: "Plan access unconfirmed", tone: "unknown" as const }
     : verdictPresentation;
   const unconfirmed = legacyPlan || effectiveVerdict === "UNKNOWN";
+  const paidLabel = PAID_LABELS[(offer.offer_type || "").toLowerCase()];
+  const plainPaid = Boolean(paidLabel) && !unverified && verdict === "UNKNOWN" &&
+    UNREVIEWED_PACKAGE.has(entitlement?.reason);
   const bestMatch = isBest && isAccessibleEntitlementOffer(offer);
   const transaction = verdict === "RENT_OR_BUY";
   // /watch/ knows only the number, which can also belong to a film.
@@ -166,6 +177,7 @@ export default function OfferRow({
   const mutedReason = (() => {
     if (!notAccessible) return "";
     if (unverified && !entitlement) return "Availability needs a recheck";
+    if (plainPaid) return "Paid separately — not included in your subscriptions";
     if (entitlement) {
       if (verdict === "UNKNOWN") return explainReason(entitlement.reason);
       if (verdict === "BLOCKED") return explainReason(entitlement.reason);
@@ -234,7 +246,7 @@ export default function OfferRow({
             {offer.country}
           </span>
           <span className="rounded-md bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-700 dark:bg-gray-700 dark:text-gray-300">
-            {offer.service}
+            {offer.service_display || offer.service}
           </span>
           {scope && (
             <span
@@ -244,7 +256,7 @@ export default function OfferRow({
               {scope}
             </span>
           )}
-          {offer.source_indicator && (
+          {offer.source_indicator && !paidLabel && (
             <span
               className={`rounded-md px-2 py-0.5 text-xs font-medium ${
                 offer.source_indicator === "BVOD" || offer.source_indicator === "AVOD" || offer.source_indicator === "FAST"
@@ -264,9 +276,9 @@ export default function OfferRow({
                 : "bg-purple-100 text-purple-800 dark:bg-purple-900/30 dark:text-purple-300"
             }`}
           >
-            {offer.offer_type}
+            {paidLabel ?? offer.offer_type}
           </span>
-          {(entitlement || legacyPlan) && (
+          {(entitlement || legacyPlan) && !plainPaid && (
             <span
               data-testid="entitlement-verdict"
               data-verdict={effectiveVerdict ?? "missing"}
@@ -413,7 +425,9 @@ export default function OfferRow({
         <div className="mt-3 space-y-1 border-t border-gray-100 pt-2.5 text-[11px] dark:border-gray-700/60">
           {!positive && (
             <p data-testid="entitlement-reason" className="text-gray-600 dark:text-gray-300">
-              {explainReason(effectiveReason)}
+              {plainPaid
+                ? "The source reported this offer. Check the price at the service before you pay."
+                : explainReason(effectiveReason)}
             </p>
           )}
           {!isContradictoryUnverified && entitlement.billing_country && entitlement.offer_country &&
