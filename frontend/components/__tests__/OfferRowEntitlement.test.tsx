@@ -430,3 +430,54 @@ describe("OfferRow entitlement verdicts (#103)", () => {
     });
   });
 });
+
+describe("OfferRow rent and buy labels", () => {
+  const rental = {
+    ...baseOffer,
+    service: "prime",
+    service_display: "Prime Video",
+    source_indicator: "SVOD",
+    offer_type: "rent" as const,
+    requires_payment: true,
+    price: { amount: "2.9900", currency: "EUR", is_current: true, is_from: true },
+    entitlement: entitlement({ offer_type: "rent", reason: "PACKAGE_UNRESOLVED" }),
+  } as typeof baseOffer;
+
+  it.each([["rent", "Rent"], ["buy", "Buy"]] as const)("says what a %s offer is, in plain words", (kind, label) => {
+    render(<OfferRow offer={{ ...rental, offer_type: kind }} />);
+    expect(screen.getByText("Prime Video")).toBeInTheDocument();
+    expect(screen.getByText(label)).toBeInTheDocument();
+    expect(screen.getByTestId("offer-price")).toHaveTextContent(/from .*2[.,]99/);
+    expect(screen.getByTestId("offer-not-subscribed")).toHaveTextContent("Paid separately");
+    expect(screen.queryByText("prime")).not.toBeInTheDocument();
+    expect(screen.queryByText("SVOD")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("entitlement-verdict")).not.toBeInTheDocument();
+    expect(screen.queryByText(/reviewed identity/)).not.toBeInTheDocument();
+  });
+
+  it("is never marked as included", () => {
+    render(<OfferRow offer={rental} isBest />);
+    expect(screen.getByTestId("offer-row")).not.toHaveAttribute("data-entitled", "true");
+    expect(screen.queryByText("Best Match")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["an old offer", { availability_evidence: "stale" as const }, "STALE_EVIDENCE"],
+    ["disputed evidence", {}, "EVIDENCE_CONFLICT"],
+  ])("keeps the warning for %s", (_name, extra, reason) => {
+    render(<OfferRow offer={{
+      ...rental, ...extra,
+      entitlement: entitlement({ offer_type: "rent", reason: reason as OfferEntitlement["reason"] }),
+    }} />);
+    expect(verdictRow()).toHaveAttribute("data-reason", reason);
+    expect(screen.queryByText(/Paid separately/)).not.toBeInTheDocument();
+  });
+
+  it("leaves subscription offers as they were", () => {
+    render(<OfferRow offer={{
+      ...rental, offer_type: "subscription", entitlement: entitlement({ reason: "PACKAGE_UNRESOLVED" }),
+    }} />);
+    expect(screen.getByText("SVOD")).toBeInTheDocument();
+    expect(verdictRow()).toHaveTextContent("Plan access unconfirmed");
+  });
+});
