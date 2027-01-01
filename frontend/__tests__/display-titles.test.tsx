@@ -46,7 +46,7 @@ describe("Titles setting", () => {
     fireEvent.click(radio(/^Local/));
 
     const options = within(language()!).getAllByRole("option").map((option) => option.textContent);
-    expect(options).toEqual(expect.arrayContaining(["English", "Dutch", "Italian"]));
+    expect(options).toEqual(expect.arrayContaining(["English", "Dutch", "Italian", "Japanese"]));
   });
 
   it("shows the saved choice, also for a language that is not in the list", async () => {
