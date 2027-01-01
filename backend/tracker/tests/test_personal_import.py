@@ -1,5 +1,6 @@
 """Importing a person's own list of titles. All titles are invented."""
 import time
+from datetime import date
 from unittest.mock import Mock, patch
 
 import requests
@@ -9,7 +10,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from tracker.models import ApiCallCounter, Movie, RefreshRequest, UserMovieData, WatchlistItem
+from tracker.models import ApiCallCounter, Movie, MovieWatchEvent, RefreshRequest, UserMovieData, WatchlistItem
 from tracker.services import personal_import
 from tracker.services.watch_intention_preview import MAX_BYTES
 
@@ -158,7 +159,7 @@ class PreviewAndMatchTests(PersonalImportCase):
         read.assert_not_called()
 
     def test_bad_requests_are_refused(self):
-        self.assertEqual(self.preview("Paper Lantern", kind="history").data, {"error": "unsupported_kind"})
+        self.assertEqual(self.preview("Paper Lantern", kind="other").data, {"error": "unsupported_kind"})
         self.assertEqual(self.preview(b"PK\x03\x04").status_code, 400)
         self.assertEqual(self.match(*[("Paper Lantern", None)] * 11).data, {"error": "invalid_group"})
         self.assertEqual(self.match(("Paper Lantern", "1999")).data, {"error": "invalid_row"})
@@ -259,3 +260,99 @@ class ConfirmAndUndoTests(PersonalImportCase):
         self.assertIn("personal_import_confirm_failed error=HTTPError", output)
         for secret in ("Lantern", "hidden", "example.test"):
             self.assertNotIn(secret, output)
+
+
+class HistoryTests(PersonalImportCase):
+    def setUp(self):
+        super().setUp()
+        self.movie = Movie.objects.create(tmdb_id=11, content_type="movie", title="Tin Orchard")
+
+    def history(self, dates):
+        item = {"row": 1, "tmdb_id": 11, "content_type": "movie", "dates": dates}
+        return self.api.post(f"{BASE}confirm/", {"kind": "history", "items": [item]}, format="json").data
+
+    def test_history_keeps_file_dates(self):
+        csv = "Title,Date\nTin Orchard,2010-03-04\nTIN orchard,2009-01-02\n"
+        data = self.preview(csv, "history").data
+        self.assertEqual(data["duplicate_count"], 1)
+        row, = data["rows"]
+        self.assertEqual(row["lines"], [1, 2])
+        self.assertCountEqual(row["dates"], ["2010-03-04", "2009-01-02"])
+        self.assertFalse(UserMovieData.objects.exists())
+        self.get.assert_not_called()
+        receipt = self.history(row["dates"])["undo_receipt"]
+        personal = UserMovieData.objects.get()
+        self.assertTrue(personal.is_watched)
+        self.assertEqual(personal.watched_date, date(2010, 3, 4))
+        events = MovieWatchEvent.objects.all()
+        self.assertCountEqual([e.watched_date.isoformat() for e in events], row["dates"])
+        self.assertTrue(all(e.rating is None and not e.review for e in events))
+        self.assertFalse(WatchlistItem.objects.exists())
+        self.assertEqual(RefreshRequest.objects.count(), 1)
+        self.undo(receipt)
+        self.assertFalse(MovieWatchEvent.objects.exists())
+        self.assertFalse(UserMovieData.objects.filter(is_watched=True).exists())
+
+    def test_unclear_date_is_not_imported(self):
+        csv = "Title,Date\nTin Orchard,03/04/10\nTin Orchard,\nTin Orchard,2010-02-29"
+        data = self.preview(csv, "history").data
+        self.assertEqual(data["rows"], [])
+        self.assertEqual([r["line"] for r in data["rejected"]], [1, 2, 3])
+        for dates in (None, [], [None], ["20100304"], ["2010-02-29"], ["03/04/10"], ["2010-03-04"] * 401):
+            self.assertEqual(self.history(dates), {"error": "invalid_dates"})
+        self.assertFalse(MovieWatchEvent.objects.exists())
+        self.assertFalse(UserMovieData.objects.exists())
+
+    def test_existing_rating_and_date_are_kept(self):
+        WatchlistItem.objects.create(movie=self.movie, source="manual")
+        before = WatchlistItem.objects.values().get()
+        personal = UserMovieData.objects.create(
+            movie=self.movie, rating=7, review="Mine", watched_date=date(2001, 4, 5), letterboxd_uri="old",
+        )
+        receipt = self.history(["2010-03-04"])["undo_receipt"]
+        personal.refresh_from_db()
+        self.assertTrue(personal.is_watched)
+        self.assertEqual((personal.rating, personal.review, personal.letterboxd_uri), (7, "Mine", "old"))
+        self.assertEqual(personal.watched_date, date(2001, 4, 5))
+        self.undo(receipt)
+        personal.refresh_from_db()
+        self.assertFalse(personal.is_watched)
+        self.assertEqual(personal.watched_date, date(2001, 4, 5))
+        self.assertEqual(before, WatchlistItem.objects.values().get())
+
+    def test_same_day_is_not_added_twice(self):
+        event = MovieWatchEvent.objects.create(movie=self.movie, watched_date=date(2011, 1, 1),
+                                               rating=6, review="Mine", letterboxd_uri="old")
+        before = MovieWatchEvent.objects.values().get()
+        dates = ["2010-03-04", "2010-03-04", "2011-01-01"]
+        self.history(dates)
+        self.assertEqual(MovieWatchEvent.objects.count(), 2)
+        self.assertEqual(MovieWatchEvent.objects.values().get(pk=event.pk), before)
+        personal = UserMovieData.objects.values().get()
+        self.assertEqual(personal["watched_date"], date(2010, 3, 4))
+        self.assertIsNone(self.history(dates)["undo_receipt"])
+        self.assertEqual(personal, UserMovieData.objects.values().get())
+
+    def test_unmarked_title_stays_unmarked(self):
+        self.history(["2010-03-04"])
+        UserMovieData.objects.update(is_watched=False)
+        self.assertIsNone(self.history(["2010-03-04"])["undo_receipt"])
+        self.assertFalse(UserMovieData.objects.get().is_watched)
+
+    def test_undo_keeps_later_rating(self):
+        receipt = self.history(["2010-03-04", "2010-03-05"])["undo_receipt"]
+        UserMovieData.objects.update(rating=8)
+        MovieWatchEvent.objects.filter(watched_date="2010-03-04").update(review="Mine")
+        self.assertEqual(self.undo(receipt).data, {"removed_count": 1, "kept_count": 2})
+        self.assertEqual(MovieWatchEvent.objects.get().review, "Mine")
+        personal = UserMovieData.objects.get()
+        self.assertEqual((personal.rating, personal.is_watched, personal.watched_date), (8, True, date(2010, 3, 5)))
+
+    def test_history_size_and_privacy(self):
+        self.assertEqual(self.preview(b"x" * (2 * 1024 * 1024 + 1), "history").status_code, 413)
+        with self.assertLogs("tracker", level="WARNING") as logs:
+            self.preview("Title,Date\nTin Orchard,2010-03-04", "history")
+            with patch.object(personal_import, "_own_title", side_effect=ValueError("Tin Orchard 2010-03-04")):
+                self.assertEqual(self.history(["2010-03-04"])["results"][0]["status"], "failed")
+        self.assertNotIn("Orchard", str(logs.output))
+        self.assertNotIn("2010", str(logs.output))

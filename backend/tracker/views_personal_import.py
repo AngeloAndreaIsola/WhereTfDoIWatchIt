@@ -12,6 +12,7 @@ from .views import _active_country
 
 # Room for the multipart boundaries and headers around the file itself.
 _MULTIPART_OVERHEAD = 16_384
+_HISTORY_BYTES = 2 * 1024 * 1024
 
 
 def _refused(code: str, status: int = 400) -> Response:
@@ -31,22 +32,24 @@ def _json_body(request) -> dict:
 @api_view(["POST"])
 @parser_classes([MultiPartParser])
 def preview(request):
-    """List the titles in a text file. Looks nothing up and stores nothing."""
+    """Preview a list or dated CSV. Looks nothing up and stores nothing."""
     # Checked before the upload is touched, so a large file is never read.
     declared = request.META.get("CONTENT_LENGTH") or "0"
-    if not declared.isdecimal() or int(declared) > MAX_BYTES + _MULTIPART_OVERHEAD:
+    if not declared.isdecimal() or int(declared) > _HISTORY_BYTES + _MULTIPART_OVERHEAD:
         return _refused("file_too_large", 413)
     try:
         upload, kind = request.FILES.get("file"), request.data.get("kind")
     except APIException:
         return _refused("invalid_request")
-    if kind != "list":
+    if kind not in ("list", "history"):
         return _refused("unsupported_kind")
     if upload is None:
         return _refused("file_required")
-    if upload.size > MAX_BYTES:
+    if upload.size > (_HISTORY_BYTES if kind == "history" else MAX_BYTES):
         return _refused("file_too_large", 413)
     try:
+        if kind == "history":
+            return Response(personal_import.preview_history(upload.read()))
         return Response(personal_import.preview_list(upload.read()))
     except PersonalImportError as exc:
         return _refused(exc.code)
@@ -68,7 +71,7 @@ def match(request):
 @api_view(["POST"])
 @parser_classes([JSONParser])
 def confirm(request):
-    """Add at most ten chosen titles to the watchlist."""
+    """Add at most ten chosen titles to the watchlist or watched history."""
     try:
         data = _json_body(request)
         return Response(personal_import.confirm_items(
