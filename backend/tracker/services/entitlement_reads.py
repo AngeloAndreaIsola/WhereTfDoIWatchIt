@@ -31,15 +31,15 @@ class EntitlementContext:
 
     def load(self, user_id, offers):
         lineages = [row.lineage for row in offers if row.lineage and row.lineage.package_id]
-        if not lineages:
-            return self
-        if settings.TRUST_DECLARED_SUBSCRIPTIONS:
+        if offers and settings.TRUST_DECLARED_SUBSCRIPTIONS:
             self.declared = {
                 (slug, country): holding
                 for slug, country, holding in ViewerMarketSelection.objects.filter(
                     user_id=user_id,
                 ).values_list("provider_slug", "billing_country", "holding")
             }
+        if not lineages:
+            return self
         # Use the whole request's bounded key set. The package key and profile
         # match below still compare exact tuples.
         packages = active_at(ReviewedEntitlementPackage.objects.filter(

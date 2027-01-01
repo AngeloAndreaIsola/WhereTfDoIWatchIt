@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 from django.test import TestCase, override_settings
 
+from availability.persistence.repositories import OfferRepository
 from tracker.models import (
     Movie, Preference, Subscription, ViewerMarketSelection, WatchlistItem,
 )
@@ -57,6 +58,25 @@ class TrustDeclaredSubscriptionsTests(plans.ProductFixture, TestCase):
         self.assertEqual((entitlement["verdict"], entitlement["reason"]), ("INCLUDED", "SUBSCRIPTION_DECLARED"))
         self.assertEqual(offer["access_label"], LABEL)
         self.assertIn("unverified", entitlement["caveats"][0])
+
+    def without_package(self, **fields):
+        """An offer as Streaming Availability stores it: no package, no variant."""
+        OfferRepository().upsert(
+            provider=self.host, country=self.nl, source=self.source, content_type="movie",
+            tmdb_id=self.movie.tmdb_id, provider_url="https://example.test/plain",
+            observed_at=self.now, now=self.now, audio_languages=["EN"], **fields,
+        )
+
+    def test_offer_without_a_package_counts_but_an_addon_does_not(self):
+        self.subscribe()
+        self.without_package(offer_type="addon")
+        self.assertNotEqual(self.result()[0], "available_here")
+        self.without_package(offer_type="subscription")
+        verdict, entitlements, _ = self.result()
+        self.assertEqual(verdict, "available_here")
+        self.assertEqual([e["reason"] for e in entitlements if e["verdict"] == "INCLUDED"], ["SUBSCRIPTION_DECLARED"])
+        self.declare("no")
+        self.assertNotEqual(self.result()[0], "available_here")
 
     def test_switched_off_keeps_the_strict_answer(self):
         self.offer(review=False)

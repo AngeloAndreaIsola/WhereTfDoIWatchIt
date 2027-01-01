@@ -195,7 +195,7 @@ def evaluate_entitlement(fact, rules, selection, as_of):
 # against an offer (stale, disputed, reported only, excluded, not held) stays.
 UNREVIEWED_REASONS = frozenset({
     "SOURCE_UNSUPPORTED", "HOLDING_UNCONFIRMED", "PLAN_UNSPECIFIED",
-    "PLAN_UNSUPPORTED", "NO_APPLICABLE_RULE",
+    "PLAN_UNSUPPORTED", "NO_APPLICABLE_RULE", "PACKAGE_UNRESOLVED",
 })
 DECLARED_ACTIONS = {
     "subscription": ("INCLUDED", "SUBSCRIPTION_DECLARED"),
@@ -213,6 +213,8 @@ def trust_declaration(strict, *, holding, current_country):
     key = strict.fact.key
     if (
         strict.verdict != "UNKNOWN" or strict.reason not in UNREVIEWED_REASONS
+        # The strict check stops at an unknown package before it looks at this.
+        or strict.fact.evidence_state != "verified"
         or holding != "yes" or strict.fact.host
         or not current_country or key.country != current_country
         or key.offer_type not in DECLARED_ACTIONS
