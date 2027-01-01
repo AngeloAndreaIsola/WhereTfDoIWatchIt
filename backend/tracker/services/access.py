@@ -623,6 +623,7 @@ def classify_offer(
     base_display = getattr(provider_map.get(base_slug), "name", "") or base_slug
     labels = {
         "PLAN_COVERS_TITLE": "Included with your selected plan",
+        "SUBSCRIPTION_DECLARED": "Included with your subscription, plan not checked",
         "CHANNEL_AND_BASE_COVER_TITLE": "Included with your channel",
         "CHANNEL_NOT_HELD": "Requires add-on channel",
         "PUBLIC_FREE": "Free",

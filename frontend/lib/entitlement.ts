@@ -23,6 +23,7 @@ const VERDICT_LABELS: Record<EntitlementVerdict | "MISSING", VerdictPresentation
 
 const REASON_COPY: Record<string, string> = {
   PLAN_COVERS_TITLE: "Your selected plan covers this title under your declared selection. Account status and playback are unverified.",
+  SUBSCRIPTION_DECLARED: "You said you have this service, so this title counts as included. Some titles may need a more expensive plan.",
   CHANNEL_AND_BASE_COVER_TITLE: "Your held base plan and channel together cover this title. Account status and playback are unverified.",
   CHANNEL_NOT_HELD: "The channel is not marked as held. Select the exact child channel on its host to confirm.",
   PUBLIC_FREE: "Explicitly free for this title and market — no subscription required.",
@@ -56,6 +57,9 @@ export function presentVerdict(
   if (entitlement.verdict === "INCLUDED") {
     if (entitlement.reason === "PUBLIC_FREE") return { label: "Free", tone: "positive" };
     if (entitlement.reason === "PUBLIC_AD_FUNDED") return { label: "Free with ads", tone: "ads" };
+    if (entitlement.reason === "SUBSCRIPTION_DECLARED") {
+      return { label: "Included with your subscription, plan not checked", tone: "positive" };
+    }
     if (entitlement.reason === "CHANNEL_AND_BASE_COVER_TITLE") {
       return { label: "Included with your channel", tone: "positive" };
     }

@@ -23,6 +23,9 @@ def validate_security_settings(*, secret_key: str, debug: bool) -> None:
 
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", _DEV_SECRET_KEY)
 DEBUG = os.environ.get("DJANGO_DEBUG", "0") == "1"
+# Count a service the viewer says they have as included in their own country,
+# although no reviewed plan covers it. Off means: only reviewed plans count.
+TRUST_DECLARED_SUBSCRIPTIONS = os.environ.get("TRUST_DECLARED_SUBSCRIPTIONS", "0") == "1"
 
 # A missing key is acceptable only for an explicitly local debug process.  A
 # deployment that accidentally omits its environment file must fail at startup
