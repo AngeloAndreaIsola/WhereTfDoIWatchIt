@@ -10,6 +10,7 @@ interface LastKnownOffersProps {
   preferredAudio?: string[];
   preferredSubtitles?: string[];
   currentCountry?: string;
+  series?: boolean;
 }
 
 /**
@@ -22,6 +23,7 @@ export default function LastKnownOffers({
   preferredAudio,
   preferredSubtitles,
   currentCountry,
+  series,
 }: LastKnownOffersProps) {
   if (!offers || offers.length === 0) return null;
   return (
@@ -44,6 +46,7 @@ export default function LastKnownOffers({
           </p>
           <OfferRow
             offer={offer}
+            series={series}
             tmdbId={tmdbId}
             isBest={false}
             preferredAudio={preferredAudio}

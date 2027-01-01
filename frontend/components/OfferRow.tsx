@@ -66,6 +66,15 @@ interface OfferRowProps {
   preferredAudio?: string[];
   preferredSubtitles?: string[];
   currentCountry?: string;
+  /** The offer belongs to a series: say which part of it the offer covers. */
+  series?: boolean;
+}
+
+/** Which part of a series an offer covers, as far as its source said. */
+function seriesScope(offer: OfferRowProps["offer"]): string {
+  if (offer.season_number == null) return "Seasons unknown";
+  const season = `Season ${offer.season_number}`;
+  return offer.episode_number == null ? season : `${season}, Episode ${offer.episode_number}`;
 }
 
 export default function OfferRow({
@@ -75,7 +84,9 @@ export default function OfferRow({
   preferredAudio,
   preferredSubtitles,
   currentCountry,
+  series = false,
 }: OfferRowProps) {
+  const scope = series ? seriesScope(offer) : null;
   const prefAudioSet = new Set(
     (preferredAudio || []).map((c) => normalizeLanguageCode(c))
   );
@@ -109,7 +120,8 @@ export default function OfferRow({
   const unconfirmed = legacyPlan || effectiveVerdict === "UNKNOWN";
   const bestMatch = isBest && isAccessibleEntitlementOffer(offer);
   const transaction = verdict === "RENT_OR_BUY";
-  const watchUrl = offer.url || (!reported && !transaction && tmdbId ? `/watch/${tmdbId}` : null);
+  // /watch/ knows only the number, which can also belong to a film.
+  const watchUrl = offer.url || (!reported && !transaction && !series && tmdbId ? `/watch/${tmdbId}` : null);
   const linkLabel = unverified
     ? offer.url ? "Check provider" : "Verify availability"
     : transaction
@@ -189,6 +201,8 @@ export default function OfferRow({
   return (
     <div
       data-testid="offer-row"
+      role={scope ? "group" : undefined}
+      aria-label={scope ?? undefined}
       data-entitled={
         unverified || unconfirmed
           ? "unknown"
@@ -222,6 +236,14 @@ export default function OfferRow({
           <span className="rounded-md bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-700 dark:bg-gray-700 dark:text-gray-300">
             {offer.service}
           </span>
+          {scope && (
+            <span
+              className="rounded-md border border-gray-300 px-2 py-0.5 text-xs font-semibold text-gray-800 dark:border-gray-600 dark:text-gray-200"
+              title={offer.season_number == null ? "The source did not say which seasons this link covers." : undefined}
+            >
+              {scope}
+            </span>
+          )}
           {offer.source_indicator && (
             <span
               className={`rounded-md px-2 py-0.5 text-xs font-medium ${
